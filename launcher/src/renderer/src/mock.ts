@@ -24,9 +24,20 @@ export function installMockApi(): void {
   }
 
   window.visual = {
+    platform: 'win32',
+    arch: 'x64',
+    openDataFolder: async () => '',
+    listWorlds: async () => ({ supported: true, worlds: [] }),
     clientPreferences: { get: async () => ({ ...clientDefaults, ...JSON.parse(localStorage.getItem('mock-client-preferences') || '{}') }), save: async (input) => { localStorage.setItem('mock-client-preferences', JSON.stringify(input)); return input } },
     panorama: async () => { try { const r = await fetch('/__preview/panorama.json'); return r.ok ? await r.json() : null } catch { return null } },
-    horizon: { setup: async () => { throw new Error('Horizon requires the desktop launcher.') } },
+    shaders: { listZips: async () => [], copyZip: async () => {} },
+    horizon: {
+      setup: async () => { throw new Error('Visual Rust requires the desktop launcher.') },
+      mods: async () => [],
+      catalog: async () => ({ entries: [], offline: true }),
+      downloadMod: async () => { throw new Error('Downloads require the desktop launcher.') },
+      importMod: async () => null
+    },
     win: { minimize() {}, maximize() {}, close() {} },
     auth: {
       get: async () => {
@@ -126,26 +137,6 @@ export function installMockApi(): void {
       removeFile: async () => {},
       toggleFile: async () => true
     },
-    visuals: { install: async () => ({ pack: false, mod: false }) },
-    // Im Browser-Mock fehlt nie etwas, der Bildschirm erscheint also nicht
-    modcheck: {
-      onStart: () => () => {},
-      onStatus: () => () => {},
-      onDone: () => () => {}
-    },
-    pack: {
-      install: async () => ({
-        gesamt: 0,
-        fertig: 0,
-        installiert: 0,
-        uebersprungen: 0,
-        aktuell: ''
-      }),
-      onStatus: () => () => {}
-    },
-    performance: {
-      apply: async () => ({ jvm: true, options: 14, modsInstalled: [], heavyDisabled: [] })
-    },
     skins: {
       list: async () => [],
       add: async () => null,
@@ -167,12 +158,12 @@ export function installMockApi(): void {
         return { discordEnabled: localStorage.getItem('mock-discord') !== '0' }
       }
     },
-    appVersion: async () => '1.4.0-dev',
+    appVersion: async () => '1.10.0-dev',
     update: {
-      state: async () => ({ available: false, version: null, current: '1.4.0-dev' }),
+      state: async () => ({ available: false, version: null, current: '1.10.0-dev' }),
       apply: async () => {},
       onQuit: async () => {},
-      check: async () => ({ available: false, version: null, current: '1.4.0-dev' }),
+      check: async () => ({ available: false, version: null, current: '1.10.0-dev' }),
       versions: async () => [],
       pick: async () => ({ ok: false }),
       onAvailable: () => () => {}
@@ -184,6 +175,7 @@ export function installMockApi(): void {
         const capes = JSON.parse(localStorage.getItem('mock-capes') ?? '[]')
         if (!capes.some((c: { name: string }) => c.name === name)) capes.push({ name, dataUrl })
         localStorage.setItem('mock-capes', JSON.stringify(capes))
+        return name
       },
       remove: async (name: string) => {
         const capes = JSON.parse(localStorage.getItem('mock-capes') ?? '[]')

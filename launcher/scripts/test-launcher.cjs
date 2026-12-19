@@ -1,0 +1,213 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs')
+const os = require('node:os')
+const vm = require('node:vm')
+const crypto = require('node:crypto')
+const { gzipSync } = require('node:zlib')
+const ts = require('typescript')
+
+function moduleFor(file, imports = {}, globals = {}) {
+  const name = path.join(__dirname, '../src', file + '.ts')
+  const src = ts.transpileModule(fs.readFileSync(name,'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
+  }).outputText
+  const exports = {}
+  vm.runInNewContext(src, {
+    exports, module: { exports }, Buffer, setImmediate, AbortSignal, URL, ...globals,
+    require: id => Object.hasOwn(imports,id) ? imports[id] : require(id)
+  }, { filename: name })
+  return exports
+}
+
+function temporary(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'visual-launcher-test-'))
+  t.after(() => {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()))
+    assert.match(path.basename(root), /^visual-launcher-test-/)
+    fs.rmSync(root,{ recursive:true, force:true })
+  })
+  return root
+}
+
+test('Windows and Linux retain their data roots and isolated test installs reject relative paths', () => {
+  const {dataDirectory} = moduleFor('main/platform-paths')
+  assert.equal(dataDirectory('win32','home','fallback','appData'), path.join('appData','.visualclient'))
+  assert.equal(dataDirectory('linux','home','fallback'), path.join('home','.visualclient'))
+  assert.equal(dataDirectory('darwin','home','appData'), path.join('appData','.visualclient'))
+  assert.throws(() => dataDirectory('linux','home','data',undefined,'relative'))
+  assert.equal(dataDirectory('win32','home','data','appData',os.tmpdir()),os.tmpdir())
+})
+
+test('library searches grouped profiles, keeps favourite order, and separates Rust from vanilla', () => {
+  const {selectLibraryProfiles,readProfileFavorites,writeProfileFavorites} = moduleFor('renderer/src/lib/profileLibrary')
+  const profiles = [
+    {id:'a', engine:'java', loader:'vanilla', name:'Welt 11', mcVersion:'1.21.11', group:'Frühling'},
+    {id:'b', engine:'horizon', loader:'vanilla', name:'Beta', mcVersion:'26.3'},
+    {id:'c', loader:'fabric', name:'Welt 2', mcVersion:'1.21', lastPlayed:'2026-03-10'}
+  ]
+  let json = 'not-json'
+  const storage = { getItem:()=>json, setItem:(_,value)=>{json=value} }
+  assert.equal(readProfileFavorites(storage).length,0)
+  assert.ok(writeProfileFavorites(['a','a',null,42,''],storage))
+  const favorites = readProfileFavorites(storage)
+  assert.deepEqual([...favorites],['a'])
+  const ids = opts => Array.from(selectLibraryProfiles(profiles, {query:'',sort:'favorites',loader:'all',favorites,...opts}), p => p.id)
+  assert.deepEqual(ids({}), ['a','c','b'])
+  assert.deepEqual(ids({loader:'vanilla'}), ['a'])
+  assert.deepEqual(ids({loader:'java',sort:'name'}), ['c','a'])
+  assert.deepEqual(ids({loader:'horizon',query:'rust 26.3'}), ['b'])
+  assert.deepEqual(ids({query:'fruhling 11'}), ['a'])
+  assert.deepEqual(ids({favoritesOnly:true}), ['a'])
+  assert.deepEqual(profiles.map(p=>p.id),['a','b','c'])
+})
+
+function levelData(version) {
+  const field = s => {
+    const b = Buffer.from(s)
+    const length = Buffer.alloc(2)
+    length.writeUInt16BE(b.length)
+    return Buffer.concat([length,b])
+  }
+  return gzipSync(Buffer.concat([
+    Buffer.from([10,0,0,10]),field('Data'),Buffer.from([8]),field('LevelName'),field('§dKirschblütental'),
+    Buffer.from([10]),field('Version'),Buffer.from([8]),field('Name'),field(version),Buffer.from([0,0,0])
+  ]))
+}
+
+test('world shortcuts do not convert worlds or launch old, unreadable, missing or linked saves',async t=>{
+  const dir = temporary(t)
+  const {listWorlds, quickPlayArguments, supportsQuickPlay} = moduleFor('main/worlds')
+  assert.equal((await listWorlds(dir,'1.21')).worlds.length,0)
+  const write = (id, data) => {
+    const folder = path.join(dir,'saves',id)
+    fs.mkdirSync(folder,{recursive:true})
+    fs.writeFileSync(path.join(folder,'level.dat'),data)
+    return folder
+  }
+  const bytes = levelData('1.21.11')
+  const folder = write('World 1',bytes)
+  write('Old',levelData('1.21.4'))
+  write('Bad',Buffer.from('bad gzip'))
+  write('TooLarge',Buffer.alloc(2*1024*1024+1))
+  fs.symlinkSync(folder,path.join(dir,'saves','Linked'),process.platform === 'win32'?'junction':'dir')
+  const {worlds,supported} = await listWorlds(dir,'1.21.11')
+  assert.ok(supported)
+  assert.equal(worlds.length,3)
+  assert.equal(worlds.find(w=>w.canQuickPlay).name,'Kirschblütental')
+  assert.equal(worlds.filter(w=>w.canQuickPlay).length,1)
+  assert.equal(supportsQuickPlay('1.19.4'),false)
+  assert.equal(supportsQuickPlay('26.3'),true)
+  assert.equal(supportsQuickPlay('snapshot'),false)
+  assert.deepEqual([...quickPlayArguments(dir,'1.21.11','World 1')],['--quickPlaySingleplayer','World 1'])
+  for(const id of ['Bad','TooLarge','Linked','Old','missing','../World 1','..','--demo','x/y','a\\b','-invalid',undefined])
+    assert.throws(()=>quickPlayArguments(dir,'1.21.11',id))
+  assert.deepEqual(fs.readFileSync(path.join(folder,'level.dat')), bytes)
+  write('World 1',levelData('26.3'))
+  assert.throws(()=>quickPlayArguments(dir,'1.21.11','World 1'))
+})
+
+test('skin and cape imports never overwrite names or lose the active cape on a failed rename', async t=>{
+  const dir = temporary(t)
+  const source = path.join(dir,'Мой скин.png')
+  fs.writeFileSync(source,'initial')
+  const api = moduleFor('main/cosmetics', {
+    electron:{dialog:{showOpenDialog:async()=>({filePaths:[source]})}},
+    './paths':{DATA_DIR:dir,COSMETICS_DIR:dir}, './auth':{}, './errors':moduleFor('main/errors')
+  })
+  const a = await api.addSkin(null,'test')
+  fs.writeFileSync(source,'next')
+  const b = await api.addSkin(null,'test')
+  assert.equal(a.name,'Мой скин')
+  assert.equal(b.name,'Мой скин (2)')
+  assert.equal(fs.readFileSync(path.join(dir,'skins',a.name+'.png'),'utf8'),'initial')
+  assert.throws(()=>api.renameSkin(a.name,b.name),/error.nameTaken/)
+  const data = 'data:image/png;base64,'+Buffer.from('cape').toString('base64')
+  assert.equal(api.saveCapePreset('Nacht',data),'Nacht')
+  assert.equal(api.saveCapePreset('Nacht',data),'Nacht (2)')
+  api.setActiveCape('Nacht')
+  assert.throws(()=>api.renameCape('Nacht','Nacht (2)'),/error.nameTaken/)
+  assert.equal(api.activeCape(),'Nacht')
+  assert.equal(api.renameCape('Nacht','Stern ✦'),'Stern ✦')
+  assert.equal(api.activeCape(),'Stern ✦')
+  api.removeCape('Stern ✦')
+  assert.equal(api.activeCape(),null)
+  assert.equal(fs.existsSync(path.join(dir,'cape.png')),false)
+})
+
+const digest = data => crypto.createHash('sha256').update(data).digest('hex')
+function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.10.0', bad, assets} = {}) {
+  const dir = temporary(t)
+  const installed = path.join(dir,'installed.asar')
+  const release = path.join(dir,'release')
+  fs.writeFileSync(installed,'installed')
+  const calls = []
+  const payload = Buffer.alloc(131079,0x71)
+  const files = assets ?? ['app.asar','latest.json']
+  const api = moduleFor('main/updater',{
+    electron:{app:{isPackaged:true,getVersion:()=>current,getAppPath:()=>installed}},
+    './paths':{DATA_DIR:dir}
+  },{
+    process:{platform,arch},
+    fetch: async url => {
+      calls.push(url)
+      if (bad==='offline') throw Error('offline')
+      if (url.endsWith('latest.json')) return Response.json({version:bad==='version'?'1.10.1':version,hash:digest(payload)})
+      if (url.endsWith('app.asar')) return new Response(bad==='digest'?'truncated':payload)
+      return Response.json({tag_name:'v'+version,assets:files.map(name=>({name,browser_download_url:'https://github.com/Skylander-spec/visual-client/releases/download/v'+version+'/'+name}))})
+    }
+  })
+  return {api,calls,installed,payload,release}
+}
+
+test('a 1.9.22 update streams exactly one ASAR, stays opt-in and does not redownload a pending update', async t=>{
+  const {api,calls,installed,payload,release} = updater(t)
+  const [a,b] = await Promise.all([api.checkGithub(),api.checkGithub()])
+  assert.ok(a.available && b.available)
+  assert.equal(api.updateState().version,'1.10.0')
+  assert.equal(api.hasPending(),false)
+  api.beimBeenden(true)
+  assert.equal(api.hasPending(),true)
+  api.beimBeenden(false)
+  assert.equal(api.hasPending(),false)
+  assert.equal(calls.length,3)
+  await api.checkGithub()
+  assert.equal(calls.length,4)
+  assert.deepEqual(fs.readFileSync(path.join(release,'app.asar')),payload)
+  assert.equal(fs.readFileSync(installed,'utf8'),'installed')
+  fs.writeFileSync(path.join(release,'app.asar'),'damaged')
+  assert.equal(api.checkForUpdate().available,false)
+  assert.equal(api.updateState().available,false)
+})
+
+test('broken release metadata, interrupted downloads and missing files cannot be reported as current', async t=>{
+  for (const opts of [{bad:'offline'},{bad:'digest'},{bad:'version'},{assets:['latest.json']}]) {
+    const {api, release} = updater(t,opts)
+    assert.equal((await api.checkGithub()).failed,true)
+    assert.equal(api.updateState().available,false)
+    assert.deepEqual(fs.readdirSync(release),['updater.log'])
+  }
+  for(const current of ['1.10.0','1.10.1']){
+    const {api,calls} = updater(t,{current})
+    assert.equal((await api.checkGithub()).available,false)
+    assert.equal(calls.length,1)
+  }
+})
+
+test('macOS and Linux offer only the matching installer, never a Windows ASAR', async t=>{
+  for(const [platform,arch,name] of [
+    ['darwin','arm64','Visual-Client-macOS-arm64.dmg'],
+    ['darwin','x64','Visual-Client-macOS-x64.dmg'],
+    ['linux','x64','Visual-Client-Linux-x64.tar.gz']
+  ]){
+    const {api,calls} = updater(t,{platform,arch,assets:['app.asar',name]})
+    assert.equal((await api.checkGithub()).version,'1.10.0')
+    assert.equal(api.installerDownload(),'https://github.com/Skylander-spec/visual-client/releases/download/v1.10.0/'+name)
+    assert.equal(api.hasPending(),false)
+    assert.equal(calls.length,1)
+  }
+  const {api} = updater(t,{platform:'darwin',arch:'arm64',assets:['Visual-Client-macOS-x64.dmg']})
+  assert.equal((await api.checkGithub()).failed,true)
+  assert.equal(api.installerDownload(),null)
+})

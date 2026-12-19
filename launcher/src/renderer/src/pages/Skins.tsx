@@ -1,215 +1,141 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Account, CosmeticFile } from '../env'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/fehler'
+import SkinView from '../components/SkinView'
+import { Confirm, useDismiss } from '../components/Controls'
+import Icon from '../components/LauncherIcon'
+import Modal from '../components/Modal'
+import { scenes } from '../lib/appearance'
 
 const SKIN_SITES = [
-  { label: 'NameMC', url: 'https://de.namemc.com/minecraft-skins' },
+  { label: 'NameMC', url: 'https://namemc.com/minecraft-skins' },
   { label: 'MinecraftSkins', url: 'https://www.minecraftskins.com/' },
   { label: 'Planet MC', url: 'https://www.planetminecraft.com/skins/' }
 ]
 
-/** Zeichnet Kopf+Körper-Frontansicht aus einer 64x64-Skin-Datei. */
-/** Schmale Arme (Alex) erkennt man an den leeren Pixeln neben dem Arm. */
-function isSlim(img: HTMLImageElement): boolean {
-  const c = document.createElement('canvas')
-  c.width = img.width
-  c.height = img.height
-  const g = c.getContext('2d')!
-  g.drawImage(img, 0, 0)
-  try {
-    return g.getImageData(46, 52, 1, 1).data[3] === 0
-  } catch {
-    return false
-  }
-}
-
-function SkinPreview({ dataUrl, size = 132 }: { dataUrl: string; size?: number }): JSX.Element {
+function Portrait({ data }: { data: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
-    const canvas = ref.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')!
-    ctx.imageSmoothingEnabled = false
     const img = new Image()
     img.onload = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      // Ganze Figur statt nur Kopf + Rumpf: Beine, Arme, Kopf und jeweils die
-      // zweite Ebene (Hut/Jacke), damit der Skin so aussieht wie im Spiel.
-      // Figur ist 32 Einheiten hoch (8 Kopf + 12 Rumpf + 12 Beine) und 16 breit.
-      // Mit size/20 lagen die Beine ausserhalb der Flaeche und fehlten.
-      const u = size / 32
-      const px = (sx: number, sy: number, sw: number, sh: number,
-                  dx: number, dy: number): void =>
-        ctx.drawImage(img, sx, sy, sw, sh, dx * u, dy * u, sw * u, sh * u)
-      // Alex-Skins haben 3 statt 4 Pixel breite Arme
-      const aw = img.width >= 64 && isSlim(img) ? 3 : 4
-
-      // Körper (Ursprung x=6 ist die linke Rumpfkante)
-      px(20, 20, 8, 12, 6, 8) // Rumpf
-      px(44, 20, aw, 12, 6 - aw, 8) // rechter Arm
-      px(36, 52, aw, 12, 14, 8) // linker Arm
-      px(4, 20, 4, 12, 6, 20) // rechtes Bein
-      px(20, 52, 4, 12, 10, 20) // linkes Bein
-      px(8, 8, 8, 8, 6, 0) // Kopf
-      // zweite Ebene (Jacke, Ärmel, Hosen, Hut)
-      px(20, 36, 8, 12, 6, 8)
-      px(44, 36, aw, 12, 6 - aw, 8)
-      px(52, 52, aw, 12, 14, 8)
-      px(4, 36, 4, 12, 6, 20)
-      px(4, 52, 4, 12, 10, 20)
-      px(40, 8, 8, 8, 6, 0)
+      const ctx = ref.current?.getContext('2d')
+      if (!ctx) return
+      ctx.clearRect(0,0,8,8)
+      const unit = img.width / 64
+      for (const x of [8,40]) ctx.drawImage(img,x*unit,8*unit,8*unit,8*unit,0,0,8,8)
     }
-    img.src = dataUrl
-  }, [dataUrl, size])
-  // 16 breit zu 32 hoch — Fläche im selben Verhältnis, sonst wird beschnitten
-  return (
-    <div className="skinstage">
-      <canvas
-        ref={ref}
-        width={size * 0.5}
-        height={size}
-        style={{ imageRendering: 'pixelated' }}
-      />
-    </div>
-  )
+    img.src = data
+    return () => { img.onload = null }
+  }, [data])
+  return <canvas ref={ref} width={8} height={8}/>
 }
 
-export default function Skins({ account }: { account: Account }): JSX.Element {
+export default function Skins({ account, animate }: { account: Account; animate: boolean }): JSX.Element {
   const t = useT()
+  const api = window.visual.skins
   const [skins, setSkins] = useState<CosmeticFile[]>([])
+  const [name, setName] = useState('')
+  const [variant, setVariant] = useState<'classic'|'slim'>('classic')
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
-  const [renaming, setRenaming] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [dialog, setDialog] = useState<'delete'|'rename'|null>(null)
   const [draft, setDraft] = useState('')
-
-  const reload = (): void => {
-    window.visual.skins.list().then(setSkins)
-  }
-  useEffect(reload, [])
-
-  async function add(): Promise<void> {
-    const added = await window.visual.skins.add(t('skins.pickFile'))
-    if (added) {
-      setMsg(t('skins.added', { name: added.name }))
-      reload()
-    }
-  }
-
-  async function apply(name: string, variant: 'classic' | 'slim'): Promise<void> {
-    setBusy(name)
+  const [open, setOpen] = useState(false)
+  const menu = useDismiss(open, () => setOpen(false))
+  const chosen = skins.find(s => s.name === name)
+  const offline = account.type !== 'microsoft'
+  function select(next: string) { setName(next); setErr(''); setMsg('') }
+  const reload = async () => setSkins(await api.list())
+  useEffect(() => { void reload().catch(e => setErr(errorText(e,t))) }, [])
+  async function run(action: 'add'|'rename'|'delete'|'apply') {
+    if (busy) return
+    setBusy(true)
     setErr('')
     setMsg('')
+    setDialog(null)
     try {
-      setMsg(await window.visual.skins.apply(name, variant))
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : t('skins.failed'))
-    } finally {
-      setBusy(null)
-    }
+      if (action === 'apply') {
+        if (chosen && !offline) {
+          await api.apply(chosen.name, variant)
+          setMsg(t('looks.skinSaved',{name}))
+        }
+        return
+      }
+      if (action === 'add') {
+        const added = await api.add(t('skins.pickFile'))
+        if (!added) return
+        select(added.name)
+        setMsg(t('skins.added',{name:added.name}))
+      } else if (chosen) {
+        if (action === 'delete') { await api.remove(name); select('') }
+        if (action === 'rename') select(await api.rename(name,draft.trim()))
+      }
+      await reload()
+    } catch (e) { setErr(errorText(e,t)) }
+    finally { setBusy(false) }
   }
-
-  async function commitRename(oldName: string): Promise<void> {
-    const newName = draft.trim()
-    setRenaming(null)
-    if (newName && newName !== oldName) {
-      await window.visual.skins.rename(oldName, newName)
-      reload()
-    }
-  }
-
-  return (
-    <>
-      <div className="row" style={{ marginBottom: 18, flexWrap: 'wrap' }}>
-        <div className="grow">
-          <h1>{t('skins.title')}</h1>
-          <p className="sub" style={{ marginBottom: 0 }}>
-            {t('skins.sub')}
-          </p>
-        </div>
-        <div className="searchdrop">
-          <button className="btn primary tabchip">{'🔍 ' + t('skins.search')}</button>
-          <div className="searchmenu">
-            {SKIN_SITES.map((s) => (
-              <button key={s.url} onClick={() => window.visual.openExternal(s.url)}>
-                {t('skins.openSite', { name: s.label })}
-              </button>
-            ))}
-          </div>
-        </div>
-        <button className="btn tabchip" onClick={add}>
-          {'+ ' + t('skins.import')}
-        </button>
+  const duplicate = skins.some(s => s.name !== name && s.name.toLowerCase() === draft.trim().toLowerCase())
+  return <>
+    <header className="page-head">
+      <h1 className="grow">{t('skins.title')} <small>{skins.length}</small></h1>
+      <div className="searchdrop" ref={menu}>
+        <button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="search" size={16}/>{t('skins.search')}</button>
+        {open && <div className="popover actions-menu searchmenu">
+          {SKIN_SITES.map(s => <button key={s.url} onClick={() => {setOpen(false); window.visual.openExternal(s.url)}}>
+            {t('skins.openSite', { name: s.label })}
+          </button>)}
+        </div>}
       </div>
-
-      {account.type !== 'microsoft' && (
-        <div className="muted" style={{ marginBottom: 14 }}>
-          {t('skins.mojangHint')}
+      <button className="btn primary" disabled={busy} onClick={() => run('add')}><Icon name="upload" size={17}/>{t('skins.import')}</button>
+    </header>
+    <div className="skin-layout">
+      <section className="skin-preview" style={{ backgroundImage:'url(' + scenes[0].image + ')' }}>
+        <div className="skin-spotlight">
+          <SkinView name={account.name} offline={offline} animate={animate} paused={!!dialog} preview={chosen?.dataUrl} variant={variant}/>
         </div>
-      )}
-      {msg && <div className="ok" style={{ marginBottom: 10 }}>{msg}</div>}
-      {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
-
-      <div className="cards">
-        {skins.map((s) => (
-          <div key={s.name} className="pcard" style={{ alignItems: 'center' }}>
-            <SkinPreview dataUrl={s.dataUrl} />
-            {renaming === s.name ? (
-              <input
-                autoFocus
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onBlur={() => commitRename(s.name)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitRename(s.name)
-                  if (e.key === 'Escape') setRenaming(null)
-                }}
-                style={{ width: '100%', textAlign: 'center' }}
-              />
-            ) : (
-              <div
-                className="pname editable"
-                title={t('skins.rename')}
-                onClick={() => {
-                  setRenaming(s.name)
-                  setDraft(s.name)
-                }}
-              >
-                {s.name} <span className="pencil">✎</span>
-              </div>
-            )}
-            <div className="row" style={{ width: '100%' }}>
-              <button
-                className="btn primary grow"
-                disabled={busy !== null}
-                onClick={() => apply(s.name, 'slim')}
-              >
-                {busy === s.name ? '…' : t('skins.slim')}
-              </button>
-              <button
-                className="btn grow"
-                disabled={busy !== null}
-                onClick={() => apply(s.name, 'classic')}
-              >
-                {t('skins.classic')}
-              </button>
-              <button
-                className="btn danger"
-                title={t('common.delete')}
-                onClick={async () => {
-                  await window.visual.skins.remove(s.name)
-                  reload()
-                }}
-              >
-                ✕
-              </button>
-            </div>
+        <div className="skin-caption"><span>{t('looks.preview')}</span><strong>{chosen?.name || account.name}</strong></div>
+      </section>
+      <section className="skin-collection">
+        {msg && <div className="ok" role="status">{msg}</div>}
+        {err && <div className="error" role="alert">{err}</div>}
+        {offline && <div className="muted">{t('looks.offline')}</div>}
+        {!skins.length && <div className="empty">
+          <Icon name="skin" size={40}/><p>{t('looks.import')}</p>
+          <button className="btn" disabled={busy} onClick={() => run('add')}><Icon name="plus" size={17}/>{t('skins.importHint')}</button>
+        </div>}
+        {!!skins.length && <div className="skin-list">
+          {skins.map(s => <button key={s.name} title={s.name} disabled={busy} aria-pressed={name === s.name} onClick={() => select(s.name)}>
+            <Portrait data={s.dataUrl}/><span className="grow">{s.name}</span>
+            {name === s.name && <Icon name="check" size={16}/>}
+          </button>)}
+        </div>}
+        {chosen && <div className="card skin-edit">
+          <div className="row">
+            <h3 className="grow">{chosen.name}</h3>
+            <button className="icon-btn" title={t('looks.rename')} disabled={busy} onClick={() => {setDraft(name); setDialog('rename')}}><Icon name="edit" size={17}/></button>
+            <button className="icon-btn danger" title={t('common.delete')} disabled={busy} onClick={() => setDialog('delete')}><Icon name="trash" size={17}/></button>
           </div>
-        ))}
-        <div className="pcard newcard" onClick={add}>
-          {t('skins.importHint')}
-        </div>
-      </div>
-    </>
-  )
+          <div className="row">
+            <span className="muted">{t('looks.variant')}</span>
+            <div className="option-row grow">{(['classic','slim'] as const).map(v =>
+              <button key={v} disabled={busy} aria-pressed={variant === v} onClick={() => setVariant(v)}>{t('skins.'+v)}</button>)}</div>
+            <button className="btn primary" disabled={busy || offline} onClick={() => run('apply')}>{busy ? t('common.loading') : t('looks.apply')}</button>
+          </div>
+        </div>}
+      </section>
+    </div>
+    {dialog === 'delete' && <Confirm danger title={t('common.delete')} confirm={t('common.delete')} onConfirm={() => run('delete')} onClose={() => setDialog(null)}>
+      {t('looks.remove',{name})}
+    </Confirm>}
+    {dialog === 'rename' && <Modal title={t('looks.rename')} width={410} onClose={() => setDialog(null)} footer={<>
+      <button className="btn" onClick={() => setDialog(null)}>{t('common.cancel')}</button>
+      <button className="btn primary" disabled={!draft.trim() || duplicate} onClick={() => run('rename')}>{t('common.save')}</button>
+    </>}>
+      <input className="full" aria-label={t('looks.rename')} data-initial-focus maxLength={40} value={draft} onChange={e => setDraft(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter' && draft.trim() && !duplicate) void run('rename') }}/>
+      {duplicate && <p className="error">{t('looks.used')}</p>}
+    </Modal>}
+  </>
 }

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { InstalledItem, Profile, ProjectType, SearchHit, UpdateInfo } from '../env'
 import { loaderInfo } from '../lib/loaders'
-import { useT } from '../lib/i18n'
+import { translate, useLang, useT } from '../lib/i18n'
 import { errorText } from '../lib/fehler'
+import RustCatalog from '../components/RustCatalog'
 
 const TYPES: { id: ProjectType; label: string }[] = [
   { id: 'mod', label: 'Mods' },
@@ -31,6 +32,130 @@ const MOD_CATEGORIES: [string, string][] = [
   ['equipment', 'Equipment'],
   ['library', 'Libraries']
 ]
+
+function ShaderTransfer({ active, profiles, onCopied }: {
+  active: Profile
+  profiles: Profile[]
+  onCopied?: () => void
+}): JSX.Element | null {
+  const t = useT()
+  const lang = useLang()
+  const sources = profiles.filter(profile => (profile.engine === 'horizon') !== (active.engine === 'horizon'))
+  const [selectedSource, setSource] = useState('')
+  const source = sources.find(profile => profile.id === selectedSource)?.id ?? sources[0]?.id
+  const [files, setFiles] = useState<string[]>([])
+  const [name, setName] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [copying, setCopying] = useState(false)
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    if (!source) return
+    let current = true
+    setLoading(true)
+    setFiles([])
+    setName('')
+    setMessage('')
+    window.visual.shaders.listZips(source).then(
+      items => { if (current) { setFiles(items); setName(items[0] ?? '') } },
+      error => { if (current) setMessage(errorText(error, (key, vars) => translate(lang, key, vars))) }
+    ).finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [source, lang])
+
+  if (!source) return null
+
+  async function copy(): Promise<void> {
+    if (!source || !name) return
+    setCopying(true)
+    setMessage('')
+    try {
+      await window.visual.shaders.copyZip(source, active.id, name)
+      setMessage(t('shaderShare.copied', { name }))
+      onCopied?.()
+    } catch (error) {
+      setMessage(errorText(error, t))
+    } finally {
+      setCopying(false)
+    }
+  }
+
+  return <details style={{ marginBlock: 14 }}>
+    <summary>{t('shaderShare.title')}</summary>
+    <p className="sub">{t('shaderShare.hint')}</p>
+    <div className="row" style={{ flexWrap: 'wrap' }}>
+      <select value={source} disabled={copying} onChange={e => setSource(e.target.value)} aria-label={t('shaderShare.source')}>
+        {sources.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+      </select>
+      <select value={name} disabled={copying || loading || !files.length} onChange={e => setName(e.target.value)} aria-label={t('shaderShare.pack')}>
+        {!files.length && <option value="">{t(loading ? 'shaderShare.loading' : 'shaderShare.empty')}</option>}
+        {files.map(file => <option key={file} value={file}>{file}</option>)}
+      </select>
+      <button className="btn primary" disabled={copying || loading || !name} onClick={copy}>{t('shaderShare.copy')}</button>
+    </div>
+    {message && <p role="status">{message}</p>}
+  </details>
+}
+
+function RustMods({ active, profiles, onSelect }: {
+  active: Profile
+  profiles: Profile[]
+  onSelect: (id: string) => void
+}): JSX.Element {
+  const t = useT()
+  const lang = useLang()
+  const [files, setFiles] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let current = true
+    window.visual.horizon.mods(active.id).then(
+      entries => { if (current) setFiles(entries) },
+      error => { if (current) setMessage(errorText(error, (key, vars) => translate(lang, key, vars))) }
+    )
+    return () => { current = false }
+  }, [active.id, revision, lang])
+
+  async function add(): Promise<void> {
+    setBusy(true)
+    setMessage('')
+    try {
+      const file = await window.visual.horizon.importMod(active.id)
+      if (file) {
+        setMessage(t('engine.modImported', { file }))
+        setRevision(value => value + 1)
+      }
+    } catch (error) {
+      setMessage(errorText(error, t))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="engine-picker">
+    <span className="engine-eyebrow">RUST · BETA</span>
+    <h1>{t('engine.modsTitle')}</h1>
+    <p className="sub">{t('engine.modsHint')}</p>
+    <select value={active.id} onChange={e => onSelect(e.target.value)} aria-label={t('mods.needProfile')}>
+      {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+    </select>
+    <div className="row" style={{ marginBlock: 12, flexWrap: 'wrap' }}>
+      <button className="btn primary" disabled={busy} onClick={add}>{t('engine.importMod')}</button>
+      <button className="btn" onClick={async () => {
+        try {
+          const error = await window.visual.profiles.openMods(active.id)
+          if (error) setMessage(error)
+        } catch (error) { setMessage(errorText(error, t)) }
+      }}>{t('engine.openMods')}</button>
+      <button className="btn" onClick={() => setRevision(value => value + 1)}>{t('engine.refreshMods')}</button>
+    </div>
+    {files.length ? <ul>{files.map(file => <li key={file}>{file}</li>)}</ul> : <p className="sub">{t('engine.noNativeMods')}</p>}
+    {message && <p role="status">{message}</p>}
+    <ShaderTransfer active={active} profiles={profiles} />
+    <RustCatalog id={active.id} onDownloaded={() => setRevision(value => value + 1)} />
+  </section>
+}
 
 export default function Mods({
   profiles,
@@ -114,25 +239,16 @@ export default function Mods({
   }
 
   const modsAllowed = loaderInfo(active.loader).mods
-  if (active.engine === 'horizon') return <section className="engine-picker">
-    <span className="engine-eyebrow">RUST · BETA</span><h1>{t('engine.modsTitle')}</h1>
-    <p className="sub">{t('engine.modsHint')}</p>
-    <select value={active.id} onChange={e => onSelect(e.target.value)}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-    <p><button className="btn primary" onClick={async () => { try { await window.visual.horizon.setup(active.id) } catch (err) { setMsg(errorText(err, t)) } }}>{t('engine.setup')}</button></p>
-    {msg && <p role="status">{msg}</p>}
-  </section>
+  if (active.engine === 'horizon') return <RustMods key={active.id} active={active} profiles={profiles} onSelect={onSelect} />
   const installedIds = new Set(active.mods.map((m) => m.projectId))
 
-  async function install(projectId: string): Promise<void> {
+  async function install(projectId: string, kind = contentType): Promise<void> {
     setBusy(projectId)
     setMsg('')
     try {
-      const mod = await window.visual.mods.install(active!.id, projectId, contentType)
-      setMsg(
-        contentType === 'mod'
-          ? `„${mod.name}" installiert — inkl. benötigter Abhängigkeiten.`
-          : `„${mod.name}" installiert.`
-      )
+      const mod = await window.visual.mods.install(active!.id, projectId, kind)
+      setMsg(t('manual.installed', { name: mod.name }) + (mod.missingDependencies?.length
+        ? ' ' + t('manual.required', { names: mod.missingDependencies.join(', ') }) : ''))
       onChanged()
       reloadInstalled()
     } catch (e) {
@@ -223,6 +339,7 @@ export default function Mods({
 
       {tab === 'installed' && (
         <>
+          <ShaderTransfer key={active.id} active={active} profiles={profiles} onCopied={reloadInstalled} />
           <div className="row" style={{ marginBottom: 14 }}>
             <button className="btn" onClick={checkUpdates} disabled={busy !== null}>
               {busy === 'updates' ? t('mods.checking') : t('mods.checkUpdates')}
@@ -282,8 +399,7 @@ export default function Mods({
                           <button
                             className="btn primary"
                             onClick={() => {
-                              setContentType(item.kind)
-                              install(item.projectId!)
+                              install(item.projectId!, item.kind)
                             }}
                             disabled={busy !== null}
                           >

@@ -39,9 +39,9 @@ async function addViaDialog(win: BrowserWindow, dir: string, title: string): Pro
   })
   if (res.canceled || !res.filePaths[0]) return null
   const src = res.filePaths[0]
-  const name = path.basename(src, '.png').replace(/[^\w\- ]/g, '').slice(0, 40) || 'eigen'
+  const name = unusedName(dir, path.parse(src).name)
   const dest = path.join(dir, name + '.png')
-  fs.copyFileSync(src, dest)
+  fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL)
   return { name, dataUrl: 'data:image/png;base64,' + fs.readFileSync(dest).toString('base64') }
 }
 
@@ -61,7 +61,17 @@ export function removeSkin(name: string): void {
 }
 
 function cleanName(name: string): string {
-  return name.replace(/[^\w\- ]/g, '').trim().slice(0, 40) || 'unbenannt'
+  const clean = Array.from(name.replace(/[^\p{L}\p{M}\p{N}_() ✦-]/gu, '').trim()).slice(0, 40).join('').trim()
+  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) ? '_' + clean : clean || 'Visual'
+}
+
+function unusedName(dir: string, preferred: string): string {
+  const base = cleanName(preferred)
+  let name = base
+  for (let i = 2; fs.existsSync(path.join(dir, name + '.png')); i++) {
+    name = base + ' (' + i + ')'
+  }
+  return name
 }
 
 /** Skin-Datei umbenennen. Gibt den (bereinigten) neuen Namen zurück. */
@@ -69,7 +79,8 @@ export function renameSkin(oldName: string, newName: string): string {
   const clean = cleanName(newName)
   const src = path.join(SKINS_DIR, oldName + '.png')
   const dest = path.join(SKINS_DIR, clean + '.png')
-  if (fs.existsSync(src) && src !== dest && !fs.existsSync(dest)) {
+  if (src !== dest) {
+    if (fs.existsSync(dest)) throw new VError('error.nameTaken')
     fs.renameSync(src, dest)
   }
   return clean
@@ -113,21 +124,19 @@ export const addCape = (win: BrowserWindow, titel: string): Promise<CosmeticFile
   addViaDialog(win, CAPES_DIR, titel)
 
 /** Von der Preset-Galerie im Renderer erzeugte Capes speichern. */
-export function saveCapePreset(name: string, dataUrl: string): void {
+export function saveCapePreset(name: string, dataUrl: string): string {
   ensure()
-  const clean = name.replace(/[^\w\- ]/g, '').slice(0, 40)
+  const clean = unusedName(CAPES_DIR, name)
   const base64 = dataUrl.replace(/^data:image\/png;base64,/, '')
-  fs.writeFileSync(path.join(CAPES_DIR, clean + '.png'), Buffer.from(base64, 'base64'))
+  fs.writeFileSync(path.join(CAPES_DIR, clean + '.png'), Buffer.from(base64, 'base64'), { flag: 'wx' })
+  return clean
 }
 
 export function removeCape(name: string): void {
   const f = path.join(CAPES_DIR, name + '.png')
   if (fs.existsSync(f)) fs.unlinkSync(f)
   const active = activeCape()
-  if (active === name) {
-    const target = path.join(COSMETICS_DIR, 'cape.png')
-    if (fs.existsSync(target)) fs.unlinkSync(target)
-  }
+  if (active === name) setActiveCape(null)
 }
 
 /** Cape-Datei umbenennen; aktiven-Marker mitziehen. Gibt neuen Namen zurück. */
@@ -135,7 +144,8 @@ export function renameCape(oldName: string, newName: string): string {
   const clean = cleanName(newName)
   const src = path.join(CAPES_DIR, oldName + '.png')
   const dest = path.join(CAPES_DIR, clean + '.png')
-  if (fs.existsSync(src) && src !== dest && !fs.existsSync(dest)) {
+  if (src !== dest) {
+    if (fs.existsSync(dest)) throw new VError('error.nameTaken')
     fs.renameSync(src, dest)
     if (activeCape() === oldName) {
       fs.writeFileSync(path.join(COSMETICS_DIR, 'cape.name'), clean)

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CosmeticFile } from '../env'
 import { generateCape, generateAnimatedCape, STYLES, type CapeStyle } from '../lib/capeGen'
-import { useT } from '../lib/i18n'
+import { Confirm, useDismiss } from '../components/Controls'
+import Icon from '../components/LauncherIcon'
+import { useT, useLang } from '../lib/i18n'
 import { errorText } from '../lib/fehler'
 
 /** Eingebaute Cape-Designs — werden clientseitig als 64x32-PNG gerendert. */
@@ -114,41 +116,45 @@ export default function Capes(): JSX.Element {
     [genText, genStyle, genSeed]
   )
 
-  async function saveGenerated(): Promise<void> {
-    const base = genText.trim() || genStyle
-    const name = `${base} ${genSeed}`.slice(0, 32)
-    await window.visual.capes.savePreset(name, genPreview)
-    setMsg(t('capes.created', { name }))
-    reload()
-  }
 
-  /**
-   * Bewegtes Cape: zwölf Einzelbilder in einem Streifen. Der Mod erkennt das
-   * am Seitenverhältnis und spielt sie ab.
-   */
-  async function saveAnimated(): Promise<void> {
-    const base = genText.trim() || genStyle
-    const name = `${base} ${genSeed} ✦`.slice(0, 32)
-    await window.visual.capes.savePreset(name, generateAnimatedCape(genText, genStyle, genSeed))
-    setMsg(t('capes.createdAnimated', { name }))
-    reload()
-  }
-
-  const reload = (): void => {
-    window.visual.capes.list().then(setCapes)
-    window.visual.capes.active().then(setActive)
+  const [remove, setRemove] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
+  const menu = useDismiss(open, () => setOpen(false))
+  const names = {
+    de: STYLES,
+    en: ['Gradient','Stars','Stripes','Fire','Mist','Geometry','Aurora','Rain'],
+    ru: ['Градиент','Звёзды','Полосы','Пламя','Туман','Геометрия','Сияние','Дождь']
+  }[useLang()]
+  const reload = () => {
+    void Promise.all([window.visual.capes.list(),window.visual.capes.active()]).then(([list, current]) => {
+      setCapes(list)
+      setActive(current)
+    }).catch(e => setError(errorText(e,t)))
   }
   useEffect(reload, [])
-
-  async function commitRename(oldName: string): Promise<void> {
+  async function run(action: () => Promise<void>) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setMsg('')
+    try { await action(); reload() } catch(e) { setError(errorText(e,t)) }
+    finally { setBusy(false) }
+  }
+  function saveGenerated(animated: boolean) {
+    return run(async () => {
+      const base = (genText.trim() || names[STYLES.indexOf(genStyle)]).slice(0,30)
+      const png = animated ? generateAnimatedCape(genText, genStyle, genSeed) : genPreview
+      const name = await window.visual.capes.savePreset(base + ' ' + genSeed + (animated ? ' ✦' : ''), png)
+      setMsg(t(animated ? 'capes.createdAnimated' : 'capes.created', { name }))
+    })
+  }
+  function commitRename(oldName: string) {
     const newName = draft.trim()
     setRenaming(null)
-    if (newName && newName !== oldName) {
-      await window.visual.capes.rename(oldName, newName)
-      reload()
-    }
+    if (newName && newName !== oldName) void run(async () => { await window.visual.capes.rename(oldName, newName) })
   }
-
   /**
    * Beliebiges Bild in eine gültige 64x32-Cape-Textur rechnen: Motiv passgenau
    * (Cover-Fit) auf den sichtbaren Rückenteil, Ränder aus den Kantenpixeln
@@ -199,196 +205,109 @@ export default function Capes(): JSX.Element {
       ctx.fillRect(12 * K, 1 * K, 10 * K, 16 * K)
 
       const name = file.name.replace(/\.[a-z0-9]+$/i, '').slice(0, 32) || 'Cape'
-      await window.visual.capes.savePreset(name, c.toDataURL('image/png'))
-      setMsg(t('capes.imported', { name }))
-      reload()
+      const saved = await window.visual.capes.savePreset(name, c.toDataURL('image/png'))
+      setMsg(t('capes.imported', { name:saved }))
     } catch (e) {
-      setMsg(errorText(e, t))
+      setError(errorText(e, t))
     } finally {
       URL.revokeObjectURL(url)
     }
   }
 
-  async function ensurePresets(): Promise<void> {
-    for (const p of PRESETS) {
-      await window.visual.capes.savePreset(p.name, renderPreset(p.draw))
-    }
-    setMsg(t('capes.presetsAdded'))
-    reload()
-  }
 
-  async function activate(name: string | null): Promise<void> {
-    await window.visual.capes.setActive(name)
-    setActive(name)
-    setMsg(
-      name
-        ? `Cape „${name}" ist aktiv — sichtbar im Spiel mit VisualsMod (Forge-Profil).`
-        : t('capes.deactivated')
-    )
+  function ensurePresets() {
+    return run(async () => {
+      for (const p of PRESETS) {
+        if (!capes.some(c => c.name === p.name)) await window.visual.capes.savePreset(p.name, renderPreset(p.draw))
+      }
+      setMsg(t('capes.presetsAdded'))
+    })
   }
-
-  return (
-    <>
-      <div className="row" style={{ marginBottom: 18 }}>
-        <div className="grow">
-          <h1>{t('capes.title')}</h1>
-          <p className="sub" style={{ marginBottom: 0 }}>
-            {t('capes.sub')}
-          </p>
-        </div>
-        <div className="searchdrop">
-          <button className="btn primary tabchip">{'🔍 ' + t('capes.search')}</button>
-          <div className="searchmenu">
-            <button onClick={() => window.visual.openExternal('https://de.namemc.com/capes')}>
-              {t('capes.nameMc')}
-            </button>
-            <button
-              onClick={() =>
-                window.visual.openExternal(
-                  'https://www.google.com/search?q=minecraft+cape+texture+64x32+png&tbm=isch'
-                )
-              }
-            >
-              {t('capes.imageSearch')}
-            </button>
-            <button
-              onClick={() =>
-                window.visual.openExternal(
-                  'https://www.google.com/search?q=minecraft+optifine+cape+64x32+download&tbm=isch'
-                )
-              }
-            >
-              OptiFine-Cape-{t('capes.templates')} ↗
-            </button>
-          </div>
-        </div>
-        <button className="btn tabchip" onClick={ensurePresets}>
-          {t('capes.templates')}
-        </button>
-        <button
-          className="btn tabchip"
-          onClick={async () => {
-            const added = await window.visual.capes.add(t('capes.pickFile'))
-            if (added) reload()
-          }}
-        >
-          {'⬆ ' + t('capes.upload')}
-        </button>
-        <label className="btn tabchip primary" style={{ cursor: 'pointer' }}>
-          {'✦ ' + t('capes.imageAsCape')}
-          <input
-            type="file"
-            accept="image/*"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) importImage(file)
-            }}
-          />
-        </label>
+  function activate(name: string | null) {
+    return run(async () => {
+      await window.visual.capes.setActive(name)
+      setMsg(name ? t('looks.active', {name}) : t('capes.deactivated'))
+    })
+  }
+  const sources = [
+    [t('capes.nameMc'),'https://namemc.com/capes'],
+    [t('capes.imageSearch'),'https://www.google.com/search?q=minecraft+cape+texture+64x32+png&tbm=isch'],
+    ['OptiFine · ' + t('capes.templates') + ' ↗','https://www.google.com/search?q=minecraft+optifine+cape+64x32+download&tbm=isch']
+  ]
+  return <>
+    <div className="row cape-tools">
+      <h2 className="grow">{t('capes.title')} <small>{capes.length}</small></h2>
+      <div className="searchdrop" ref={menu}>
+        <button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="search" size={16}/>{t('capes.search')}</button>
+        {open && <div className="popover actions-menu searchmenu">
+          {sources.map(([label,url]) => <button key={url} onClick={() => {setOpen(false); window.visual.openExternal(url)}}>{label}</button>)}
+        </div>}
       </div>
-
-      {msg && <div className="ok" style={{ marginBottom: 12 }}>{msg}</div>}
-      {active && (
-        <div className="row" style={{ marginBottom: 12 }}>
-          <span className="badge">Aktiv: {active}</span>
-          <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => activate(null)}>
-            {t('capes.deactivate')}
+      <button className="btn" onClick={ensurePresets} disabled={busy}>{t('capes.templates')}</button>
+      <button className="btn" disabled={busy} onClick={() => run(async () => {await window.visual.capes.add(t('capes.pickFile'))})}>
+        <Icon name="upload" size={16}/>{t('capes.upload')}
+      </button>
+      <label className="btn primary">
+        <Icon name="landscape" size={16}/>{t('capes.imageAsCape')}
+        <input type="file" accept="image/*" disabled={busy} onChange={e => {
+          const file = e.target.files?.[0]
+          if (file) void run(() => importImage(file))
+          e.target.value = ''
+        }}/>
+      </label>
+    </div>
+    {msg && <p role="status" className="ok">{msg}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {active && <div className="row active-cape">
+      <span className="badge">{t('capes.active')} · {active}</span>
+      <button className="btn ghost" disabled={busy} onClick={() => activate(null)}>{t('capes.deactivate')}</button>
+    </div>}
+    <div className="capegen">
+      <CapePreview dataUrl={genPreview}/>
+      <div className="capegen-form">
+        <h3>{t('capes.generate')}</h3>
+        <p className="muted">{t('capes.genDesc')}</p>
+        <div className="row">
+          <input className="grow" placeholder={t('capes.keywords')} aria-label={t('capes.keywords')} maxLength={70} value={genText} onChange={e => setGenText(e.target.value)}/>
+          <select aria-label={t('capes.generate')} value={genStyle} onChange={e => setGenStyle(e.target.value as CapeStyle)}>
+            {STYLES.map((s,i) => <option key={s} value={s}>{names[i]}</option>)}
+          </select>
+        </div>
+        <div className="row">
+          <button className="btn" onClick={() => setGenSeed(Math.floor(Math.random()*99999))}><Icon name="refresh" size={16}/>{t('capes.roll')}</button>
+          <div className="grow"/>
+          <button className="btn" disabled={busy} onClick={() => saveGenerated(false)}>{t('common.save')}</button>
+          <button className="btn primary" disabled={busy} onClick={() => saveGenerated(true)}><Icon name="sparkles" size={16}/>{t('capes.animated')}</button>
+        </div>
+      </div>
+    </div>
+    <div className="cards">
+      {capes.map(c => <div key={c.name} className={'pcard' + (active === c.name ? ' selected' : '')}>
+        <CapePreview dataUrl={c.dataUrl}/>
+        {renaming === c.name ? <input autoFocus className="full" value={draft} aria-label={t('looks.rename')} maxLength={40}
+          onChange={e => setDraft(e.target.value)} onBlur={() => commitRename(c.name)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+            if (e.key === 'Escape') setRenaming(null)
+          }}/> : <button className="pname" title={t('capes.clickRename')} disabled={busy}
+          onClick={() => { setRenaming(c.name); setDraft(c.name) }}>
+          <span>{c.name}</span><Icon name="edit" size={14}/>
+        </button>}
+        <div className="row full">
+          <button className={'btn grow ' + (active === c.name ? 'primary' : '')} disabled={busy}
+            onClick={() => activate(active === c.name ? null : c.name)}>
+            {active === c.name && <Icon name="check" size={15}/>}{t(active === c.name ? 'capes.active' : 'capes.apply')}
           </button>
+          <button className="icon-btn danger" title={t('common.delete')} disabled={busy} onClick={() => setRemove(c.name)}><Icon name="trash" size={17}/></button>
         </div>
-      )}
-
-      <div className="capegen">
-        <CapePreview dataUrl={genPreview} />
-        <div className="capegen-form">
-          <div className="capegen-head">{'✦ ' + t('capes.generate')}</div>
-          <p className="muted" style={{ margin: '0 0 10px' }}>
-            {t('capes.genDesc')}
-          </p>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <input
-              className="grow"
-              placeholder={t('capes.keywords')}
-              value={genText}
-              onChange={(e) => setGenText(e.target.value)}
-              style={{ minWidth: 200 }}
-            />
-            <select value={genStyle} onChange={(e) => setGenStyle(e.target.value as CapeStyle)}>
-              {STYLES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="row" style={{ gap: 8, marginTop: 10 }}>
-            <button className="btn grow" onClick={() => setGenSeed(Math.floor(Math.random() * 99999))}>
-              {'🎲 ' + t('capes.roll')}
-            </button>
-            <button className="btn grow" onClick={saveGenerated}>
-              {t('common.save')}
-            </button>
-            <button className="btn primary grow" onClick={saveAnimated}>
-              {'✦ ' + t('capes.animated')}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="cards">
-        {capes.map((c) => (
-          <div key={c.name} className="pcard" style={{ alignItems: 'center' }}>
-            <CapePreview dataUrl={c.dataUrl} />
-            {renaming === c.name ? (
-              <input
-                autoFocus
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onBlur={() => commitRename(c.name)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitRename(c.name)
-                  if (e.key === 'Escape') setRenaming(null)
-                }}
-                style={{ width: '100%', textAlign: 'center' }}
-              />
-            ) : (
-              <div
-                className="pname editable"
-                title={t('capes.clickRename')}
-                onClick={() => {
-                  setRenaming(c.name)
-                  setDraft(c.name)
-                }}
-              >
-                {c.name} <span className="pencil">✎</span>
-              </div>
-            )}
-            <div className="row" style={{ width: '100%' }}>
-              <button
-                className={`btn grow ${active === c.name ? '' : 'primary'}`}
-                onClick={() => activate(active === c.name ? null : c.name)}
-              >
-                {active === c.name ? '✓ Aktiv' : 'Anwenden'}
-              </button>
-              <button
-                className="btn danger"
-                onClick={async () => {
-                  await window.visual.capes.remove(c.name)
-                  reload()
-                }}
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        ))}
-        {capes.length === 0 && (
-          <div className="pcard newcard" onClick={ensurePresets}>
-            {t('capes.loadPresets', { kind: t('capes.templates') })}
-          </div>
-        )}
-      </div>
-    </>
-  )
+      </div>)}
+      {!capes.length && <button className="pcard newcard" disabled={busy} onClick={ensurePresets}>
+        <Icon name="plus"/>{t('capes.loadPresets', { kind: t('capes.templates') })}
+      </button>}
+    </div>
+    {remove && <Confirm danger title={t('common.delete')} confirm={t('common.delete')}
+      onConfirm={() => { setRemove(''); void run(() => window.visual.capes.remove(remove)) }} onClose={() => setRemove('')}>
+      {t('looks.remove',{name:remove})}
+    </Confirm>}
+  </>
 }

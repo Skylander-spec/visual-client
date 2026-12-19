@@ -1,0 +1,96 @@
+/* Local library and manual downloads */
+.card, .pcard {
+  border-radius: 16px; border: 1px solid var(--border); background: var(--bg-1);
+  padding: clamp(16px,1.8vw,28px); min-width: 0;
+}
+.card.hover:hover { border-color: var(--border-hi); background-color: #1d1d2b }
+.card.row { gap: 14px; padding: 14px 18px; border-radius: 13px; overflow-wrap: anywhere }
+.card.row .badge { flex-shrink: 0 }
+.card.hover { cursor: pointer }
+.list { display: flex; flex-direction: column; gap: 8px; margin-block: 14px }
+.list .card .btn { flex-shrink: 0 }
+.modrow.aus > :is(img,.grow) { opacity: .63 }
+.modrow .grow .row { flex-wrap: wrap }
+.modrow .muted { font-size: 12px; margin-top: 3px }
+.mod-icon { width: 44px; height: 44px; border-radius: 11px; background: var(--bg-2); object-fit: cover; flex-shrink: 0; color: var(--text-dim) }
+.mod-title { font-weight: 650; color: var(--text) }
+.mod-desc { color: var(--text-dim); font-size: 13px; line-height: 1.5; margin-top: 3px; white-space: normal }
+.grouphead { margin: 22px 0 0; font-size: 15px; font-weight: 600 }
+.engine-picker h1 { margin-top: 6px }
+.engine-picker > select { max-width: 320px }
+.engine-picker section h2 { margin: 23px 0 13px }
+.engine-eyebrow { font-size: 11px; font-weight: 700; color: #ffba97; letter-spacing: .12em }
+.iconbtn { padding: 6px 9px }
+.list .switchbtn { padding: 8px 0 }
+.tabchip { min-height: 36px; padding-inline: 13px }
+.tabchip.primary { border-color: var(--accent-line); color: var(--accent-2); background: var(--accent-bg) }
+.searchdrop { position: relative; z-index: 4 }
+.searchmenu { top: calc(100% + 6px); right: 0; min-width: 236px }
+
+/* Skin library: a single interactive model and small pixel portraits. */
+.skin-layout { display: grid; grid-template-columns: minmax(270px, .75fr) minmax(460px, 1.3fr); gap: 24px; align-items: start }
+.skin-preview {
+  position: sticky; top: 16px; isolation: isolate; overflow: hidden; min-height: 380px; height: min(69vh,640px);
+  display: flex; align-items: center; flex-direction: column; background: var(--bg-1) center/cover;
+  border-radius: 20px; border: 1px solid var(--border-hi);
+}
+.skin-preview::before { content: ''; position: absolute; inset: 0; background: linear-gradient(0deg,#101018fa,#130b2866 45%,#22122c33); z-index: -1 }
+.skin-spotlight { min-height: 0; height: 100%; width: 100%; padding: 12px; display: grid; grid-template-rows: minmax(0,1fr); grid-template-columns: minmax(0,1fr) }
+.skin-spotlight canvas { position: static; cursor: grab; width: 100% !important; height: 100% !important; object-fit: contain; filter: drop-shadow(0 15px 20px #0006) }
+.skin-spotlight canvas:active { cursor: grabbing }
+.skin-caption { max-width: 100%; display: grid; gap: 3px; padding: 0 18px 24px; text-align: center }
+.skin-caption span { color: var(--text-dim); font-size: 13px }
+.skin-caption strong { font-size: 20px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.skin-collection { display: flex; flex-direction: column; gap: 16px; min-width: 0 }
+.skin-collection .empty { border: 1px dashed var(--border-hi); border-radius: 16px; background-color: #ffffff02; min-height: 300px }
+.skin-list { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill,minmax(170px,1fr)); max-height: 45vh; overflow-y: auto; margin: -4px; padding: 4px }
+.skin-list button, .companion-list button {
+  display: flex; align-items: center; gap: 10px; border-radius: 12px; border: 1px solid var(--border);
+  padding: 12px; font-size: 13px; font-weight: 550; background: #ffffff04; text-align: left;
+}
+.skin-list button span, .pname span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.skin-list button canvas { width: 32px; height: 32px; border-radius: 5px; image-rendering: pixelated }
+:is(.skin-list,.companion-list) button:hover { border-color: var(--border-hi); background: #ffffff09 }
+:is(.skin-list,.companion-list) button[aria-pressed=true] { border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent-2) }
+.skin-edit h3 { overflow-wrap: anywhere }
+.skin-edit .row + .row { margin-top: 13px; flex-wrap: wrap }
+
+/* Cosmetics */
+.looks-tabs button { white-space: nowrap; flex: auto; padding: 9px 14px }
+.client-wardrobe .page-head { margin-bottom: 14px }
+.wardrobe-layout { display: grid; gap: 18px; grid-template-columns: 1.1fr 1fr; align-items: stretch }
+.wardrobe-layout .card { padding-top: 13px }
+.wardrobe-layout .card h2 { font-size: 19px; margin-block: 8px 20px; color: var(--accent-2) }
+.wardrobe-layout .form-grid { margin-bottom: 14px }
+.wardrobe-layout .field input[type=range] { height: 40px }
+.companion-list { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; margin-top: 13px }
+.companion-list button { justify-content: space-between; padding: 8px 10px; min-height: 43px; border-radius: 10px; overflow-wrap: anywhere; gap: 4px }
+.wardrobe-save { position: sticky; bottom: 0; z-index: 1; background: #101018f5; padding: 12px 10px 12px 2px; margin-top: 12px; border-top: 1px solid var(--border) }
+.look-options .switch-row { min-height: 56px; font-size: 14px }
+.cape-tools { flex-wrap: wrap; margin-top: 26px; padding-bottom: 10px }
+.cape-tools label.btn { position: relative; overflow: hidden }
+.cape-tools label.btn input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+.cape-tools label.btn:focus-within { outline: 2px solid white; outline-offset: 3px }
+.active-cape .badge { white-space: normal; overflow-wrap: anywhere }
+.capegen {
+  display: flex; align-items: center; gap: clamp(30px,5vw,76px); margin: 12px 0 22px; background: linear-gradient(117deg,var(--accent-bg),var(--bg-1) 48%);
+  padding: 23px 3.2vw; border: 1px solid var(--border); border-radius: 17px;
+}
+.capegen > :first-child { flex-shrink: 0; box-shadow: 0 15px 28px #07061155 }
+.capegen-form { display: grid; gap: 12px; flex: 1; min-width: 0 }
+.capegen-form .row { flex-wrap: wrap }
+.cards { display: grid; grid-template-columns: repeat(auto-fill,minmax(196px,1fr)); gap: 13px }
+.pcard { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 22px 14px 14px }
+.pcard.selected { border-color: var(--accent-line) }
+.pname { display: inline-flex; text-align: center; gap: 8px; align-items: center; max-width: 100%; height: 40px; font-weight: 590 }
+.pname > svg { color: var(--text-faint) }
+.pname:hover { color: var(--accent-2) }
+.newcard { min-height: 160px; justify-content: center; border-style: dashed; color: var(--text-dim) }
+.newcard:hover { border-color: var(--accent); color: var(--accent-2) }
+@media (max-width: 1030px) {
+  .wardrobe-layout { gap: 12px; grid-template-columns: 1fr 1fr }
+  .wardrobe-layout .form-grid { column-gap: 9px }
+  .companion-list button { font-size: 12px; padding: 8px }
+  .skin-layout { gap: 16px }
+  .tabchip { padding-inline: 9px }
+}

@@ -1,8 +1,11 @@
 import { useState } from 'react'
-import Logo from '../components/Logo'
+import WelcomeLayout from '../components/WelcomeLayout'
 import { useT } from '../lib/i18n'
 
-export default function Login({ onLogin }: { onLogin: () => void }): JSX.Element {
+export default function Login({ onLogin, onBack }: {
+  onLogin: () => Promise<void>
+  onBack: () => void
+}): JSX.Element {
   const t = useT()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState<'ms' | 'offline' | null>(null)
@@ -13,8 +16,8 @@ export default function Login({ onLogin }: { onLogin: () => void }): JSX.Element
     setError('')
     try {
       await window.visual.auth.microsoft()
-      onLogin()
-    } catch (e) {
+      await onLogin()
+    } catch {
       setError(t('login.microsoftFailed'))
     } finally {
       setBusy(null)
@@ -22,48 +25,50 @@ export default function Login({ onLogin }: { onLogin: () => void }): JSX.Element
   }
 
   async function offline(): Promise<void> {
+    if (busy !== null) return
     if (!name.trim()) {
       setError(t('login.enterName'))
       return
     }
     setBusy('offline')
-    await window.visual.auth.offline(name.trim())
-    onLogin()
-    setBusy(null)
+    setError('')
+    try {
+      await window.visual.auth.offline(name.trim())
+      await onLogin()
+    } catch {
+      setError(t('welcome.offlineFailed'))
+    } finally {
+      setBusy(null)
+    }
   }
 
   return (
-    <div className="login">
-      <div className="panel panelfade">
-        <div className="mark">
-          <Logo size={64} />
-        </div>
-        <h1>Visual Client</h1>
-        <p className="sub" style={{ marginBottom: 8 }}>
-          PvP · Forge · Modrinth
-        </p>
-        <button className="btn primary" onClick={microsoft} disabled={busy !== null}>
-          {busy === 'ms' ? t('common.loading') : t('top.addMicrosoft')}
+    <WelcomeLayout step={2}>
+        <h1 id="welcome-heading">{t('welcome.account')}</h1>
+        <p className="welcome-note">{t('welcome.accountHint')}</p>
+        <button className="btn primary welcome-microsoft" onClick={microsoft} disabled={busy !== null}>
+          {busy === 'ms' ? t('common.loading') : t('welcome.microsoft')}
         </button>
-        <div className="muted">{t('common.or')}</div>
-        <div className="row">
+        <div className="welcome-divider">{t('login.offlinePlay')}</div>
+        <form className="welcome-offline" onSubmit={(event) => { event.preventDefault(); void offline() }}>
+          <label htmlFor="welcome-player-name">{t('top.offlineName')}</label>
           <input
-            className="grow"
-            placeholder={t('top.offlineName')}
+            id="welcome-player-name"
             value={name}
             maxLength={16}
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && offline()}
+            disabled={busy !== null}
+            spellCheck={false}
           />
-          <button className="btn" onClick={offline} disabled={busy !== null}>
-            {t('login.offlinePlay')}
+          <button className="btn" type="submit" disabled={busy !== null}>
+            {busy === 'offline' ? t('common.loading') : t('welcome.continue')}
           </button>
-        </div>
-        {error && <div className="error">{error}</div>}
-        <div className="muted" style={{ marginTop: 6 }}>
-          {t('login.offlineHint')}
-        </div>
-      </div>
-    </div>
+        </form>
+        {error && <div className="error" role="alert">{error}</div>}
+        <p className="welcome-note welcome-offline-hint">{t('welcome.offlineHint')}</p>
+        <button className="welcome-back" onClick={onBack} disabled={busy !== null}>
+          ← {t('welcome.changeLanguage')}
+        </button>
+    </WelcomeLayout>
   )
 }

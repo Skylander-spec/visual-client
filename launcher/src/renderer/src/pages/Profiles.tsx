@@ -1,185 +1,149 @@
-import horizonIcon from '../assets/rust-ferris.png'
-import sunset from '../assets/horizon-sunset.webp'
-import village from '../assets/horizon-village.webp'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Profile } from '../env'
-import { loaderInfo } from '../lib/loaders'
-import ProfileSettings from '../components/ProfileSettings'
+import { LOADERS } from '../lib/loaders'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/fehler'
+import { scenes } from '../lib/appearance'
+import { type ProfileSort, type ProfileLoaderFilter, selectLibraryProfiles } from '../lib/profileLibrary'
+import Icon from '../components/LauncherIcon'
+import { Confirm, Search } from '../components/Controls'
+import { LastPlayed, ProfileArt, profileDetails } from '../components/ProfileArt'
 
-/**
- * Relative Zeitangabe. Die Einheiten standen fest auf Deutsch („vor 4T“) —
- * sie kommen jetzt aus dem Wörterbuch, damit sie der Sprache folgen.
- */
-function timeAgo(
-  iso: string | undefined,
-  t: (key: string, vars?: Record<string, string | number>) => string
-): string {
-  if (!iso) return t('time.never')
-  const s = (Date.now() - new Date(iso).getTime()) / 1000
-  if (s < 3600) return t('time.minutes', { n: Math.max(1, Math.floor(s / 60)) })
-  if (s < 86400) return t('time.hours', { n: Math.floor(s / 3600) })
-  if (s < 86400 * 30) return t('time.days', { n: Math.floor(s / 86400) })
-  return t('time.months', { n: Math.floor(s / 86400 / 30) })
+type Target = { p: Profile; anchor: HTMLButtonElement }
+type LibraryProps = {
+  profiles: Profile[]; activeId: string | null; favorites: string[]; busy: boolean
+  onFavorite: (id: string) => void; onSelect: (p: Profile) => void; onCreate: () => void
+  onChanged: () => Promise<void>; onEdit: (p: Profile) => void; onPlay: (p: Profile) => void; onMods: (id: string) => void
 }
 
-export default function Profiles({
-  profiles,
-  onChanged,
-  onPlay,
-  onMods
-}: {
-  profiles: Profile[]
-  onChanged: () => void
-  onPlay: (id: string) => void
-  onMods: (id: string) => void
-}): JSX.Element {
+function Actions({ target, close, onEdit, onMods, onDelete, run, busy }: {
+  target: Target; close: () => void; onDelete: () => void; busy: boolean
+  run: (task: () => Promise<unknown>) => void
+} & Pick<LibraryProps, 'onEdit' | 'onMods'>) {
+  const { p, anchor } = target
   const t = useT()
-  const [editing, setEditing] = useState<Profile | null>(null)
-  const [creating, setCreating] = useState(false)
-  const [menuFor, setMenuFor] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const menuRef = useRef<HTMLDivElement>(null)
-
+  const ref = useRef<HTMLDivElement>(null)
+  const rect = anchor.getBoundingClientRect()
+  const api = window.visual.profiles
   useEffect(() => {
-    const close = (e: MouseEvent): void => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuFor(null)
+    ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    function escape(e: KeyboardEvent) {
+      if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus() }
     }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
-  }, [])
+    window.addEventListener('keydown', escape)
+    window.addEventListener('resize', close)
+    return () => { window.removeEventListener('keydown', escape); window.removeEventListener('resize', close) }
+  }, [anchor, close])
+  const position = rect.bottom + 292 < window.innerHeight
+    ? { top: rect.bottom + 6 } : { bottom: window.innerHeight - rect.top + 6 }
+  return createPortal(<div className="menu-layer" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>
+    <div ref={ref} className="popover actions-menu" style={{...position, left: Math.max(12, rect.right - 235)}}
+      onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close() }}>
+      <button disabled={busy} onClick={() => {close(); onEdit(p)}}><Icon name="edit"/>{t('profiles.edit')}</button>
+      <button onClick={() => {close(); onMods(p.id)}}><Icon name="mods"/>{t('nav.mods')}</button>
+      <button onClick={() => run(() => api.openFolder(p.id))}><Icon name="folder"/>{t('profiles.openFolder')}</button>
+      <button onClick={() => run(() => api.openMods(p.id))}><Icon name="folder"/>{t('engine.openMods')}</button>
+      <button disabled={busy} onClick={() => run(() => api.duplicate(p.id))}><Icon name="duplicate"/>{t('profiles.duplicate')}</button>
+      <button disabled={busy} onClick={() => run(() => api.exportZip(p.id))}><Icon name="download"/>{t('profiles.export')}</button>
+      <hr/>
+      <button className="danger" disabled={busy} onClick={onDelete}><Icon name="trash"/>{t('common.remove')}</button>
+    </div>
+  </div>, document.body)
+}
 
-  const shown = query.trim()
-    ? profiles.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
-    : profiles
+export default function Profiles({ profiles, activeId, favorites, busy, onFavorite, onSelect, onCreate, onChanged, onEdit, onPlay, onMods }: LibraryProps) {
+  const t = useT()
+  const [query, setQuery] = useState('')
+  const [loader, setLoader] = useState<ProfileLoaderFilter>('all')
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [sort, setSort] = useState<ProfileSort>('favorites')
+  const [target, setTarget] = useState<Target | null>(null)
+  const [remove, setRemove] = useState<Profile | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const shown = selectLibraryProfiles(profiles, { query, loader, favoritesOnly, favorites, sort })
+  function reset() { setQuery(''); setFavoritesOnly(false); setLoader('all') }
+  async function run(task: () => Promise<unknown>) {
+    setTarget(null)
+    setPending(true)
+    setError('')
+    try {
+      const result = await task()
+      if (typeof result === 'string' && result) setError(result)
+      await onChanged()
+    } catch (e) { setError(errorText(e, t)) }
+    finally { setPending(false) }
+  }
 
-  return (
-    <>
-      <div className="row" style={{ marginBottom: 16 }}>
-        <div className="grow">
-          <h1>{t('profiles.title')}</h1>
-        </div>
-        <button className="btn tabchip" onClick={() => setCreating(true)}>
-          {'⊞ ' + t('profiles.create')}
-        </button>
-      </div>
-      <div className="row" style={{ marginBottom: 16 }}>
-        <input
-          className="grow"
-          placeholder={t('profiles.search')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
-
-      <div className="list">
-        {shown.map((p) => {
-          const li = p.engine === 'horizon' ? { label: 'Rust · Beta', className: 'lb-horizon' } : loaderInfo(p.loader)
-          return (
-            <div key={p.id} className="card hover row prow" style={{ position: 'relative' }}>
-              <img className={`profile-picture ${p.engine === 'horizon' ? 'rust' : ''}`} src={p.engine === 'horizon' ? horizonIcon : village} alt={p.engine === 'horizon' ? 'Ferris · Rust' : 'Minecraft'} />
-              <div className="grow">
-                <div className="row" style={{ gap: 8 }}>
-                  <span className="pname">{p.name}</span>
-                  {p.group && <span className="badge gray">{p.group}</span>}
-                </div>
-                <div
-                  className="muted"
-                  style={{ marginTop: 4, fontFamily: 'var(--font-pixel)', fontSize: 11 }}
-                >
-                  ⛏ {p.mcVersion} <span style={{ opacity: 0.4 }}>|</span> ◆ {li.label}{' '}
-                  <span style={{ opacity: 0.4 }}>|</span> {timeAgo(p.lastPlayed, t)}
-                </div>
-              </div>
-              <button className="btn primary tabchip" onClick={() => onPlay(p.id)}>
-                {'▶ ' + t('play.launch')}
-              </button>
-              <button className="btn tabchip" onClick={() => onMods(p.id)}>
-                ◫ Mods
-              </button>
-              <button
-                className="btn"
-                title={t('common.options')}
-                onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}
-              >
-                ⚙
-              </button>
-              {menuFor === p.id && (
-                <div className="ctxmenu" ref={menuRef}>
-                  <button
-                    onClick={() => {
-                      setMenuFor(null)
-                      setEditing(p)
-                    }}
-                  >
-                    ⚙ Profil bearbeiten
-                  </button>
-                  <button
-                    onClick={async () => {
-                      setMenuFor(null)
-                      await window.visual.profiles.duplicate(p.id)
-                      onChanged()
-                    }}
-                  >
-                    ⧉ Duplizieren
-                  </button>
-                  <button
-                    onClick={async () => {
-                      setMenuFor(null)
-                      await window.visual.profiles.exportZip(p.id)
-                    }}
-                  >
-                    ⬇ Exportieren
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuFor(null)
-                      window.visual.profiles.openFolder(p.id)
-                    }}
-                  >
-                    ▤ Ordner öffnen
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuFor(null)
-                      window.visual.profiles.openMods(p.id)
-                    }}
-                  >
-                    ◫ Mods-Ordner öffnen
-                  </button>
-                  <hr />
-                  <button
-                    className="danger"
-                    onClick={async () => {
-                      setMenuFor(null)
-                      await window.visual.profiles.remove(p.id)
-                      onChanged()
-                    }}
-                  >
-                    ✕ Löschen
-                  </button>
-                </div>
-              )}
-            </div>
-          )
-        })}
-        {shown.length === 0 && (
-          <div className="muted">
-            {profiles.length === 0 ? t('profiles.none') : t('profiles.noMatch')}
+  return <>
+    <div className="page-head">
+      <h1>{t('profiles.title')} <small>{profiles.length}</small></h1>
+      <button className="btn primary" onClick={onCreate}><Icon name="plus" size={18}/>{t('ui.create')}</button>
+    </div>
+    {!!profiles.length && <div className="library-toolbar">
+      <Search value={query} onChange={setQuery} label={t('ui.searchHint')}/>
+      <button className="btn pin" aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
+        <Icon name="star" size={16}/>{t('ui.favorites')}
+      </button>
+      <select aria-label={t('ui.filter')} value={loader} onChange={e => setLoader(e.target.value as ProfileLoaderFilter)}>
+        <option value="all">{t('ui.filter')}</option><option value="java">Java</option><option value="horizon">Rust</option>
+        {LOADERS.map(l => <option key={l.id} value={l.id}>{l.label}</option>)}
+      </select>
+      <select aria-label={t('ui.sort')} value={sort} onChange={e => setSort(e.target.value as ProfileSort)}>
+        <option value="favorites">{t('ui.favFirst')}</option><option value="recent">{t('ui.recent')}</option>
+        <option value="name">{t('ui.byName')}</option><option value="created">{t('ui.byDate')}</option>
+      </select>
+    </div>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {pending && <p className="muted" role="status">{t('common.loading')}</p>}
+    <div className="profile-library">
+      {shown.map(p => {
+        const favorite = favorites.includes(p.id)
+        const rust = p.engine === 'horizon'
+        const banner = rust ? scenes[1] : p.loader === 'vanilla' || p.loader === 'forge' ? scenes[2] : scenes[0]
+        return <article className={'profile-card' + (p.id === activeId ? ' selected' : '')} key={p.id}>
+          <div className="profile-banner" style={{backgroundImage:'url(' + banner.image + ')'}}>
+            <span>{rust ? 'Rust · Beta' : 'Java'}</span>
+            <button className="pin icon-btn" aria-pressed={favorite} title={t(favorite ? 'ui.unpin' : 'ui.pin')} onClick={() => onFavorite(p.id)}>
+              <Icon name="star" size={17}/>
+            </button>
           </div>
-        )}
-      </div>
-
-      {(editing || creating) && (
-        <ProfileSettings
-          profile={editing}
-          onClose={() => {
-            setEditing(null)
-            setCreating(false)
-          }}
-          onSaved={onChanged}
-        />
-      )}
-    </>
-  )
+          <button className="profile-label" title={p.name + ' · ' + t('ui.choose')} onClick={() => onSelect(p)}>
+            <ProfileArt profile={p}/>
+            <span className="grow">
+              <strong>{p.name}</strong>
+              <small>{profileDetails(p)}</small>
+            </span>
+            {p.id === activeId && <span className="active-mark"><Icon name="check" size={14}/></span>}
+          </button>
+          <div className="profile-last"><Icon name="clock" size={14}/><LastPlayed profile={p}/>
+            {p.group && <span title={p.group}>{p.group}</span>}
+          </div>
+          <div className="profile-actions">
+            <button disabled={busy || pending} className="btn grow" onClick={() => onPlay(p)}><Icon name="play" size={16}/>{t('play.launch')}</button>
+            <button disabled={busy || pending} className="icon-btn" title={t('profiles.edit')} onClick={() => onEdit(p)}><Icon name="edit" size={17}/></button>
+            <button disabled={pending} className="icon-btn" title={t('common.options')} aria-expanded={target?.p.id === p.id}
+              onClick={e => setTarget({ p, anchor: e.currentTarget })}><Icon name="more"/></button>
+          </div>
+        </article>
+      })}
+    </div>
+    {!shown.length && <div className="empty">
+      <Icon name={profiles.length ? 'search' : 'profiles'} size={44}/>
+      <h2>{t(profiles.length ? 'profiles.noMatch' : 'ui.first')}</h2>
+      {!profiles.length && <p>{t('ui.firstHint')}</p>}
+      <button className="btn" onClick={profiles.length ? reset : onCreate}>{t(profiles.length ? 'common.reset' : 'ui.create')}</button>
+    </div>}
+    {target && <Actions target={target} close={() => setTarget(null)} busy={busy} onEdit={onEdit} onMods={onMods}
+      run={run} onDelete={() => { setRemove(target.p); setTarget(null) }}/>}
+    {remove && <Confirm danger title={t('ui.unlist')} confirm={t('common.remove')} onClose={() => setRemove(null)}
+      onConfirm={() => {
+        setRemove(null)
+        void run(async () => {
+          await window.visual.profiles.remove(remove.id)
+          if (favorites.includes(remove.id)) onFavorite(remove.id)
+        })
+      }}>{t('ui.unlistHint', { name: remove.name })}</Confirm>}
+  </>
 }

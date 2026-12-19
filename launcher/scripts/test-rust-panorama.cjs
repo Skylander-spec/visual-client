@@ -1,5 +1,5 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const os=require('node:os');const vm=require('node:vm');const ts=require('typescript');const Zip=require('adm-zip');const {EventEmitter}=require('node:events');
-function load(file,imports){const m={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/main',file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,{module:m,exports:m.exports,process,URL,Buffer,console,require:id=>id in imports?imports[id]:require(id)});return m.exports;}
+function load(file,imports,globals={}){const m={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/main',file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,{module:m,exports:m.exports,process,URL,Buffer,console,...globals,require:id=>id in imports?imports[id]:require(id)});return m.exports;}
 function temp(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'visual-engine-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
 function panorama(root,version,size){const zip=new Zip();for(let i=0;i<6;i++){const b=Buffer.alloc(1200);Buffer.from('89504e470d0a1a0a','hex').copy(b);b.writeUInt32BE(size,16);b.writeUInt32BE(size,20);zip.addFile(`assets/minecraft/textures/gui/title/background/panorama_${i}.png`,b)}const dir=path.join(root,'versions',version);fs.mkdirSync(dir,{recursive:true});zip.writeZip(path.join(dir,`${version}.jar`));}
 test('panorama accepts classic 256px faces and prefers higher resolution',t=>{const root=temp(t);panorama(root,'1.8.9',256);const api=()=>load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});assert.equal(api().panoramaFaces().length,6);panorama(root,'1.21.11',1024);assert.equal(Buffer.from(api().panoramaFaces()[0].split(',')[1],'base64').readUInt32BE(16),1024)});
@@ -12,7 +12,7 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
   fs.mkdirSync(dir, {recursive:true}); fs.writeFileSync(path.join(dir,'.visual-ready'),'v0.2.97'); fs.writeFileSync(path.join(dir,process.platform==='win32'?'horizon-client.exe':'horizon-client'),'fixture');
   const sha = b => require('crypto').createHash('sha1').update(b).digest('hex');
   const client=Buffer.from('client'), server=Buffer.from('server'), asset=Buffer.from('asset');
-  const index=Buffer.from(JSON.stringify({objects:{sample:{hash:sha(asset)}}}));
+  const index=Buffer.from(JSON.stringify({objects:{sample:{hash:sha(asset)},sameBytes:{hash:sha(asset)}}}));
   const manifest=Buffer.from(JSON.stringify({libraries:[{downloads:{artifact:{path:'test/library.jar',url:'https://libraries.minecraft.net/library.jar',sha1:sha(asset)}}}],downloads:{client:{url:'https://piston-data.mojang.com/client'},server:{url:'https://piston-data.mojang.com/server'}},assetIndex:{id:'34',url:'https://piston-meta.mojang.com/index',sha1:sha(index)}}));
   fs.writeFileSync(path.join(dir,'research-lock.json'),JSON.stringify({minecraft:{manifest_sha1:sha(manifest),client_sha1:sha(client),server_sha1:sha(server),java_major:25}}));
   const downloads=[]; let prepared=false;
@@ -30,8 +30,16 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
       assert.equal(fs.readFileSync(path.join(root,'minecraft/libraries/test/library.jar'),'utf8'),'asset');prepared=true;callback(null,'','');
     }}
   });
-  await api.setupHorizon('fresh'); assert.equal(prepared,true); assert.equal(downloads.length,6);
+  const statuses = [];
+  await api.setupHorizon('fresh', (key, vars) => statuses.push([key, vars?.pct]));
+  assert.equal(prepared,true); assert.equal(downloads.length,6);
+  assert.deepEqual(statuses.filter(([key]) => key === 'engine.assets'),
+    [['engine.assets', 0], ['engine.assets', 100]]);
   assert.equal(fs.existsSync(path.join(root,'minecraft/assets/indexes/34.json')),true);
+  const log = fs.readFileSync(path.join(root,'rust-setup.log'),'utf8');
+  assert.match(log,/Checking 1 Minecraft assets/);
+  assert.match(log,/engine.exporting/);
+  assert.match(log,/Rust resources ready/);
   await api.setupHorizon('fresh'); assert.equal(downloads.length,6);
 });
 
@@ -58,4 +66,222 @@ test('setup retains a diagnostic log and exposes unexpected failure details', as
  });
  await assert.rejects(api.setupHorizon('test'),err=>err.key==='engine.prepareDetail'&&err.vars.detail==='fixture connection closed');
  assert.match(fs.readFileSync(path.join(root,'rust-setup.log'),'utf8'),/fixture connection closed/);
+});
+
+test('Windows Java runtime is only installed after the archive is extracted', { skip: process.platform !== 'win32' }, async t => {
+  const root = temp(t);
+  const fakeFs = {
+    ...fs,
+    existsSync: file => !String(file).startsWith('C:\\Program Files\\') && fs.existsSync(file)
+  };
+  const archive = new Zip();
+  archive.addFile('jre-25.0.1/bin/java.exe', Buffer.from('runtime fixture'));
+  archive.addFile('jre-25.0.1/lib/modules', Buffer.from('modules fixture'));
+  const statuses = [];
+  const api = load('launch.ts', {
+    fs: fakeFs, electron: {}, './paths': { DATA_DIR: root },
+    './auth': {}, './profiles': {}, './fabric': {}, './neoforge': {}, './worlds': {},
+    './repair': {}, './horizon': {}, './errors': { VError: Error },
+    './modrinth': { downloadFile: async (_url, dest) => archive.writeZip(dest) }
+  });
+  const executable = await api.ensureJava(25, key => statuses.push(key));
+  assert.match(executable, /jre-25.*java\.exe$/);
+  assert.equal(fs.readFileSync(path.resolve(path.dirname(executable), '../lib/modules'), 'utf8'), 'modules fixture');
+  assert.deepEqual(fs.readdirSync(path.join(root, 'java')), [path.basename(path.dirname(path.dirname(executable)))]);
+  assert.deepEqual(statuses, ['launch.javaDownload', 'launch.javaExtract']);
+});
+
+test('Rust mod import uses the in-game folder and refuses collisions and Java mods', t => {
+  const root = temp(t);
+  const api = load('horizon.ts', {
+    electron: { app: {} },
+    './paths': { DATA_DIR: root, MC_ROOT: root, instanceDir: () => root },
+    './profiles': { getProfile: id => id === 'rust' ? { engine: 'horizon', mcVersion: '26.3' } : { engine: 'java' } },
+    './modrinth': {}, './errors': { VError: Error }
+  });
+  const source = path.join(root, 'test.hmod');
+  const zip = new Zip();
+  zip.addFile('horizon-mod.toml', Buffer.from('id = "fixture"'));
+  zip.writeZip(source);
+  assert.equal(api.importRustMod('rust', source), 'test.hmod');
+  assert.deepEqual(Array.from(api.listRustMods('rust')), ['test.hmod']);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'horizon', 'horizon-mods', 'test.hmod')), fs.readFileSync(source));
+  assert.throws(() => api.importRustMod('rust', source), /engine.modExists/);
+  assert.throws(() => api.importRustMod('rust', path.join(root, 'wrong.jar')), /engine.invalidMod/);
+  assert.throws(() => api.importRustMod('java', source), /engine.invalid/);
+});
+
+test('launcher ready never provisions profiles and retains only manual download APIs', async () => {
+  const requests = []
+  const handlers = new Map()
+  class Window {
+    webContents = { setWindowOpenHandler() {}, isLoading: () => false, send(name) { requests.push(name) } }
+    once() {}
+    loadFile() {}
+    loadURL() {}
+  }
+  const app = { isPackaged: false, whenReady: async () => {}, on() {}, getAppPath: () => __dirname }
+  load('index.ts', {
+    electron: { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (name, fn) => handlers.set(name, fn) } },
+    './paths': { ensureDirs() {} }, './profiles': {}, './modrinth': {}, './auth': {},
+    './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {},
+    './launch': { setInstanceListener() {} }, './client-preferences': {},
+    './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
+    './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}) },
+    './discord': { initDiscord() {} }
+  }, { __dirname })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requests, [])
+  for (const id of ['mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check']) assert.ok(handlers.has(id), id)
+  for (const id of ['pack:install', 'visuals:install', 'perf:apply']) assert.ok(!handlers.has(id), id)
+  assert.ok(!require('../package.json').build.files.some(pattern => pattern.endsWith('.jar')))
+})
+
+test('five Java loaders leave empty, existing and disabled mod files alone even with old auto flags', async t => {
+  const root = temp(t)
+  const launches = [], requests = []
+  class Client extends EventEmitter { async launch(args) { launches.push(args); return {} } }
+  const fail = (...args) => { requests.push(args); throw Error('unrequested download') }
+  const version = '1.21.11'
+  const dir = path.join(root, 'versions', version)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, version + '.json'), JSON.stringify({ javaVersion: { majorVersion: 21 } }))
+  fs.mkdirSync(path.join(root, 'forge-installers'))
+  fs.writeFileSync(path.join(root, 'forge-installers', 'forge-1.21.11-42-installer.jar'), 'fixture')
+  const profile = { id: 'old', name: 'World', autoVisuals: true, ramGb: 4, javaPath: process.execPath, forgeVersion: '42', mcVersion: version, mods: [] }
+  const api = load('launch.ts', {
+    'minecraft-launcher-core': { Client }, './paths': { DATA_DIR: root, MC_ROOT: root, instanceDir: () => path.join(root, profile.loader) },
+    './profiles': { getProfile: () => profile, touchLastPlayed() {} },
+    './auth': { mclcAuth: async () => ({}) }, './modrinth': { downloadFile: fail, installMod: fail },
+    './fabric': { ensureFabric: async () => 'fabric', ensureQuilt: async () => 'quilt' },
+    './neoforge': { ensureNeoForge: async () => 'neoforge', neoforgeJvmArgs: () => [] },
+    './errors': { VError: Error }, './horizon': {}, './repair': { entferneKaputteJars: () => [] },
+    './worlds': load('worlds.ts', {})
+  }, { fetch: fail })
+  const win = { isDestroyed: () => false, webContents: { send() {} } }
+  for (const loader of ['fabric', 'quilt', 'neoforge', 'forge', 'vanilla']) {
+    profile.loader = loader
+    const mods = path.join(root, loader, 'mods')
+    await api.launchProfile(win, profile.id, 'en')
+    assert.ok(!fs.existsSync(mods) || fs.readdirSync(mods).length === 0)
+    fs.mkdirSync(mods, { recursive: true })
+    const keep = ['visuals-fabric.jar', 'visual-branding.jar.disabled', 'fabric-api.jar.disabled', 'custom.jar']
+    for (const file of keep) fs.writeFileSync(path.join(mods, file), 'unchanged')
+    await api.launchProfile(win, profile.id, 'ru')
+    assert.deepEqual(fs.readdirSync(mods).sort(), keep.sort())
+    for (const file of keep) assert.equal(fs.readFileSync(path.join(mods, file), 'utf8'), 'unchanged')
+  }
+  assert.equal(launches.length, 10)
+  assert.deepEqual(requests, [])
+})
+
+test('explicit installation retrieves only selected file and reports other requirements', async t => {
+  const root = temp(t)
+  const profile = { loader: 'fabric', mcVersion: '1.21.11', mods: [] }
+  const fetched = []
+  const api = load('modrinth.ts', {
+    './paths': { instanceDir: () => root },
+    './profiles': { getProfile: () => profile, updateMods: (_, mods) => { profile.mods = mods } },
+    './errors': { VError: Error }
+  }, {
+    AbortController, setTimeout, clearTimeout, fetch: async url => {
+      fetched.push(url)
+      if (url === 'https://example.invalid/selected.jar') return new Response('selected')
+      if (url.includes('/version?')) return Response.json([{
+        id: '1', files: [{ url: 'https://example.invalid/selected.jar', filename: 'selected.jar', primary: true }],
+        dependencies: [{ project_id: 'dependency', dependency_type: 'required' }, { project_id: 'other', dependency_type: 'optional' }]
+      }])
+      return Response.json({ title: 'Selected' })
+    }
+  })
+  const result = await api.installMod('old', 'selected')
+  assert.equal(fetched.length, 3)
+  assert.deepEqual([...result.missingDependencies], ['dependency'])
+  assert.deepEqual(fs.readdirSync(path.join(root, 'mods')), ['selected.jar'])
+  assert.equal(profile.mods.length, 1)
+})
+
+test('updating a Java mod replaces the active jar only after a successful download', async t => {
+  const root = temp(t);
+  const modsDir = path.join(root, 'mods');
+  fs.mkdirSync(modsDir);
+  fs.writeFileSync(path.join(modsDir, 'old.jar'), 'old');
+  const profile = { loader: 'fabric', mcVersion: '1.21.11', mods: [{ projectId: 'demo', fileName: 'old.jar', kind: 'mod' }] };
+  let failed = true;
+  const api = load('modrinth.ts', {
+    './paths': { instanceDir: () => root },
+    './profiles': { getProfile: () => profile, updateMods: (_, mods) => { profile.mods = mods } },
+    './errors': { VError: Error }
+  }, {
+    AbortController, setTimeout, clearTimeout, fetch: async url => {
+      if (url === 'https://example.invalid/new.jar') return new Response('new', { status: failed ? 503 : 200 });
+      if (url.includes('/version?')) return Response.json([{ id: 'v2', files: [{ filename: 'new.jar', primary: true, url: 'https://example.invalid/new.jar' }] }]);
+      return Response.json({ title: 'Demo' });
+    }
+  });
+  await assert.rejects(api.installMod('java', 'demo'), /error.download/);
+  assert.deepEqual(fs.readdirSync(modsDir), ['old.jar']);
+  failed = false;
+  await api.installMod('java', 'demo');
+  assert.deepEqual(fs.readdirSync(modsDir), ['new.jar']);
+  assert.equal(profile.mods[0].fileName, 'new.jar');
+  const backups = path.join(root, 'content-backups');
+  assert.equal(fs.readFileSync(path.join(backups, fs.readdirSync(backups)[0], 'old.jar'), 'utf8'), 'old');
+});
+
+test('classic shader ZIP transfers both ways without overwriting or copying invalid archives', async t => {
+  const root = temp(t);
+  const profiles = { java: { engine: 'java' }, rust: { engine: 'horizon' } };
+  const api = load('shaders.ts', {
+    './profiles': { getProfile: id => profiles[id] },
+    './paths': { instanceDir: id => path.join(root, id) },
+    './errors': { VError: Error }
+  });
+  const java = path.join(root, 'java', 'shaderpacks');
+  const rust = path.join(root, 'rust', 'horizon', 'shaderpacks');
+  fs.mkdirSync(java, { recursive: true });
+  const archive = new Zip();
+  archive.addFile('shaders/final.fsh', Buffer.from('void main() {}'));
+  archive.writeZip(path.join(java, 'classic.zip'));
+  assert.deepEqual(Array.from(await api.listShaderZips('java')), ['classic.zip']);
+  assert.deepEqual(Array.from(await api.listShaderZips('rust')), []);
+  await api.copyShaderZip('java', 'rust', 'classic.zip');
+  assert.deepEqual(fs.readFileSync(path.join(rust, 'classic.zip')), fs.readFileSync(path.join(java, 'classic.zip')));
+  await assert.rejects(api.copyShaderZip('rust', 'java', 'classic.zip'), /shaderShare.exists/);
+  await assert.rejects(api.copyShaderZip('java', 'rust', '../classic.zip'), /shaderShare.invalid/);
+  fs.renameSync(path.join(rust, 'classic.zip'), path.join(rust, 'other.zip'));
+  await api.copyShaderZip('rust', 'java', 'other.zip');
+  fs.writeFileSync(path.join(rust, 'broken.zip'), 'not a ZIP');
+  await assert.rejects(api.copyShaderZip('rust', 'java', 'broken.zip'), /shaderShare.invalid/);
+  assert.deepEqual(Array.from(await api.listShaderZips('java')), ['classic.zip', 'other.zip']);
+});
+
+test('Rust catalog selects compatible non-revoked releases and verifies downloads', async t => {
+  const root = temp(t);
+  const crypto = require('node:crypto');
+  const bytes = Buffer.from('verified catalog fixture');
+  const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+  const file = { name: 'example.hmod', size: bytes.length, sha256: hash, url: 'https://github.com/horizon-rust/horizon-mods/releases/download/example/example.hmod' };
+  const version = { version: '1.0', api: '0.1', game: '26.3', file };
+  const index = { schema: 1, revoked: [{ sha256: 'b'.repeat(64) }], projects: [
+    { id: 'example', name: 'Example', kind: 'mod', versions: [{ ...version, file: { ...file, sha256: 'b'.repeat(64) } }, version] },
+    { id: 'projecte', name: 'ProjectE content', kind: 'mod', versions: [version] },
+    { id: 'engine', name: 'Native build', kind: 'native-mod', versions: [version] },
+    { id: 'shader', name: 'New shader', kind: 'shader', versions: [{ ...version, file: { ...file, name: 'example.hshader' } }] }
+  ] };
+  let valid = false;
+  const api = load('rust-catalog.ts', { './horizon': { rustModsDirectory: () => root }, './errors': { VError: Error } }, {
+    AbortSignal, fetch: async url => url.endsWith('index.json') ? Response.json(index) : new Response(valid ? bytes : Buffer.alloc(bytes.length))
+  });
+  const { entries } = await api.listRustCatalog('test');
+  assert.equal(entries.find(x => x.id === 'registry:example').downloadable, true);
+  assert.equal(entries.find(x => x.id === 'registry:projecte').downloadable, false);
+  assert.equal(entries.find(x => x.id === 'registry:engine').downloadable, false);
+  assert.equal(entries.find(x => x.id === 'registry:shader').downloadable, false);
+  await assert.rejects(api.downloadRustCatalogEntry('test', 'registry:engine'), /rustCatalog.unsupported/);
+  await assert.rejects(api.downloadRustCatalogEntry('test', 'registry:example'), /rustCatalog.checksum/);
+  assert.deepEqual(fs.readdirSync(root), []);
+  valid = true;
+  assert.equal(await api.downloadRustCatalogEntry('test', 'registry:example'), 'example.hmod');
+  assert.deepEqual(fs.readFileSync(path.join(root, 'example.hmod')), bytes);
 });

@@ -29,13 +29,14 @@ const msTokens = new Map<string, MinecraftToken>()
 
 function encrypt(value: string): string | undefined {
   try {
-    return safeStorage.isEncryptionAvailable()
-      ? safeStorage.encryptString(value).toString('base64')
-      : Buffer.from(value).toString('base64')
-  } catch {
-    return undefined
-  }
+    if (!safeStorage.isEncryptionAvailable()) return undefined
+    // Electron's basic_text backend on Linux is not a secret store.
+    // Keep the login in memory when no keyring is available.
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return undefined
+    return safeStorage.encryptString(value).toString('base64')
+  } catch { return undefined }
 }
+
 function decrypt(value: string): string | null {
   try {
     return safeStorage.isEncryptionAvailable()

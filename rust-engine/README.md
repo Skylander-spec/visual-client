@@ -31,8 +31,13 @@ proof of a fully populated 256-chunk horizon or a cost-free view-distance increa
 The ordinary render/simulation distance in both reports was 12 chunks. Existing
 profile settings are preserved; 256 LOD chunks is only the new-profile preset.
 
-Visual builds now use an experimental maximum of 10,000 LOD chunks in the graphics menu,
-settings parser and runtime clamp. This is distant, simplified terrain in local
-worlds, not 10,000 chunks of full-detail rendering or simulation. Integrated GPUs
-(other than the existing Apple exception) still cap the effective distance at 128.
-The default for new launcher profiles stays 256; players can choose the maximum.
+Visual builds offer LOD steps of 10,000, 100,000 and 1,000,000 chunks.
+The final “Unendlich (Weltgrenze)” setting requests 3,750,000 chunks, equivalent
+to the width of the standard world border. These settings extend simplified
+terrain in local worlds. They do not increase the full-detail or simulation
+distance. Integrated GPUs other than Apple still cap the effective range at 128.
+New launcher profiles default to 256 LOD chunks.
+
+In Rust, select the bundled Golden Hour pack under Visual Client → Shader Packs.
+It uses the native shader loader. Classic Iris/OptiFine-format packs use a separate
+loader, so compatibility depends on the programs and features each pack uses.

@@ -1,438 +1,242 @@
-import horizonIcon from '../assets/rust-ferris.png'
-import sunset from '../assets/horizon-sunset.webp'
-import village from '../assets/horizon-village.webp'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorText } from '../lib/fehler'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Loader, Profile } from '../env'
+import type { Loader, Profile, ProjectType } from '../env'
 import { LOADERS, loaderInfo } from '../lib/loaders'
+import { scenes } from '../lib/appearance'
 import Modal from './Modal'
-import { useT } from '../lib/i18n'
+import { useLang, useT } from '../lib/i18n'
+import { Confirm, Search, Switch } from './Controls'
+import { ProfileArt } from './ProfileArt'
+import Icon from './LauncherIcon'
 
-type Tab = 'allgemein' | 'installation' | 'java' | 'fenster' | 'visuals'
-
-const TABS: { id: Tab; labelKey: string; icon: string }[] = [
-  { id: 'allgemein', labelKey: 'pset.tab.general', icon: '⚙' },
-  { id: 'installation', labelKey: 'pset.tab.install', icon: '⬇' },
-  { id: 'java', labelKey: 'pset.tab.java', icon: '</>' },
-  { id: 'fenster', labelKey: 'pset.tab.window', icon: '▦' },
-  { id: 'visuals', labelKey: 'pset.tab.visuals', icon: '✦' }
+const tabs = [
+  ['general','pset.tab.general','tweaks'],
+  ['java','pset.tab.java','cpu'],
+  ['window','pset.tab.window','monitor'],
+  ['files','settings.storage','folder']
+] as const
+const fallback = [
+  '1.21.11','1.21.10','1.21.9','1.21.8','1.21.7','1.21.6','1.21.5','1.21.4','1.21.3','1.21.2','1.21.1','1.21',
+  '1.20.6','1.20.4','1.20.1','1.19.4','1.18.2','1.16.5','1.12.2','1.8.9'
 ]
+const resolutions = [[854,480],[1280,720],[1920,1080],[2560,1440],[3840,2160]] as const
 
-const RES_PRESETS: [string, number, number][] = [
-  ['720p', 1280, 720],
-  ['1080p', 1920, 1080],
-  ['1440p', 2560, 1440],
-  ['4K', 3840, 2160]
-]
-
-export default function ProfileSettings({
-  profile,
-  onClose,
-  onSaved
-}: {
+export default function ProfileSettings({ profile, onClose, onSaved, busy, prepare }: {
   profile: Profile | null
   onClose: () => void
-  onSaved: () => void
-}): JSX.Element {
+  onSaved: (id?: string) => Promise<void>
+  busy: boolean
+  prepare: (profile: Profile) => void
+}) {
   const t = useT()
-  const [engine, setEngine] = useState<'java' | 'horizon'>(profile?.engine ?? 'java')
-  const [engineChosen, setEngineChosen] = useState(!!profile)
+  const lang = useLang()
+  const [engine, setEngine] = useState<Profile['engine']>(profile ? profile.engine ?? 'java' : undefined)
   const rust = engine === 'horizon'
-  const [tab, setTab] = useState<Tab>(profile ? 'allgemein' : 'installation')
-  const [versions, setVersions] = useState<string[]>([])
-  const [versionQuery, setVersionQuery] = useState('')
+  const [tab, setTab] = useState<typeof tabs[number][0]>('general')
+  const [versions, setVersions] = useState(fallback)
+  const [offline, setOffline] = useState(false)
+  const [query, setQuery] = useState('')
   const [sysRam, setSysRam] = useState(16384)
-  const [msg, setMsg] = useState('')
-
-  const [name, setName] = useState(profile?.name ?? 'Neues Profil')
+  const [name, setName] = useState(profile?.name ?? '')
+  const nameInput = useRef<HTMLInputElement>(null)
   const [group, setGroup] = useState(profile?.group ?? '')
-  const [mcVersion, setMcVersion] = useState(profile?.mcVersion ?? '1.21.9')
+  const [mcVersion, setMcVersion] = useState(profile?.mcVersion ?? '1.21.11')
   const [loader, setLoader] = useState<Loader>(profile?.loader ?? 'fabric')
   const [ramMb, setRamMb] = useState(profile?.ramMb ?? (profile?.ramGb ?? 4) * 1024)
   const [customJava, setCustomJava] = useState(!!profile?.javaPath)
   const [javaPath, setJavaPath] = useState(profile?.javaPath ?? '')
   const [customArgs, setCustomArgs] = useState(!!profile?.javaArgs)
   const [javaArgs, setJavaArgs] = useState(profile?.javaArgs ?? '')
-  const [winWidth, setWinWidth] = useState(profile?.winWidth ?? 854)
-  const [winHeight, setWinHeight] = useState(profile?.winHeight ?? 480)
+  const [width, setWidth] = useState(profile?.winWidth ?? 854)
+  const [height, setHeight] = useState(profile?.winHeight ?? 480)
   const [fullscreen, setFullscreen] = useState(profile?.fullscreen ?? false)
-  // Neues Profil: standardmaessig an — sonst startet ein frisch
-  // eingerichteter Client ohne den Visual-Mod.
-  const [autoVisuals, setAutoVisuals] = useState(profile ? (profile.autoVisuals ?? false) : true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState(false)
   const [repairing, setRepairing] = useState(false)
-
-  const [versionsFehler, setVersionsFehler] = useState(false)
-
-  /**
-   * Die Versionsliste holen.
-   *
-   * Hier stand ein .catch(() => {}). Ein kurzer Netzhaenger liess die
-   * Liste damit dauerhaft leer - und eine leere Liste heisst: keine
-   * Kacheln, also keine Version waehlbar, ohne ein Wort dazu. Genau das
-   * ist passiert.
-   *
-   * Jetzt wird der Fehler gezeigt, einmal nachgefasst, und es bleibt ein
-   * Rueckfall auf die Versionen, die der Launcher ohnehin unterstuetzt -
-   * damit ist die Auswahl nie leer.
-   */
-  const RUECKFALL = [
-    '1.21.11', '1.21.10', '1.21.9', '1.21.8', '1.21.7', '1.21.6',
-    '1.21.5', '1.21.4', '1.21.3', '1.21.2', '1.21.1', '1.21',
-    '1.20.6', '1.20.4', '1.20.1', '1.19.4', '1.18.2', '1.16.5',
-    '1.12.2', '1.8.9'
-  ]
-
-  const versionenLaden = useCallback(async (): Promise<void> => {
+  const [message, setMessage] = useState('')
+  const version = rust ? '26.3' : mcVersion
+  const label = rust ? 'Rust' : loaderInfo(loader).label
+  const defaultName = label + ' ' + version
+  const validWindow = fullscreen || [width, height].every(x => Number.isInteger(x) && x >= 240 && x <= 16384)
+  const locked = saving || repairing
+  const loadVersions = useCallback(async () => {
     try {
-      const liste = await window.visual.profiles.mcVersions()
-      if (liste.length > 0) {
-        setVersions(liste)
-        setVersionsFehler(false)
-        return
-      }
-      throw new Error('leere Liste')
-    } catch {
-      setVersions(RUECKFALL)
-      setVersionsFehler(true)
-    }
+      const result = await window.visual.profiles.mcVersions()
+      if (!result.length) throw Error()
+      setVersions(result)
+      setOffline(false)
+    } catch { setOffline(true) }
   }, [])
 
   useEffect(() => {
-    void versionenLaden()
-    window.visual.profiles.systemRamMb().then(setSysRam).catch(() => {})
-  }, [versionenLaden])
-
-  // Kein Deckel mehr: die 60er-Grenze schnitt alles ab 1.14 abwärts weg —
-  // ausgerechnet 1.8.9, die meistgespielte PvP-Version, fehlte dadurch.
-  const filteredVersions = useMemo(() => {
-    const q = versionQuery.trim()
-    const available = rust ? ['26.3'] : versions
-    return q ? available.filter((v) => v.includes(q)) : available
-  }, [versions, versionQuery, rust])
-
-  async function save(): Promise<void> {
-    if (!name.trim()) {
-      setMsg(t('pset.nameRequired'))
-      return
-    }
-    try { await window.visual.profiles.save({
-      engine,
-      id: profile?.id,
-      name: name.trim(),
-      group: group.trim() || undefined,
-      mcVersion,
-      loader: rust ? 'vanilla' : loader,
-      ramGb: Math.max(1, Math.round(ramMb / 1024)),
-      ramMb,
-      javaPath: customJava && javaPath.trim() ? javaPath.trim() : undefined,
-      javaArgs: customArgs && javaArgs.trim() ? javaArgs.trim() : undefined,
-      winWidth,
-      winHeight,
-      fullscreen,
-      autoVisuals: rust ? false : autoVisuals
-    })
-    onSaved()
-    onClose()
-    } catch (err) { setMsg(errorText(err, t)) }
+    if (engine !== 'java') return
+    void loadVersions()
+    void window.visual.profiles.systemRamMb().then(x => setSysRam(Math.max(1024, Math.floor(x/512)*512))).catch(() => {})
+  }, [engine, loadVersions])
+  useEffect(() => { if (!profile && engine) nameInput.current?.focus() }, [profile, engine])
+  const shown = [...new Set([mcVersion, ...versions])].filter(v => v.includes(query.trim()))
+  const openVersion = profile && (profile.mcVersion !== version || profile.loader !== loader)
+  async function save(prepareAfter = false) {
+    if (!engine || locked || busy) return
+    if (!rust && !validWindow) { setTab('window'); setError(t('ui.windowError')); return }
+    setSaving(true)
+    try {
+      const saved = await window.visual.profiles.save({
+        engine, id: profile?.id, name: name.trim() || defaultName, group: group.trim() || undefined,
+        mcVersion: version, loader: rust ? 'vanilla' : loader,
+        ...(!rust && {
+          ramGb: Math.max(1, Math.round(ramMb / 1024)), ramMb,
+          javaPath: customJava && javaPath.trim() ? javaPath.trim() : undefined,
+          javaArgs: customArgs && javaArgs.trim() ? javaArgs.trim() : undefined,
+          winWidth: fullscreen && !width ? 854 : width, winHeight: fullscreen && !height ? 480 : height,
+          fullscreen, forgeVersion: openVersion ? undefined : profile?.forgeVersion
+        })
+      })
+      await onSaved(saved.id)
+      onClose()
+      if (prepareAfter) prepare(saved)
+    } catch (e) { setError(errorText(e, t)) }
+    finally { setSaving(false) }
   }
 
-  async function repair(): Promise<void> {
-    if (!profile) return
+  async function repair() {
+    if (!profile || locked || busy) return
+    setConfirm(false)
     setRepairing(true)
-    setMsg('')
+    setError('')
     let ok = 0
-    for (const mod of profile.mods) {
-      try {
-        await window.visual.mods.install(profile.id, mod.projectId, (mod.kind as never) ?? 'mod')
-        ok++
-      } catch {
-        /* einzelner Fehler — weiter */
+    try {
+      for (const [i, mod] of profile.mods.entries()) {
+        setMessage((i+1) + '/' + profile.mods.length + ' · ' + mod.name)
+        try {
+          await window.visual.mods.install(profile.id, mod.projectId, (mod.kind ?? 'mod') as ProjectType)
+          ok++
+        } catch { /* Continue with the remaining files and report the total. */ }
       }
-    }
-    setMsg(t('pset.repairDone', { ok, gesamt: profile.mods.length }))
-    setRepairing(false)
-    onSaved()
+      setMessage(t('pset.repairDone', { ok, gesamt: profile.mods.length }))
+      await onSaved()
+    } catch (e) { setError(errorText(e,t)) }
+    finally { setRepairing(false) }
   }
-
-  const li = loaderInfo(loader)
-
-  return (
-    <Modal
-      title={t('pset.title')}
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>
-            {t('pset.cancel')}
+  const chooseEngine = () => { setTab('general'); setEngine(undefined); setError('') }
+  return <Modal title={profile ? t('pset.title') : engine ? t('ui.create') + ' · ' + (rust ? 'Rust Beta' : 'Java') : t('engine.choose')}
+    width={engine && rust ? 660 : 814} className="profile-settings" onClose={() => { if (!locked) onClose() }}
+    footer={engine ? <>
+      {!profile && <button className="btn ghost" onClick={chooseEngine} disabled={locked}>{t('engine.change')}</button>}
+      <div className="grow"/>
+      {error && <span className="error" role="alert">{error}</span>}
+      <button className="btn" onClick={onClose} disabled={locked}>{t('common.cancel')}</button>
+      <button className="btn primary" disabled={locked || busy} onClick={() => save()}>
+        {saving ? t('common.loading') : t(profile ? 'pset.saveChanges' : 'profiles.create')}
+      </button>
+    </> : undefined}>
+    {!engine ? <>
+      <p className="sub">{t('engine.chooseHint')}</p>
+      <div className="engine-options">
+        {(['java', 'horizon'] as const).map(choice => {
+          const java = choice === 'java'
+          const supported = java || (window.visual.platform === 'win32' && window.visual.arch === 'x64')
+            || (window.visual.platform === 'darwin' && window.visual.arch === 'arm64')
+          return <button key={choice} disabled={!supported} className="engine-tile" onClick={() => setEngine(choice)}
+            style={{backgroundImage:'url(' + (java ? scenes[0].image : scenes[1].image) + ')'}}>
+            <ProfileArt profile={{engine:choice, loader:'fabric'}}/>
+            <strong>{java ? 'Java' : 'Rust'} {!java && <span className="beta">Beta</span>}</strong>
+            <span>{t(!supported ? 'ui.noRust' : java ? 'engine.javaHint' : 'engine.rustHint')}</span>
+            {supported && <b>{t('engine.select')} <Icon name="arrow" size={17}/></b>}
           </button>
-          <div className="grow" />
-          {msg && <span className="ok" style={{ marginRight: 12 }}>{msg}</span>}
-          <button className="btn primary" onClick={save} disabled={!engineChosen}>
-            {t('pset.saveChanges')}
-          </button>
-        </>
-      }
-    >
-      {!engineChosen ? <div className="engine-picker">
-        <span className="engine-eyebrow">VISUAL CLIENT</span>
-        <h2>{t('engine.choose')}</h2><p className="muted">{t('engine.chooseHint')}</p>
-        <div className="engine-options">{(['java', 'horizon'] as const).map((choice) =>
-          <button key={choice} className={`engine-option ${choice}`} onClick={() => {
-            setEngine(choice); setTab('installation'); setMcVersion(choice === 'horizon' ? '26.3' : '1.21.11'); setEngineChosen(true)
-          }}><img className="engine-landscape" src={choice === 'java' ? village : sunset} alt=""/><img className="engine-symbol-image" src={choice === 'java' ? village : horizonIcon} alt=""/>
-            <strong>{choice === 'java' ? 'Java' : 'Rust · Beta'}</strong>
-            <span>{t(choice === 'java' ? 'engine.javaHint' : 'engine.rustHint')}</span>
-            <b>{t('engine.select')} →</b>
-          </button>)}</div>
-      </div> : <>
-      <div className={`engine-banner ${rust ? 'horizon' : ''}`} style={{backgroundImage: `linear-gradient(90deg, #08101cbb, #08101c18), url(${rust ? sunset : village})`}}><div><span className="engine-eyebrow">{rust ? 'HORIZON ENGINE' : 'MINECRAFT JAVA'}</span><h2>{name || t('pset.title')}</h2><span className="muted">{rust ? 'Rust · Beta · 26.3' : `${mcVersion} · ${li.label}`}</span></div>
-        {!profile && <button className="btn" onClick={() => setEngineChosen(false)}>{t('engine.change')}</button>}
+        })}
       </div>
-      {rust ? <div className="rust-profile-body">
-        <div className="rust-profile-heading"><img src={horizonIcon} alt="Ferris · Rust"/><div><h3>Rust <span className="badge">Beta</span></h3><span className="muted">Horizon · Minecraft 26.3</span></div></div>
-        <div className="rust-profile-fields"><label className="field">{t('pset.profileName')}<input value={name} onChange={e => setName(e.target.value)} /></label><label className="field">{t('pset.group')}<input value={group} onChange={e => setGroup(e.target.value)} placeholder={t('pset.groupHint')} /></label></div>
-        <div className="rust-profile-detail"><span>{t('pset.gameVersion')}</span><strong>26.3</strong></div>
-        <p className="muted rust-help">{t('engine.betaHint')}</p>
-        {profile && <button className="btn primary" onClick={async () => { try { setMsg(t('engine.preparing')); await window.visual.horizon.setup(profile.id); setMsg(t('engine.setupOpened')) } catch(err) { setMsg(errorText(err,t)) } }}>{t('engine.setup')} ↗</button>}
-      </div> : <div className="pset">
-        <div className="pset-nav">
-          {TABS.filter((reiter) => !rust || ['allgemein', 'installation'].includes(reiter.id)).map((reiter) => (
-            <button
-              key={reiter.id}
-              className={`pset-tab ${tab === reiter.id ? 'active' : ''}`}
-              onClick={() => setTab(reiter.id)}
-            >
-              <span className="i">{reiter.icon}</span>
-              {t(reiter.labelKey)}
-            </button>
-          ))}
+    </> : <div className={rust ? 'rust-editor' : 'panel-layout'}>
+      {!rust && <div className="panel-tabs">
+        <div className="profile-id">
+          <ProfileArt profile={{engine, loader}}/>
+          <b title={name || defaultName}>{name || defaultName}</b><small>{version} · {label}</small>
         </div>
-
-        <div className="pset-body">
-          {tab === 'allgemein' && (
-            <>
-              <div className="row" style={{ alignItems: 'flex-end', gap: 16 }}>
-                <label className="field grow">
-                  {t('pset.profileName')}
-                  <input value={name} onChange={(e) => setName(e.target.value)} />
-                </label>
-                <label className="field grow">
-                  {t('pset.group')}
-                  <input
-                    value={group}
-                    onChange={(e) => setGroup(e.target.value)}
-                    placeholder={t('pset.groupHint')}
-                  />
-                </label>
-              </div>
-              {profile && (
-                <div className="muted" style={{ marginTop: 16 }}>
-                  {t('pset.createdInfo', {
-                    datum: new Date(profile.createdAt).toLocaleDateString(),
-                    n: profile.mods.length
-                  })}
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === 'installation' && (
-            <>
-              <div className="pset-h">{t('pset.gameVersion')}</div>
-              <div className="row" style={{ marginBottom: 18 }}>
-                <span style={{ fontFamily: 'var(--font-pixel)', fontSize: 15 }}>⛏ {mcVersion}</span>
-                <span className={`lb ${li.className}`}>{rust ? 'Rust · Beta' : li.label}</span>
-              </div>
-              <div className="pset-h">{t('pset.gameVersion')}</div>
-              <input
-                style={{ width: '100%', marginBottom: 12 }}
-                placeholder={t('pset.searchVersions')}
-                value={versionQuery}
-                onChange={(e) => setVersionQuery(e.target.value)}
-              />
-              {versionsFehler && !rust && (
-                <div className="row" style={{ gap: 8, marginBottom: 10, alignItems: 'center' }}>
-                  <span className="muted">{t('pset.versionsOffline')}</span>
-                  <button className="btn" onClick={() => void versionenLaden()}>
-                    {t('pset.retry')}
-                  </button>
-                </div>
-              )}
-              <div className="vgrid">
-                {filteredVersions.map((v) => (
-                  <button
-                    key={v}
-                    className={`vtile ${v === mcVersion ? 'active' : ''}`}
-                    onClick={() => setMcVersion(v)}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
-              <div className="pset-h" style={{ marginTop: 18 }}>
-                {!rust && t('pset.platform')}
-              </div>
-              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                {!rust && LOADERS.map((l) => (
-                  <button
-                    key={l.id}
-                    className={`vtile ${loader === l.id ? 'active' : ''}`}
-                    style={{ minWidth: 110 }}
-                    onClick={() => setLoader(l.id)}
-                  >
-                    {l.label}
-                  </button>
-                ))}
-              </div>
-              {rust && <div className="engine-note"><h3>{t('engine.betaTitle')}</h3><p>{t('engine.betaHint')}</p>
-                {profile && <button className="btn" onClick={async () => {
-                  try { setMsg(t('engine.preparing')); await window.visual.horizon.setup(profile.id); setMsg(t('engine.setupOpened')) }
-                  catch (err) { setMsg(errorText(err, t)) }
-                }}>{t('engine.setup')}</button>}
-              </div>}
-            </>
-          )}
-
-          {tab === 'java' && (
-            <>
-              <div className="pset-h">{t('pset.memory')}</div>
-              <div className="rambox">
-                <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 17 }}>
-                  {ramMb} MB ({(ramMb / 1024).toFixed(1)} GB)
-                </div>
-                <div className="row" style={{ justifyContent: 'space-between', marginTop: 6 }}>
-                  <span className="muted">512 MB</span>
-                  <span className="muted">{sysRam} MB</span>
-                </div>
-                <input
-                  type="range"
-                  min={512}
-                  max={sysRam}
-                  step={512}
-                  value={Math.min(ramMb, sysRam)}
-                  onChange={(e) => setRamMb(Number(e.target.value))}
-                  style={{ width: '100%' }}
-                />
-                <div className="muted">{t('pset.recommended')}</div>
-              </div>
-              <label className="checkline">
-                <input type="checkbox" checked={customJava} onChange={(e) => setCustomJava(e.target.checked)} />
-                {t('pset.customJava')}
-              </label>
-              {customJava ? (
-                <input
-                  style={{ width: '100%', marginBottom: 12 }}
-                  placeholder={t('pset.javaPath')}
-                  value={javaPath}
-                  onChange={(e) => setJavaPath(e.target.value)}
-                />
-              ) : (
-                <div className="muted" style={{ marginBottom: 12 }}>
-                  {t('pset.defaultJava')}
-                </div>
-              )}
-              <label className="checkline">
-                <input type="checkbox" checked={customArgs} onChange={(e) => setCustomArgs(e.target.checked)} />
-                {t('pset.customArgs')}
-              </label>
-              {customArgs && (
-                <input
-                  style={{ width: '100%' }}
-                  placeholder="-XX:+UseG1GC …"
-                  value={javaArgs}
-                  onChange={(e) => setJavaArgs(e.target.value)}
-                />
-              )}
-            </>
-          )}
-
-          {tab === 'fenster' && (
-            <>
-              <div className="pset-h">{t('pset.windowSettings')}</div>
-              <div className="muted" style={{ marginBottom: 14 }}>
-                {t('pset.windowConfig')}
-              </div>
-              <div className="row" style={{ gap: 16 }}>
-                <label className="field grow">
-                  {t('pset.width')}
-                  <input
-                    type="number"
-                    value={winWidth}
-                    onChange={(e) => setWinWidth(Number(e.target.value))}
-                  />
-                </label>
-                <label className="field grow">
-                  {t('pset.height')}
-                  <input
-                    type="number"
-                    value={winHeight}
-                    onChange={(e) => setWinHeight(Number(e.target.value))}
-                  />
-                </label>
-              </div>
-              <div className="row" style={{ marginTop: 12, flexWrap: 'wrap', gap: 8 }}>
-                <button
-                  className="vtile"
-                  onClick={() => {
-                    setWinWidth(854)
-                    setWinHeight(480)
-                  }}
-                >
-                  Default
-                </button>
-                {RES_PRESETS.map(([label, w, h]) => (
-                  <button
-                    key={label}
-                    className={`vtile ${winWidth === w && winHeight === h ? 'active' : ''}`}
-                    onClick={() => {
-                      setWinWidth(w)
-                      setWinHeight(h)
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <label className="checkline" style={{ marginTop: 16 }}>
-                <input
-                  type="checkbox"
-                  checked={fullscreen}
-                  onChange={(e) => setFullscreen(e.target.checked)}
-                />
-                {t('pset.fullscreen')}
-              </label>
-            </>
-          )}
-
-          {tab === 'visuals' && (
-            <>
-              <div className="pset-h">{t('pset.tab.info')}</div>
-              <div className="muted" style={{ marginBottom: 16, lineHeight: 1.6 }}>
-                {t('pset.visualsDesc')}
-              </div>
-              <label className="checkline">
-                <input
-                  type="checkbox"
-                  checked={autoVisuals}
-                  onChange={(e) => setAutoVisuals(e.target.checked)}
-                />
-                {t('pset.autoVisuals')}
-              </label>
-              <div className="pset-h" style={{ marginTop: 20 }}>
-                {t('pset.repairTitle')}
-              </div>
-              <div className="muted" style={{ marginBottom: 10 }}>
-                {t('pset.repairDesc')}
-              </div>
-              <button className="btn" onClick={repair} disabled={!profile || repairing}>
-                {repairing ? t('pset.repairing') : '✓ ' + t('pset.repair')}
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-      }
-      </>}
-    </Modal>
-  )
+        {tabs.filter(([id]) => profile || id !== 'files').map(([id, key, icon]) =>
+          <button key={id} disabled={locked} aria-pressed={tab === id} onClick={() => { setError(''); setTab(id) }}>
+            <Icon name={icon} size={17}/>{t(key)}
+          </button>)}
+      </div>}
+      <section className="panel-page" key={tab}>
+        {tab === 'general' && <>
+          {rust && <div className="rust-head"><ProfileArt profile={{engine,loader}}/><strong>Visual Rust <span className="beta">Beta</span></strong><b>26.3</b></div>}
+          <div className="form-grid">
+            <label className="field">{t('pset.profileName')}
+              <input ref={nameInput} value={name} placeholder={defaultName} onChange={e => setName(e.target.value)}/>
+            </label>
+            <label className="field">{t('pset.group')}
+              <input value={group} onChange={e => setGroup(e.target.value)} placeholder={t('pset.groupHint')}/>
+            </label>
+          </div>
+          {rust ? <>
+            <p className="sub">{t('engine.betaHint')}</p>
+            {profile && <div className="row">
+              <button className="btn" disabled={busy || locked} onClick={() => save(true)}><Icon name="download" size={16}/>{t('engine.setup')}</button>
+              <button className="btn" onClick={() => window.visual.profiles.openFolder(profile.id)}><Icon name="folder" size={16}/>{t('profiles.openFolder')}</button>
+            </div>}
+          </> : <>
+            <div className="section-title">{t('pset.platform')}</div>
+            <div className="option-row loader-options">
+              {LOADERS.map(l => <button key={l.id} aria-pressed={loader === l.id} onClick={() => setLoader(l.id)}>
+                <ProfileArt profile={{loader:l.id}}/>{l.label}
+              </button>)}
+            </div>
+            <div className="version-head"><h3>{t('pset.gameVersion')} <span>{version}</span></h3>
+              <Search value={query} onChange={setQuery} label={t('pset.searchVersions')}/>
+            </div>
+            {offline && <div className="row muted">{t('pset.versionsOffline')} <button className="btn" onClick={loadVersions}>{t('pset.retry')}</button></div>}
+            <div className="version-grid">
+              {shown.map(v => <button key={v} aria-pressed={mcVersion === v} onClick={e => { setMcVersion(v); e.currentTarget.parentElement?.scrollTo(0,0) }}>{v}</button>)}
+              {!shown.length && <span className="muted">{t('ui.versionsEmpty')}</span>}
+            </div>
+            <p className="form-note">{t(openVersion ? 'ui.keepFiles' : 'manual.only')}</p>
+          </>}
+        </>}
+        {tab === 'java' && <>
+          <div className="row"><h3 className="grow">{t('ui.memory')}</h3><b>{(ramMb / 1024).toLocaleString(lang)} GB</b></div>
+          <div className="memory-scale">
+            <input aria-label={t('ui.memory')} type="range" min={1024} max={Math.max(sysRam, ramMb)} step={512} value={ramMb}
+              onChange={e => setRamMb(Number(e.target.value))}/>
+            <div><small>1 GB</small><small>{(sysRam/1024).toLocaleString(lang)} GB</small></div>
+          </div>
+          <div className="option-row">{[2,4,6,8,12,16].filter(n => n*1024 <= sysRam).map(n =>
+            <button key={n} aria-pressed={n*1024 === ramMb} onClick={() => setRamMb(n*1024)}>{n} GB</button>)}</div>
+          <Switch label={t('pset.customJava')} checked={customJava} onChange={setCustomJava}/>
+          {customJava ? <input className="full" aria-label={t('pset.javaPath')} placeholder={t('pset.javaPath')} value={javaPath} onChange={e => setJavaPath(e.target.value)}/>
+            : <p className="form-note">{t('pset.defaultJava')}</p>}
+          <Switch label={t('pset.customArgs')} checked={customArgs} onChange={setCustomArgs}/>
+          {customArgs && <input className="full" aria-label={t('pset.customArgs')} placeholder="-XX:+UseG1GC …" value={javaArgs} onChange={e => setJavaArgs(e.target.value)}/>}
+        </>}
+        {tab === 'window' && <>
+          <h3>{t('pset.windowSettings')}</h3>
+          <Switch label={t('pset.fullscreen')} checked={fullscreen} onChange={setFullscreen}/>
+          <div className="section-title">{t('ui.resolution')}</div>
+          <div className="form-grid">
+            <label className="field">{t('pset.width')}<input type="number" disabled={fullscreen} value={width || ''} onChange={e => setWidth(Number(e.target.value))}/></label>
+            <label className="field">{t('pset.height')}<input type="number" disabled={fullscreen} value={height || ''} onChange={e => setHeight(Number(e.target.value))}/></label>
+          </div>
+          <div className="option-row">{resolutions.map(([w,h],i) =>
+            <button key={w} disabled={fullscreen} aria-pressed={width===w && height===h} onClick={() => { setWidth(w); setHeight(h) }}>
+              {[t('ui.default'),'720p','1080p','1440p','4K'][i]}
+            </button>)}</div>
+        </>}
+        {tab === 'files' && profile && <>
+          <h3>{t('settings.storage')}</h3>
+          <button className="btn" onClick={() => window.visual.profiles.openFolder(profile.id)}><Icon name="folder" size={17}/>{t('profiles.openFolder')}</button>
+          <p className="sub">{t('manual.only')}</p>
+          {!!profile.mods.length && <>
+            <h3>{t('pset.repairTitle')}</h3>
+            <p className="sub">{t('pset.repairDesc')}</p>
+            <button className="btn" disabled={locked || busy || !!openVersion} onClick={() => setConfirm(true)}>
+              <Icon name="download" size={16}/>{t('manual.redownload')} ({profile.mods.length})</button>
+            <p className="muted" role="status">{message}</p>
+          </>}
+        </>}
+      </section>
+      {confirm && profile && <Confirm title={t('pset.repairTitle')} confirm={t('manual.redownload')} onConfirm={repair} onClose={() => setConfirm(false)}>
+        {t('manual.confirm', { n: profile.mods.length })}
+      </Confirm>}
+    </div>}
+  </Modal>
 }

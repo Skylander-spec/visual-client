@@ -5,7 +5,7 @@
 //   2. npm run publish
 //
 // Danach sieht jeder Launcher beim naechsten Start "Update verfuegbar" und
-// spielt es beim Schliessen ein. Was dabei ersetzt wird, ist ausschliesslich
+// kann es nach Bestätigung einspielen. Ersetzt wird ausschliesslich
 // die app.asar in der Installation — Profile, Konten, Welten, selbst
 // installierte Mods, Skins und Capes liegen unter %APPDATA%/.visualclient
 // und bleiben unangetastet.
@@ -27,53 +27,16 @@ const REPO = 'Skylander-spec/visual-client'
 const rustDir = path.join(ROOT, 'build', 'rust')
 const rustManifest = JSON.parse(fs.readFileSync(path.join(rustDir, 'build.json'), 'utf8'))
 const rustHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(rustDir, 'visual-client.exe'))).digest('hex')
-if (rustManifest.feature !== 'visual-client' || rustHash !== rustManifest.sha256) {
+if (rustManifest.feature !== 'visual-client' || rustManifest.nativeMods !== true || rustHash !== rustManifest.sha256) {
   throw new Error('Visual Rust build is missing or stale. Run npm run build:rust first.')
 }
 
 const OUT = 'C:/Users/maxim/VisualClientApp'
 const BUILT_ASAR = path.join(OUT, 'win-unpacked/resources/app.asar')
-const INSTALLER = path.join(OUT, `Visual Client Setup ${version}.exe`)
+const INSTALLER = path.join(OUT, pkg.build.nsis.artifactName.replace('${ext}', 'exe'))
 
 // gh ist optional: ohne die CLI wird alles gebaut und der Rest erklaert.
 const gh = spawnSync('gh', ['--version'], { shell: true }).status === 0
-
-/**
- * Den gebauten Fabric-Mod nach launcher/build holen.
- *
- * electron-builder packt "build/visuals-fabric-*.jar" ein, gebaut wird der
- * Mod aber nach fabricmod/build/libs/visuals-fabric-<mc>-1.0.0.jar. Dazwischen
- * lag nichts. Folge: jede Fassung nahm die Jars mit, die zufaellig gerade in
- * build/ lagen — aenderte man den Mod, kam die Aenderung nie beim Spieler an,
- * und der Launcher schrieb seine alte Kopie beim Start sogar ueber ein von
- * Hand ins Profil gelegtes Jar. Genau daher kam "es hat sich nichts geaendert".
- */
-function modUebernehmen() {
-  const libs = path.join(ROOT, '..', 'fabricmod', 'build', 'libs')
-  const ziel = path.join(ROOT, 'build')
-  if (!fs.existsSync(libs)) {
-    console.warn('! fabricmod/build/libs fehlt — Mod-Jars bleiben wie sie sind')
-    return
-  }
-  let uebernommen = 0
-  for (const datei of fs.readdirSync(libs)) {
-    const treffer = datei.match(/^visuals-fabric-(.+)-1\.0\.0\.jar$/)
-    if (!treffer || datei.includes('sources')) continue
-    const von = path.join(libs, datei)
-    const nach = path.join(ziel, `visuals-fabric-${treffer[1]}.jar`)
-    // Nur kopieren, was sich unterscheidet - sonst rauscht bei jedem
-    // Veroeffentlichen dieselbe Liste durch.
-    const gleich =
-      fs.existsSync(nach) && fs.readFileSync(von).equals(fs.readFileSync(nach))
-    if (gleich) continue
-    fs.copyFileSync(von, nach)
-    console.log(`  ${treffer[1]}: Mod aktualisiert`)
-    uebernommen++
-  }
-  console.log(uebernommen ? `> ${uebernommen} Mod-Jar(s) uebernommen` : '> Mod-Jars aktuell')
-}
-
-modUebernehmen()
 
 console.log(`> Baue ${version} …`)
 execSync('npx electron-vite build && npx electron-builder --win', {
@@ -87,6 +50,7 @@ if (!fs.existsSync(BUILT_ASAR)) {
 }
 
 // latest.json neben die asar legen — der Launcher prueft damit den Download
+require('./verify-package.cjs')(BUILT_ASAR, 'win32-x64')
 const rustEntry = path.join('build', 'rust', 'visual-client.exe')
 if (asar.statFile(BUILT_ASAR, rustEntry).unpacked ||
     crypto.createHash('sha256').update(asar.extractFile(BUILT_ASAR, rustEntry)).digest('hex') !== rustHash) {
@@ -100,9 +64,8 @@ fs.writeFileSync(
 )
 console.log(`> app.asar  sha256 ${hash.slice(0, 16)}…`)
 
-const dateien = [BUILT_ASAR, metaFile]
-if (fs.existsSync(INSTALLER)) dateien.push(INSTALLER)
-else console.log('! Installer nicht gefunden, wird nicht mit hochgeladen:', INSTALLER)
+if (!fs.existsSync(INSTALLER)) throw new Error(`Windows installer missing: ${INSTALLER}`)
+const dateien = [BUILT_ASAR, metaFile, INSTALLER]
 
 if (!gh) {
   console.log('')
@@ -127,7 +90,7 @@ if (vorhanden) {
 } else {
   execSync(
     `gh release create ${tag} --repo ${REPO} --title "Visual Client ${version}" ` +
-      `--notes "Automatisches Update. Alle Spielerdateien bleiben erhalten." ` +
+      `--latest --notes "Automatisches Update. Alle Spielerdateien bleiben erhalten." ` +
       dateien.map((f) => `"${f}"`).join(' '),
     { stdio: 'inherit' }
   )

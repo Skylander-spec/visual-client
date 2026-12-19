@@ -1,16 +1,17 @@
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import { BrowserWindow } from 'electron'
 import { Client } from 'minecraft-launcher-core'
 import { DATA_DIR, MC_ROOT, instanceDir } from './paths'
 import { getProfile, touchLastPlayed } from './profiles'
 import { mclcAuth } from './auth'
-import { downloadFile, installMod } from './modrinth'
+import { downloadFile } from './modrinth'
 import { ensureFabric, ensureQuilt } from './fabric'
 import { ensureNeoForge, neoforgeJvmArgs } from './neoforge'
-import { installVisuals, installBranding } from './visuals'
 import { VError } from './errors'
 import { playHorizon } from './horizon'
+import { quickPlayArguments } from './worlds'
 import { entferneKaputteJars } from './repair'
 
 const FORGE_PROMOS = 'https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json'
@@ -145,7 +146,7 @@ export async function ensureJava(
     process.platform === 'darwin' ? 'mac' : process.platform === 'linux' ? 'linux' : 'windows'
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x64'
   const isZip = os === 'windows'
-  const archive = path.join(javaDir, `temurin-${major}.${isZip ? 'zip' : 'tar.gz'}`)
+  const archive = path.join(javaDir, isZip ? `temurin-${major}-${randomUUID()}.zip` : `temurin-${major}.tar.gz`)
   /*
    * JRE statt JDK: Minecraft wird nur ausgeführt, nie übersetzt — das
    * Entwicklerpaket ist dafür vier Mal so groß wie nötig (Java 17: 182 MB
@@ -180,14 +181,29 @@ export async function ensureJava(
   if (isZip) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const AdmZip = require('adm-zip') as typeof import('adm-zip')
-    new AdmZip(archive).extractAllTo(javaDir, true)
+    const staging = await fs.promises.mkdtemp(path.join(javaDir, '.extract-'))
+    try {
+      const zip = new AdmZip(await fs.promises.readFile(archive))
+      await new Promise<void>((resolve, reject) =>
+        zip.extractAllToAsync(staging, true, false, err => err ? reject(err) : resolve()))
+      const folder = (await fs.promises.readdir(staging)).find(name =>
+        fs.existsSync(path.join(staging, name, 'bin', 'java.exe')))
+      if (!folder || !/^(jdk|jre)-?\d/i.test(folder)) throw new VError('error.javaInstall', { major })
+      // Give the complete runtime a unique name without exposing a partial JRE.
+      await fs.promises.rename(path.join(staging, folder), path.join(javaDir, `${folder}-${randomUUID()}`))
+    } finally {
+      await Promise.allSettled([
+        fs.promises.rm(staging, { recursive: true, force: true }),
+        fs.promises.rm(archive, { force: true })
+      ])
+    }
   } else {
     // macOS und Linux bringen tar mit; adm-zip kann kein tar.gz
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { execFileSync } = require('child_process') as typeof import('child_process')
     execFileSync('tar', ['-xzf', archive, '-C', javaDir])
+    fs.unlinkSync(archive)
   }
-  fs.unlinkSync(archive)
   const found = findJava(undefined, major)
   const check = found.match(/(?:jdk|jre)-?(\d+)/i)
   if (!check || Number(check[1]) !== major) {
@@ -307,77 +323,37 @@ function spracheVorbelegen(dir: string, lang: string, legacy: boolean): void {
   }
 }
 
-/**
- * Sorgt dafuer, dass die Fabric API im Profil liegt.
- *
- * Unser Client-Mod fuehrt sie als harte Abhaengigkeit ("fabric-api": "*").
- * Fehlt sie, laedt Fabric unseren Mod nicht -- der Spieler sieht das
- * Vanilla-Menue und bekommt nirgends gesagt, warum. In einem Profil mit
- * vielen Mods ist sie ohnehin dabei, in einem frischen nicht; genau
- * deshalb ist das nie aufgefallen.
- */
-async function sichereFabricApi(profileId: string, loader: string): Promise<void> {
-  if (loader !== 'fabric' && loader !== 'quilt') return
-  try {
-    const dir = path.join(instanceDir(profileId), 'mods')
-    fs.mkdirSync(dir, { recursive: true })
-    const da = fs
-      .readdirSync(dir)
-      .some((f) => /^fabric[-_]api/i.test(f) && f.toLowerCase().endsWith('.jar'))
-    if (da) return
-    await installMod(profileId, 'fabric-api', 'mod')
-  } catch (err) {
-    // Ohne Netz bleibt es beim Vanilla-Menue -- das Spiel startet trotzdem
-    console.error('[visuals] Fabric API konnte nicht nachinstalliert werden:', err)
-  }
-}
-
-/**
- * OneConfig mitliefern lassen.
- *
- * Unser Menue ist ein Nachbau; OneConfig ist das Original, und unsere
- * Module melden sich dort als eigene Seite an. Liegt der Mod nicht im
- * Profil, sieht man nur den Nachbau - deshalb wird er wie die Fabric API
- * automatisch nachgeladen.
- *
- * OneConfig steht unter LGPL-3.0 und kommt als fertiger Mod von Modrinth;
- * wir kopieren nichts, wir haengen uns an.
- */
-async function sichereOneConfig(profileId: string, loader: string): Promise<void> {
-  if (loader !== 'fabric' && loader !== 'quilt') return
-  try {
-    const dir = path.join(instanceDir(profileId), 'mods')
-    fs.mkdirSync(dir, { recursive: true })
-    const da = fs
-      .readdirSync(dir)
-      .some((f) => /oneconfig/i.test(f) && f.toLowerCase().endsWith('.jar'))
-    if (da) return
-    await installMod(profileId, 'oneconfig', 'mod')
-  } catch (err) {
-    // Ohne OneConfig bleibt unser eigenes Menue - das Spiel startet trotzdem
-    console.error('[visuals] OneConfig konnte nicht nachinstalliert werden:', err)
-  }
-}
-
 export async function launchProfile(
   win: BrowserWindow,
   profileId: string,
-  lang = 'en'
+  lang = 'en',
+  worldId?: string
 ): Promise<void> {
   // Mehrere Instanzen sind erlaubt — kein globaler Block.
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
+  if (worldId !== undefined) {
+    if (profile.engine === 'horizon' || !/^[a-zA-Z0-9-]+$/.test(profile.id)) throw new VError('error.profileMissing')
+    quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId)
+  }
   if (profile.engine === 'horizon') {
     let started = false
     try {
-      await playHorizon(profile.id, key => send(win, 'launch:status', { key, progress: 0 }), () => {
+      await playHorizon(profile.id, (key, vars) => send(win, 'launch:status', {
+        key, vars, progress: Math.min(99, Number(vars?.pct ?? 0))
+      }), () => {
         started = true
         runningCount++
+        send(win, 'launch:instances', { count: runningCount })
+        send(win, 'launch:status', { key: 'launch.started', progress: 100 })
         onInstanceChange?.(runningCount, { version: profile.mcVersion, profile: profile.name })
       }, lang)
-      send(win, 'launch:status', { key: 'engine.stopped', progress: 100 })
     } finally {
-      if (started) { runningCount = Math.max(0, runningCount - 1); onInstanceChange?.(runningCount) }
+      if (started) {
+        runningCount = Math.max(0, runningCount - 1)
+        send(win, 'launch:instances', { count: runningCount })
+        onInstanceChange?.(runningCount)
+      }
     }
     return
   }
@@ -440,8 +416,11 @@ export async function launchProfile(
         : undefined
     }
 
+    let lastProgress = ''
     launcher.on('progress', (e: { type: string; task: number; total: number }) => {
       const pct = e.total > 0 ? Math.round((e.task / e.total) * 100) : 0
+      if (lastProgress === e.type + ':' + pct) return
+      lastProgress = e.type + ':' + pct
       send(win, 'launch:status', { key: 'launch.downloading', vars: { type: e.type, pct }, progress: pct })
     })
     /**
@@ -471,6 +450,7 @@ export async function launchProfile(
     }
 
     launcher.on('debug', (line: string) => {
+      if (line.includes('Launching with arguments') || line.includes('--accessToken')) return
       mitschreiben(line)
       send(win, 'launch:log', line)
     })
@@ -502,25 +482,22 @@ export async function launchProfile(
     if (profile.javaArgs) {
       extraJvmArgs = extraJvmArgs.concat(profile.javaArgs.split(/\s+/).filter(Boolean))
     }
-    // Branding-Mod (Fenstertitel + V-Icon) automatisch in Fabric/Quilt-Profile
-    await sichereFabricApi(profile.id, loader)
-    await sichereOneConfig(profile.id, loader)
-    installBranding(profile.id, loader, profile.mcVersion)
-    if (profile.autoVisuals) {
-      try {
-        installVisuals(profile.id)
-      } catch {
-        // Visual-Pack-Assets fehlen — Start geht trotzdem weiter
-      }
-    }
+    // The launcher never writes to the mod folder during game startup.
     const maxMem = profile.ramMb ? `${profile.ramMb}M` : `${profile.ramGb}G`
     const gameArgs = ['--title', `Visual Client ${profile.mcVersion}`]
     if (profile.winWidth && profile.winHeight && !profile.fullscreen) {
       gameArgs.push('--width', String(profile.winWidth), '--height', String(profile.winHeight))
     }
     if (profile.fullscreen) gameArgs.push('--fullscreen')
+    if (worldId !== undefined) {
+      const current = getProfile(profile.id)
+      if (!current || current.mcVersion !== profile.mcVersion || current.loader !== profile.loader) {
+        throw new VError('error.profileMissing')
+      }
+      gameArgs.push(...quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId))
+    }
 
-    await launcher.launch({
+    const game = await launcher.launch({
       authorization: auth as never,
       root: MC_ROOT,
       version: { number: profile.mcVersion, type: 'release', custom: customVersion },
@@ -533,6 +510,7 @@ export async function launchProfile(
       customLaunchArgs: gameArgs,
       overrides: { gameDirectory: instanceDir(profile.id) }
     } as never)
+    if (!game) throw new VError('home.launchFailed')
     touchLastPlayed(profile.id)
     send(win, 'launch:status', { key: 'launch.started', progress: 100 })
   } catch (err) {

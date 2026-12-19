@@ -31,6 +31,15 @@ test('legacy profiles remain Java without migrating their files', () => {
   assert.equal(saved.engine ?? 'java', 'java')
   assert.equal(saved.loader, 'fabric')
 })
+test('new, edited and duplicated Java profiles ignore stale automatic installation preferences', () => {
+  const legacy = { name: 'Old', id: 'legacy', autoVisuals: true, loader: 'fabric', mcVersion: '1.21.11', mods: [{ fileName: 'kept.jar' }] }
+  const f = fixture([legacy])
+  const copy = f.api.duplicateProfile(legacy.id)
+  assert.equal(copy.autoVisuals, false)
+  assert.equal(copy.mods[0].fileName, 'kept.jar')
+  assert.equal(f.api.saveProfile(legacy).autoVisuals, false)
+  assert.equal(f.api.saveProfile({ name: 'New', mcVersion: '1.21.11' }).autoVisuals, false)
+})
 test('Rust profile disables Java loader, auto-install and Java mod metadata', () => {
   const f = fixture()
   const p = f.api.saveProfile({ name: 'Rust', mcVersion: '26.3', engine: 'horizon', loader: 'fabric', autoVisuals: true, mods: [{ projectId: 'fabric-api' }] })

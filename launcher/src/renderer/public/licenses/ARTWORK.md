@@ -1,4 +1,9 @@
-# Horizon artwork
+# Visual Client artwork
+
+The cherry valley scene (sakura.png) was generated for Visual Client.
+The purple player preview and profile icons are original launcher artwork.
+
+## Horizon artwork
 
 The bundled Horizon icon and landscape screenshots come from the official
 horizon-rust/horizon repository, retrieved 2026-11-01:

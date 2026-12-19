@@ -1,21 +1,20 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import fs from 'fs'
 import path from 'path'
-import { ensureDirs } from './paths'
+import { DATA_DIR, ensureDirs, instanceDir } from './paths'
+import { listWorlds } from './worlds'
 import * as profiles from './profiles'
 import * as modrinth from './modrinth'
 import * as auth from './auth'
-import * as modcheck from './modcheck'
 import * as launch from './launch'
-import { setupHorizon } from './horizon'
+import { setupHorizon, rustModsDirectory, listRustMods, importRustMod } from './horizon'
+import { listShaderZips, copyShaderZip } from './shaders'
+import { listRustCatalog, downloadRustCatalogEntry } from './rust-catalog'
 import { panoramaFaces } from './panorama'
 import { clientPreferences, saveClientPreferences } from './client-preferences'
 import * as cosmetics from './cosmetics'
-import { installVisuals } from './visuals'
-import { installPaket } from './paket'
-import { applyPerformance } from './performance'
 import { getSettings, saveSettings } from './settings'
-import { checkForUpdate, checkGithub, updateState, applyUpdate, hasPending, beimBeenden, listeVersionen, holeVersion } from './updater'
+import { checkForUpdate, checkGithub, updateState, applyUpdate, hasPending, beimBeenden, listeVersionen, holeVersion, installerDownload } from './updater'
 import { toPayload } from './errors'
 import {
   initDiscord,
@@ -34,10 +33,10 @@ function createWindow(): void {
     minWidth: 940,
     minHeight: 620,
     frame: false,
-    backgroundColor: '#030807',
+    backgroundColor: '#101018',
     show: false,
     // Taskbar-Icon des laufenden Fensters (sonst Electron-Standard-Icon)
-    icon: path.join(app.getAppPath(), 'build', 'visual.ico'),
+    icon: path.join(app.getAppPath(), 'build', process.platform === 'win32' ? 'visual.ico' : 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -51,7 +50,7 @@ function createWindow(): void {
   })
   win.once('ready-to-show', () => win?.show())
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    if (/^https:\/\//.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
 
@@ -69,6 +68,18 @@ if (app.isPackaged) {
   app.setAppUserModelId('dev.visual.client')
 }
 
+function restoreLegacyWindowsIcon(): void {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  const destination = path.join(path.dirname(process.execPath), 'visual.ico')
+  if (fs.existsSync(destination)) return
+  try {
+    fs.copyFileSync(path.join(app.getAppPath(), 'build', 'visual.ico'), destination, fs.constants.COPYFILE_EXCL)
+  } catch (error) {
+    // Read-only installs can still launch and use the icon embedded in the executable.
+    console.warn('Could not restore the legacy shortcut icon', error)
+  }
+}
+
 // Nur EINE Launcher-Instanz zulassen. Sonst würden zwei Fenster gleichzeitig
 // profiles.json/settings.json schreiben und sich gegenseitig überschreiben
 // ("Einstellungen wechseln ständig"). Eine zweite Instanz beendet sich sofort
@@ -77,6 +88,7 @@ const gotLock = app.isPackaged ? app.requestSingleInstanceLock() : true
 if (!gotLock) {
   app.quit()
 } else {
+  restoreLegacyWindowsIcon()
   app.on('second-instance', () => {
     // Zweiter Start (Doppelklick auf Verknüpfung) -> bestehendes Fenster
     // SICHTBAR nach vorne holen. Reines focus() reicht unter Windows nicht
@@ -99,12 +111,6 @@ app.whenReady().then(() => {
   cosmetics.mitgelieferteCapes()
   registerIpc()
   createWindow()
-
-  // Vor allem anderen: haben alle Profile die Mods, die der Client braucht?
-  // Fehlt etwas, blockiert ein Bildschirm, bis es nachgeladen ist - eine
-  // stille Luecke wie bei OneConfig soll nicht noch einmal monatelang
-  // unbemerkt bleiben. Ist alles da, sieht der Nutzer nichts davon.
-  void modsPruefen()
 
   // Discord Rich Presence: Status an laufende Instanzen koppeln
   launch.setInstanceListener((count, last) => {
@@ -156,10 +162,33 @@ function registerIpc(): void {
 
   // Profile
   ipcMain.handle('profiles:list', () => profiles.listProfiles())
+  ipcMain.handle('data:open', () => shell.openPath(DATA_DIR))
+  ipcMain.handle('worlds:list', (_event, id: string) => {
+    const profile = profiles.getProfile(id)
+    if (!profile || profile.engine === 'horizon' || !/^[a-zA-Z0-9-]+$/.test(profile.id)) {
+      throw new Error('error.profileMissing')
+    }
+    return listWorlds(instanceDir(profile.id), profile.mcVersion)
+  })
   ipcMain.handle('panorama:faces', () => panoramaFaces())
   ipcMain.handle('client-preferences:get', () => clientPreferences())
   ipcMain.handle('client-preferences:save', (_e, input) => { if (launch.runningInstances() > 0) throw new Error('Bitte zuerst laufende Spiele schließen.'); return saveClientPreferences(input) })
-  ipcMain.handle('horizon:setup', (_e, id: string) => setupHorizon(id))
+  ipcMain.handle('horizon:setup', (event, id: string) => setupHorizon(id, (key, vars) => {
+    if (!event.sender.isDestroyed()) event.sender.send('horizon:setup-status', id, key, vars)
+  }))
+  ipcMain.handle('horizon:mods', (_e, id: string) => listRustMods(id))
+  ipcMain.handle('horizon:catalog', (_e, id: string, refresh: boolean) => listRustCatalog(id, refresh))
+  ipcMain.handle('horizon:downloadMod', (_e, id: string, entryId: string) => downloadRustCatalogEntry(id, entryId))
+  ipcMain.handle('shaders:listZips', (_e, id: string) => listShaderZips(id))
+  ipcMain.handle('shaders:copyZip', (_e, from: string, to: string, name: string) => copyShaderZip(from, to, name))
+  ipcMain.handle('horizon:importMod', async (_e, id: string) => {
+    rustModsDirectory(id)
+    const result = await dialog.showOpenDialog(win!, {
+      filters: [{ name: 'Rust Mod', extensions: ['hmod'] }],
+      properties: ['openFile']
+    })
+    return result.canceled || !result.filePaths[0] ? null : importRustMod(id, result.filePaths[0])
+  })
   ipcMain.handle('profiles:save', (_e, p) => profiles.saveProfile(p))
   ipcMain.handle('profiles:delete', (_e, id: string) => profiles.deleteProfile(id))
   ipcMain.handle('profiles:duplicate', (_e, id: string) => profiles.duplicateProfile(id))
@@ -177,7 +206,9 @@ function registerIpc(): void {
    */
   ipcMain.handle('profiles:openMods', (_e, id: string) => {
     const { instanceDir } = require('./paths') as typeof import('./paths')
-    const ordner = path.join(instanceDir(id), 'mods')
+    const ordner = profiles.getProfile(id)?.engine === 'horizon'
+      ? rustModsDirectory(id)
+      : path.join(instanceDir(id), 'mods')
     fs.mkdirSync(ordner, { recursive: true })
     return shell.openPath(ordner)
   })
@@ -209,17 +240,28 @@ function registerIpc(): void {
   // Version + Selbst-Update
   ipcMain.handle('app:version', () => app.getVersion())
   ipcMain.handle('update:state', () => updateState())
-  ipcMain.handle('update:apply', () => {
+  ipcMain.handle('update:apply', async () => {
+    if (!updateState().available) return
+    if (process.platform !== 'win32') {
+      const url = installerDownload()
+      if (url) await shell.openExternal(url)
+      return
+    }
     applyUpdate(true)
     setTimeout(() => app.quit(), 300)
   })
   ipcMain.handle('update:onQuit', (_e, erlauben: boolean) => beimBeenden(erlauben))
   ipcMain.handle('update:versions', () => listeVersionen())
-  ipcMain.handle('update:pick', async (_e, version: string) => holeVersion(version))
-  ipcMain.handle('update:check', async () => {
+  ipcMain.handle('update:pick', async (event, version: string) => {
+    const result = await holeVersion(version)
+    if (result.ok && !event.sender.isDestroyed()) event.sender.send('update:available', {version: result.version})
+    return result
+  })
+  ipcMain.handle('update:check', async (event) => {
     checkForUpdate()
-    await checkGithub()
-    return updateState()
+    const result = await checkGithub()
+    if (result.available && !event.sender.isDestroyed()) event.sender.send('update:available', { version: result.version })
+    return { ...updateState(), failed: result.failed }
   })
 
   // App-Einstellungen (Discord Rich Presence)
@@ -291,63 +333,22 @@ function registerIpc(): void {
     return cosmetics.profileTextures(acc?.type === 'microsoft' ? acc.uuid : undefined)
   })
 
-  // Visuals + Performance + Start
-  ipcMain.handle('visuals:install', (_e, profileId: string) => installVisuals(profileId))
-  ipcMain.handle('perf:apply', (_e, profileId: string) => applyPerformance(profileId))
-  ipcMain.handle('pack:install', (_e, profileId: string) => installPaket(win, profileId))
-  ipcMain.handle('launch:start', (_e, profileId: string, lang?: string) =>
-    launchProfileSafe(profileId, lang)
+  ipcMain.handle('launch:start', (_e, profileId: string, lang?: string, worldId?: string) =>
+    launchProfileSafe(profileId, lang, worldId)
   )
   ipcMain.handle('launch:instances', () => launch.runningInstances())
 }
 
-async function launchProfileSafe(profileId: string, lang?: string): Promise<{
+async function launchProfileSafe(profileId: string, lang?: string, worldId?: string): Promise<{
   ok: boolean
   errorKey?: string
   errorVars?: Record<string, string | number>
 }> {
   try {
-    await launch.launchProfile(win!, profileId, lang)
+    await launch.launchProfile(win!, profileId, lang, worldId)
     return { ok: true }
   } catch (err) {
     // Nur Schlüssel + Werte über die Grenze — übersetzt wird im Fenster.
     return { ok: false, ...toPayload(err) }
-  }
-}
-
-/**
- * Prueft die Profile und laedt Fehlendes nach. Der Renderer zeigt dazu einen
- * Bildschirm, den man nicht wegklicken kann; er verschwindet erst, wenn diese
- * Funktion "modcheck:done" meldet.
- */
-async function modsPruefen(): Promise<void> {
-  try {
-    const offen = modcheck.pruefen()
-    // Auch ohne fehlende Pflicht-Mods laeuft das grosse Paket durch: es
-    // ueberspringt Vorhandenes, also kostet ein zweiter Start kaum Zeit -
-    // aber niemand spielt mehr versehentlich ohne die Mods.
-    const profile = modcheck.profileFuerPaket()
-    if (offen.length === 0 && profile === 0) return
-    const schicken = (kanal: string, nutzlast: unknown): void => {
-      if (!win || win.isDestroyed()) return
-      if (win.webContents.isLoading()) {
-        win.webContents.once('did-finish-load', () => win?.webContents.send(kanal, nutzlast))
-      } else {
-        win.webContents.send(kanal, nutzlast)
-      }
-    }
-    schicken('modcheck:start', {
-      profile: Math.max(offen.length, profile),
-      mods: offen.reduce((n, e) => n + e.mods.length, 0)
-    })
-    const rest = offen.length > 0 ? await modcheck.nachholen(win, offen) : []
-    await modcheck.paketNachziehen(win)
-    schicken('modcheck:done', {
-      offen: rest.length,
-      namen: rest.map((e) => e.profilName)
-    })
-  } catch (err) {
-    console.error('[visuals] Mod-Pruefung fehlgeschlagen:', err)
-    if (win && !win.isDestroyed()) win.webContents.send('modcheck:done', { offen: 0, namen: [] })
   }
 }

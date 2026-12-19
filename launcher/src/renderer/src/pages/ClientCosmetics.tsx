@@ -1,52 +1,116 @@
 import { useEffect, useState } from 'react'
 import { companions, hats, type ClientPreferences } from '../../../shared/client-preferences'
-import type { Profile } from '../env'
+import { useLang, useT } from '../lib/i18n'
+import { errorText } from '../lib/fehler'
+import { Switch } from '../components/Controls'
+import Icon from '../components/LauncherIcon'
 import Capes from './Capes'
-import landscape from '../assets/horizon-village.webp'
 
-export default function ClientCosmetics(): JSX.Element {
-  const [settings, setSettings] = useState<ClientPreferences | null>(null)
-  const [profiles, setProfiles] = useState<Profile[]>([])
-  const [message, setMessage] = useState('')
+// Position in these lists is the stable numeric ID used by existing profiles.
+const options = {
+  de: {
+    companions, hats, positions: ['Auf dem Kopf','Linke Schulter','Rechte Schulter','Folgt mir'],
+    motions: ['Passend zum Begleiter','Laufen','Fliegen'], scarves: ['Keiner','Rosa','Blau','Mint'],
+    shoes: ['Keine','Rosa','Blau','Hasenpantoffeln']
+  },
+  en: {
+    companions: ['Mini-Me','Kitten','Puppy','Fox cub','Bunny','Bird','Chick','Crystal dragon','Cloud spirit','Panda','Red panda','Penguin','Mochi','Forest spirit','Bumblebee','Axolotl','Turtle','Enderling'],
+    hats: ['None','Gold','Turtle','Pumpkin','Cake','Flower','Dragon','Beanie','Cat ears','Bunny ears','Red cap'],
+    positions: ['On my head','Left shoulder','Right shoulder','Follow me'],
+    motions: ['Automatic','Walk','Fly'], scarves: ['None','Pink','Blue','Mint'],
+    shoes: ['None','Pink','Blue','Bunny slippers']
+  },
+  ru: {
+    companions: ['Мини-я','Котёнок','Щенок','Лисёнок','Зайчик','Птичка','Цыплёнок','Кристальный дракон','Дух облаков','Панда','Красная панда','Пингвин','Моти','Дух леса','Шмель','Аксолотль','Черепаха','Эндерлинг'],
+    hats: ['Нет','Золото','Черепаха','Тыква','Торт','Цветок','Дракон','Шапка','Кошачьи ушки','Заячьи ушки','Красная шапка'],
+    positions: ['На голове','Левое плечо','Правое плечо','Следовать за мной'],
+    motions: ['Автоматически','Ходить','Летать'], scarves: ['Нет','Розовый','Синий','Мятный'],
+    shoes: ['Нет','Розовые','Синие','Тапочки-зайцы']
+  }
+}
+const tabs = [['companion','paw','looks.companion'],['capes','cape','capes.title'],['general','tweaks','looks.general']] as const
+
+export default function ClientCosmetics({ running }: { running: boolean }): JSX.Element {
+  const t = useT()
+  const labels = options[useLang()]
+  const [tab, setTab] = useState<(typeof tabs)[number][0]>('companion')
+  const [settings, setSettings] = useState<ClientPreferences>()
+  const [dirty, setDirty] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   useEffect(() => {
-    window.visual.clientPreferences.get().then(setSettings).catch(e => setMessage(String(e)))
-    window.visual.profiles.list().then(setProfiles).catch(e => setMessage(String(e)))
+    window.visual.clientPreferences.get().then(setSettings).catch(e => setError(errorText(e,t)))
   }, [])
-  function choice(key: keyof ClientPreferences, title: string, options: string[]): JSX.Element | null {
-    if (!settings) return null
-    return <label className="field">{title}<select value={Number(settings[key])} onChange={e => setSettings({...settings, [key]:Number(e.target.value)})}>{options.map((text,i) => <option key={i} value={i}>{text}</option>)}</select></label>
+  function update(patch: Partial<ClientPreferences>) {
+    if (!settings || saving) return
+    setSettings({ ...settings, ...patch })
+    setDirty(true)
+    setSaved(false)
+    setError('')
   }
-  function toggle(key: keyof ClientPreferences, title: string): JSX.Element | null {
-    if (!settings) return null
-    return <label className="wardrobe-toggle"><span>{title}</span><input type="checkbox" checked={Boolean(settings[key])} onChange={e => setSettings({...settings,[key]:e.target.checked})}/></label>
+  async function save() {
+    if (!settings || saving || running) return
+    setSaving(true)
+    try {
+      setSettings(await window.visual.clientPreferences.save(settings))
+      setDirty(false)
+      setSaved(true)
+      setError('')
+    } catch (e) { setError(errorText(e,t)) }
+    finally { setSaving(false) }
+  }
+  function toggle(key: keyof ClientPreferences, label: string) {
+    return <Switch label={t('looks.'+label)} checked={!!settings?.[key]} disabled={saving} onChange={value => update({[key]:value})}/>
+  }
+  function choice(key: keyof ClientPreferences, title: string, values: string[]) {
+    return <label className="field">{t('looks.'+title)}
+      <select value={Number(settings?.[key])} onChange={e => update({[key]:Number(e.target.value)})} disabled={saving}>
+        {values.map((text,i) => <option key={i} value={i}>{text}</option>)}
+      </select>
+    </label>
   }
   return <section className="client-wardrobe">
-    <header className="wardrobe-hero" style={{backgroundImage:`linear-gradient(90deg,#09121be8,#09121b35),url(${landscape})`}}><span className="engine-eyebrow">DEIN VISUAL CLIENT</span><h1>Dein Look. Deine Begleiter.</h1><p>Einmal auswählen. In kompatiblen Java-Profilen wiederfinden.</p></header>
-    <div className="wardrobe-layout">
-      <div className="wardrobe-controls">
-        <h2>Begleiter</h2>
-        {settings && <>
-          {toggle('miniMe','Begleiter aktivieren')}
-          <div className="companion-list" role="group" aria-label="Begleiter auswählen">{companions.map((name,i) => <button key={name} className={settings.miniMeArt === i ? 'selected' : ''} aria-pressed={settings.miniMeArt === i} onClick={() => setSettings({...settings,miniMeArt:i,miniMe:true})}>{name}</button>)}</div>
-          <div className="wardrobe-fields">
-            {choice('miniMePos','Position',['Auf dem Kopf','Linke Schulter','Rechte Schulter','Folgt mir'])}
-            {choice('miniMeFlight','Bewegung',['Passend zum Begleiter','Laufen','Fliegen'])}
-            {choice('miniMeHut','Hut',hats)}
-            {choice('miniMeScarf','Schal',['Keiner','Rosa','Blau','Mint'])}
-            {choice('miniMeShoes','Schuhe',['Keine','Rosa','Blau','Hasenpantoffeln'])}
-            <label className="field">Größe · {settings.miniMeSize}%<input type="range" min="15" max="70" value={settings.miniMeSize} onChange={e => setSettings({...settings,miniMeSize:Number(e.target.value)})}/></label>
+    <header className="page-head"><h1>{t('nav.capes')}</h1>
+      <div className="option-row looks-tabs">{tabs.map(([id,icon,label]) =>
+        <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}><Icon name={icon} size={16}/>{t(label)}</button>)}</div>
+    </header>
+    <p className="sub">{t('looks.local')}</p>
+    {tab === 'capes' ? <Capes/> : <>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!settings ? !error && <div className="loading-view">{t('common.loading')}</div>
+        : tab === 'companion' ? <div className="wardrobe-layout">
+          <div className="card">
+            {toggle('miniMe','choose')}
+            <div className="companion-list" role="group" aria-label={t('looks.companion')}>
+              {labels.companions.map((name,i) => <button key={i} aria-pressed={settings.miniMeArt === i}
+                disabled={saving} onClick={() => update({miniMeArt:i, miniMe:true})}>
+                {name}{settings.miniMeArt === i && <Icon name="check" size={16}/>}
+              </button>)}
+            </div>
           </div>
-          {toggle('miniMeSitzt','Mini-Me sitzt auf Kopf oder Schulter')}
-          {toggle('miniMeFluegel','Flügel')}
-          <h2>Standardfunktionen</h2>
-          {toggle('zoom','Zoom')}{toggle('customTitle','Visual-Startmenü')}{toggle('fps','FPS-Anzeige')}{toggle('keystrokes','Tastenanzeige')}
-          <div className="wardrobe-save"><button className="btn primary" disabled={saving} onClick={async () => {setSaving(true);try {setSettings(await window.visual.clientPreferences.save(settings));setMessage('Gespeichert – gilt beim nächsten Start eines kompatiblen Java-Profils.')}catch(e){setMessage(String(e))}finally{setSaving(false)}}}>{saving ? 'Speichert …' : 'Auswahl speichern'}</button><span>Vorher laufende Spiele schließen.</span></div>
-        </>}
-        {message && <p role="status">{message}</p>}
-      </div>
-      <aside className="wardrobe-compatibility"><h2>Deine Profile</h2><p>Die Auswahl bleibt erhalten. Für die Anzeige im Spiel wird die passende Visual-Erweiterung benötigt.</p>{profiles.length === 0 && <p>Noch keine Profile angelegt.</p>}{profiles.map(p => <div key={p.id}><strong>{p.name}</strong><small>{p.mcVersion} · {p.engine === 'horizon' ? 'Rust-Portierung noch offen' : ['fabric','quilt'].includes(p.loader) && /^1\.21\.(2|3|4|5|6|7|8|9|10|11)$/.test(p.mcVersion) ? 'Visual-Erweiterung wird beim Start bereitgestellt' : 'Vollständiger Funktionsumfang nicht verifiziert'}</small></div>)}<p>Standardfunktionen werden zentral verwaltet. Die technische Erweiterung im Spiel bleibt versionsabhängig.</p></aside>
-    </div>
-    <Capes />
+          <div className="card">
+            <h2>{labels.companions[settings.miniMeArt]}</h2>
+            <div className="form-grid">
+              {choice('miniMePos','position',labels.positions)}
+              {choice('miniMeFlight','motion',labels.motions)}
+              {choice('miniMeHut','hat',labels.hats)}
+              {choice('miniMeScarf','scarf',labels.scarves)}
+              {choice('miniMeShoes','shoes',labels.shoes)}
+              <label className="field">{t('looks.size')} · {settings.miniMeSize}%
+                <input type="range" min="15" max="70" value={settings.miniMeSize} disabled={saving}
+                  onChange={e => update({miniMeSize:Number(e.target.value)})}/>
+              </label>
+            </div>
+            {toggle('miniMeSitzt','sit')}{toggle('miniMeFluegel','wings')}
+          </div>
+        </div> : <div className="card look-options">
+          {toggle('zoom','zoom')}{toggle('customTitle','menu')}{toggle('fps','fps')}{toggle('keystrokes','keys')}
+        </div>}
+      {settings && <div className="row wardrobe-save">
+        <span className="grow muted" role="status">{running ? t('looks.closeGame') : (saved ? t('ui.saved') + ' · ' : '') + t('looks.applies')}</span>
+        <button className="btn primary" disabled={!dirty || saving || running} onClick={save}>{saving ? t('common.loading') : t('common.save')}</button>
+      </div>}
+    </>}
   </section>
 }

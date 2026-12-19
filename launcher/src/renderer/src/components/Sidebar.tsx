@@ -1,48 +1,24 @@
-import Logo from './Logo'
 import { useT } from '../lib/i18n'
+import Icon, { type LauncherIconName } from './LauncherIcon'
 
-export type Page = 'home' | 'profiles' | 'mods' | 'skins' | 'capes' | 'settings'
-
-const NAV: { id: Page; key: string; icon: string }[] = [
-  { id: 'home', key: 'nav.play', icon: '▶' },
-  { id: 'profiles', key: 'nav.profiles', icon: '▤' },
-  { id: 'mods', key: 'nav.mods', icon: '⬇' },
-  { id: 'skins', key: 'nav.skins', icon: '☻' },
-  { id: 'capes', key: 'nav.capes', icon: '▧' }
+export type Page = 'home' | 'profiles' | 'mods' | 'skins' | 'capes'
+export const NAV: { id: Page; key: string; icon: LauncherIconName }[] = [
+  { id: 'home', key: 'nav.play', icon: 'play' },
+  { id: 'profiles', key: 'nav.profiles', icon: 'profiles' },
+  { id: 'mods', key: 'nav.mods', icon: 'mods' },
+  { id: 'skins', key: 'nav.skins', icon: 'skin' },
+  { id: 'capes', key: 'nav.capes', icon: 'cape' }
 ]
 
-export default function Sidebar({
-  page,
-  onNavigate
-}: {
+export default function Navigation({ page, onNavigate }: {
   page: Page
-  onNavigate: (p: Page) => void
+  onNavigate: (page: Page) => void
 }): JSX.Element {
   const t = useT()
-  return (
-    <nav className="sidebar">
-      <div className="logo-top">
-        <Logo size={34} />
-      </div>
-      {NAV.map((n) => (
-        <button
-          key={n.id}
-          className={`nav ${page === n.id ? 'active' : ''}`}
-          onClick={() => onNavigate(n.id)}
-        >
-          <span className="ico">{n.icon}</span>
-          {t(n.key)}
-        </button>
-      ))}
-      <div className="foot">
-        <button
-          className={`nav ${page === 'settings' ? 'active' : ''}`}
-          style={{ width: '100%' }}
-          onClick={() => onNavigate('settings')}
-        >
-          <span className="ico">⚙</span>
-        </button>
-      </div>
-    </nav>
-  )
+  return <nav className="navigation" aria-label="Visual Client">
+    {NAV.map(({ id, key, icon }) =>
+      <button key={id} onClick={() => onNavigate(id)} aria-current={page === id ? 'page' : undefined}>
+        <Icon name={icon} size={17} />{t(key)}
+      </button>)}
+  </nav>
 }

@@ -75,19 +75,15 @@ export function saveProfile(profile: Partial<Profile> & { name: string; mcVersio
       ramGb: 4,
       mods: [],
       createdAt: new Date().toISOString(),
-      // Neue Profile bringen den Visual-Mod von sich aus mit. Vorher stand
-      // das auf "aus" — wer den Launcher frisch bekam, drückte auf Start und
-      // landete in blankem Fabric, ohne zu ahnen, dass der Client-Mod noch
-      // von Hand einzuschalten war. Abschaltbar bleibt es im Profildialog.
-      autoVisuals: true,
       ...rest
     } as Profile
     profiles.push(existing)
   }
+  // Ignore legacy auto-install flags even when an older profile is duplicated.
+  existing.autoVisuals = false
   if (existing.engine === 'horizon') {
     if (existing.mcVersion !== '26.3') throw new Error('Horizon currently supports Minecraft 26.3 only.')
     existing.loader = 'vanilla'
-    existing.autoVisuals = false
     existing.mods = []
   }
   writeAll(profiles)

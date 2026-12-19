@@ -1,190 +1,168 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { Account, Profile } from '../env'
 import { loaderInfo } from '../lib/loaders'
-import { useT, useLang } from '../lib/i18n'
-import { errorText } from '../lib/fehler'
+import { useLang, useT } from '../lib/i18n'
+import { scenes, type AppearanceProps } from '../lib/appearance'
+import { selectLibraryProfiles } from '../lib/profileLibrary'
+import type { Start } from '../lib/useGameStart'
+import Icon from '../components/LauncherIcon'
+import { ProfileArt, profileDetails, LastPlayed } from '../components/ProfileArt'
+import Worlds from '../components/Worlds'
 
-// three.js/skinview3d ist schwer (~600 KB) — nur laden, wenn der Play-Screen
-// wirklich angezeigt wird, statt beim App-Start.
 const SkinView = lazy(() => import('../components/SkinView'))
 const Panorama = lazy(() => import('../components/Panorama'))
 
 export default function Home({
-  profiles,
-  active,
-  onSelect,
-  onGoProfiles,
-  account,
-  autoPlay,
-  onAutoPlayed
-}: {
+  profiles, favorites, active, onSelect, onEdit, onCreate, onLibrary, account, onSearch,
+  onAppearance, appearance, change, busy, start, pause
+}: AppearanceProps & {
   profiles: Profile[]
+  favorites: string[]
   active: Profile | null
   onSelect: (id: string) => void
-  onGoProfiles: () => void
+  onEdit: (p: Profile) => void
+  onCreate: () => void
+  onLibrary: () => void
+  onSearch: () => void
+  onAppearance: () => void
   account: Account
-  autoPlay?: boolean
-  onAutoPlayed?: () => void
+  busy: boolean
+  start: Start
+  pause: boolean
 }): JSX.Element {
   const t = useT()
   const lang = useLang()
-  const [status, setStatus] = useState<{
-    key: string
-    vars?: Record<string, string | number>
-    progress: number
-  } | null>(null)
-  const [launching, setLaunching] = useState(false)
-  const [error, setError] = useState('')
-  const [visualsMsg, setVisualsMsg] = useState('')
-  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
+  const [worlds, setWorlds] = useState(false)
+  const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const [hidden, setHidden] = useState(document.hidden)
+  const [panoramaError, setPanoramaError] = useState(false)
+  const dock = useRef<HTMLDivElement>(null)
+  const [edges, setEdges] = useState({ left:false, right:false })
   useEffect(() => {
-    const offStatus = window.visual.launch.onStatus((s) => {
-      setStatus(s)
-      setLaunching(true)
-      // Sobald das Spiel gestartet ist, Button wieder freigeben
-      // (mehrere Instanzen möglich)
-      if (s.progress >= 100) {
-        if (resetTimer.current) clearTimeout(resetTimer.current)
-        resetTimer.current = setTimeout(() => {
-          setLaunching(false)
-          setStatus(null)
-        }, 1500)
-      }
-    })
+    const preference = matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => { setReduced(preference.matches); setHidden(document.hidden) }
+    preference.addEventListener('change', update)
+    document.addEventListener('visibilitychange', update)
     return () => {
-      offStatus()
-      if (resetTimer.current) clearTimeout(resetTimer.current)
+      preference.removeEventListener('change', update)
+      document.removeEventListener('visibilitychange', update)
     }
   }, [])
-
   useEffect(() => {
-    if (autoPlay && active) {
-      onAutoPlayed?.()
-      play()
+    const el = dock.current
+    if (!el) return
+    function measure() {
+      if (!el) return
+      const left = el.scrollLeft > 2
+      const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 2
+      setEdges(prev => prev.left === left && prev.right === right ? prev : {left,right})
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPlay, active?.id])
-
-  async function play(): Promise<void> {
-    if (!active) return
-    setError('')
-    setVisualsMsg('')
-    setLaunching(true)
-    setStatus({ key: 'play.starting', progress: 0 })
-    const res = await window.visual.launch.start(active.id, lang)
-    if (!res.ok) {
-      setError(res.errorKey ? t(res.errorKey, res.errorVars) : t('home.launchFailed'))
-      setLaunching(false)
-      setStatus(null)
-    }
+    const observer = new ResizeObserver(() => {
+      el.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+      measure()
+    })
+    observer.observe(el)
+    if (el.firstElementChild) observer.observe(el.firstElementChild)
+    el.addEventListener('scroll',measure)
+    return () => { observer.disconnect(); el.removeEventListener('scroll',measure) }
+  }, [active?.id, profiles, favorites])
+  function moveDock(direction: number) {
+    const el = dock.current
+    if (!el || el.children.length < 2) return
+    const step = el.children[1].getBoundingClientRect().left - el.children[0].getBoundingClientRect().left
+    el.scrollBy({left:step * direction,behavior: reduced ? 'instant' : 'smooth'})
   }
+  useEffect(() => setPanoramaError(false), [appearance.scene])
 
+  const ordered = selectLibraryProfiles(profiles, { query:'', favorites, sort:'favorites', loader:'all', favoritesOnly:false })
+  const scene = scenes.find(s => s.id === appearance.scene) ?? scenes[0]
+  const paused = pause || worlds || hidden
+  const moving = appearance.motion && !paused && !reduced
   const rust = active?.engine === 'horizon'
-  const li = rust ? { label: 'Rust · Beta' } : loaderInfo(active?.loader)
-  const [skinAnim, setSkinAnim] = useState(() => localStorage.getItem('skinAnim') !== '0')
-  const [panoramaAnim, setPanoramaAnim] = useState(() => localStorage.getItem('panoramaAnim') !== '0')
-
-  function toggleAnim(): void {
-    const next = !skinAnim
-    setSkinAnim(next)
-    localStorage.setItem('skinAnim', next ? '1' : '0')
-  }
-
-  return (
-    <div className="play-grid visual-play">
-      <div className="stage landscape-stage">
-        <Suspense fallback={null}><Panorama animated={panoramaAnim} /></Suspense>
-        <span className="corner">
-          <button className="panorama-toggle" aria-pressed={panoramaAnim} onClick={() => setPanoramaAnim(value => { localStorage.setItem('panoramaAnim', value ? '0' : '1'); return !value })}>{t('engine.panorama')} {panoramaAnim ? 'Ⅱ' : '▶'}</button>
-          <label className="checkline" style={{ margin: 0, cursor: 'pointer' }} onClick={toggleAnim}>
-            <span
-              className={`switch ${skinAnim ? 'on' : ''}`}
-              role="switch"
-              aria-checked={skinAnim}
-            />
-            {t('play.skinAnim')}
-          </label>
-        </span>
-        <div className="pname-float">{account.name}</div>
-        <Suspense
-          fallback={
-            <div
-              style={{
-                height: 380,
-                display: 'grid',
-                placeItems: 'center',
-                color: 'var(--text-faint)',
-                fontFamily: 'var(--font-pixel)',
-                fontSize: 11
-              }}
-            >
-              lädt …
-            </div>
-          }
-        >
-          <SkinView name={account.name} animate={skinAnim} />
-        </Suspense>
-        <div className="status-line">
-          {active ? (
-            <>
-              <span>⛏ {active.mcVersion}</span>
-              <span>·</span>
-              <span>
-                {active.mods.length} {t('play.mods')}
-              </span>
-              <span>·</span>
-              <span>{rust ? 'Rust · Beta' : `${active.ramGb} GB`}</span>
-            </>
-          ) : (
-            <span>{t('play.noProfile')}</span>
-          )}
-        </div>
-
-        {profiles.length === 0 ? (
-          <div className="launchbar">
-            <button className="main" onClick={onGoProfiles}>
-              {t('play.createProfile')}
-            </button>
-          </div>
-        ) : (
-          <div className="launchbar">
-            <button className="main" onClick={play} disabled={launching || !active}>
-              {launching ? (status ? t(status.key, status.vars) : t('play.starting')) : t('play.launch')}
-              {!launching && active && (
-                <small>
-                  {li.label} {active.mcVersion} — {active.name}
-                </small>
-              )}
-            </button>
-            <select
-              value={active?.id ?? ''}
-              onChange={(e) => onSelect(e.target.value)}
-              title={t('home.chooseProfile')}
-            >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.mcVersion} · {p.engine === 'horizon' ? 'Rust · Beta' : loaderInfo(p.loader).label})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-        {launching && status && (
-          <div className="progress">
-            <div style={{ width: `${status.progress}%` }} />
-          </div>
-        )}
-        {error && <div className="error">{error}</div>}
-        {rust && <button className="btn" disabled={launching} onClick={async () => {
-          if (!active) return
-          try { await window.visual.horizon.setup(active.id); setError(''); setVisualsMsg(t('engine.setupOpened')) }
-          catch (err) { setError(errorText(err, t)) }
-        }}>{t('engine.setup')} ↗</button>}
-        {visualsMsg && <div className="ok">{visualsMsg}</div>}
+  const memory = active ? (active.ramMb ? active.ramMb / 1024 : active.ramGb) : 0
+  return <section className={'play-home' + (!active ? ' first-play' : '')}>
+    <div className="hero">
+      <div className="hero-scene" key={scene.id} data-motion={moving}
+        style={{backgroundImage: 'url(' + (scene.image || scenes[0].image) + ')'}}/>
+      {scene.id === 'panorama' && <Suspense fallback={null}><Panorama animated={moving} onError={() => setPanoramaError(true)} /></Suspense>}
+      <div className="hero-shade" />
+      {scene.id === 'sakura' && <div className="fireflies" data-motion={moving} aria-hidden="true">
+        {Array.from({ length: 10 }, (_, n) => <i key={n} style={{left: (6 + n * 37 % 86) + '%', top: (35 + n * 43 % 56) + '%',
+          animationDelay: '-' + (n * 1.78) + 's', animationDuration: (6 + n % 6) + 's'}}/>)}
+      </div>}
+      <div className="scene-tools">
+        <button className="glass-control" onClick={onAppearance} title={t('ui.background')} aria-label={t('ui.background')}>
+          <Icon name="landscape" size={17}/>{t(panoramaError ? 'ui.sakura' : scene.label)}<Icon name="down" size={14}/>
+        </button>
+        {!reduced && <button className="glass-control" aria-pressed={appearance.motion} title={t('ui.motion')}
+          onClick={() => change({motion:!appearance.motion})}>
+          {appearance.motion ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path stroke="currentColor" strokeWidth="2.5" d="M5 3v10M11 3v10"/></svg>
+            : <Icon name="play" size={15}/>}
+        </button>}
       </div>
-
-
+      {panoramaError && <p role="status" className="scene-note">{t('ui.panoramaFallback')}</p>}
+      {appearance.avatar && <div className="hero-player">
+        <div className="player-tag">{account.name}</div>
+        <div className="player-model" title={t('ui.rotation')}>
+          <Suspense fallback={null}>
+            <SkinView key={account.id} name={account.name} offline={account.type === 'offline'}
+              animate={appearance.animatedSkin && !reduced} paused={paused}/>
+          </Suspense>
+        </div>
+      </div>}
+      <div className="hero-copy" key={active?.id}>
+        <div className="hero-edition">
+          <span className="edition-mark"/>{active ? (rust ? 'Visual Rust' : 'Minecraft Java') : 'Visual Client'}
+          {rust && <span className="beta">Beta</span>}
+        </div>
+        <h1 className={(active?.name.length || 0) > 18 ? 'long-name' : ''} title={active?.name}>{active?.name ?? t('ui.first')}</h1>
+        {active ? <div className="hero-meta">
+          <span><Icon name="world" size={17}/>{active.mcVersion}</span>
+          {!rust && <span><Icon name="layers" size={16}/>{loaderInfo(active.loader).label}</span>}
+          {!rust && <span><Icon name="cpu" size={16}/>{memory.toLocaleString(lang, { maximumFractionDigits: 1 })} GB</span>}
+          {active.lastPlayed && <span><Icon name="clock" size={16}/><LastPlayed profile={active}/></span>}
+        </div> : <p className="first-hint">{t('ui.firstHint')}</p>}
+        <div className="hero-actions">
+          <button className="play-cta" disabled={busy} onClick={() => active ? start(active) : onCreate()}>
+            {busy ? <i className="spinner"/> : <Icon name={active ? 'play' : 'plus'} size={23}/>}
+            {t(busy ? 'play.starting' : active ? 'play.launch' : 'ui.create')}
+          </button>
+          {active && <>
+            <button className="glass-control" disabled={busy} onClick={() => rust ? start(active, undefined, true) : setWorlds(true)}>
+              <Icon name={rust ? 'download' : 'globe'} size={19}/>{t(rust ? 'engine.setup' : 'ui.worlds')}
+            </button>
+            <button className="glass-control icon-only" title={t('profiles.edit')} disabled={busy} onClick={() => onEdit(active)}>
+              <Icon name="tweaks" size={20}/>
+            </button>
+          </>}
+        </div>
+      </div>
     </div>
-  )
+    {!!active && <section className="dock">
+      <div className="dock-head">
+        <h2>{t('ui.quick')}</h2>
+        <button className="keyboard-hint" onClick={onSearch} title={t('ui.search')}><kbd>{window.visual.platform === 'darwin' ? '⌘' : 'Ctrl'} K</kbd></button>
+        <div className="grow"/>
+        {(edges.left || edges.right) && <div className="dock-arrows">
+          <button title={t('ui.previousProfiles')} disabled={!edges.left} onClick={() => moveDock(-1)}><Icon name="chevron" size={16}/></button>
+          <button title={t('ui.nextProfiles')} disabled={!edges.right} onClick={() => moveDock(1)}><Icon name="chevron" size={16}/></button>
+        </div>}
+        <button className="library-link" onClick={onLibrary}>{t('ui.all')}<Icon name="arrow" size={17}/></button>
+      </div>
+      <div className="dock-body">
+        <div className="dock-scroll" ref={dock}
+          onWheel={e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.ctrlKey) moveDock(Math.sign(e.deltaY)) }}>
+          {ordered.map(p => <button key={p.id} className="dock-profile" title={p.name} aria-pressed={active.id === p.id} onClick={() => onSelect(p.id)}>
+            <ProfileArt profile={p}/>
+            <span className="grow"><b>{p.name}</b><small>{profileDetails(p)}</small></span>
+            {active.id === p.id ? <span className="active-mark"><Icon name="check" size={14}/></span>
+              : favorites.includes(p.id) && <Icon name="star" size={15}/>}
+          </button>)}
+        </div>
+        <button className="dock-new" title={t('ui.create')} onClick={onCreate}><Icon name="plus" size={21}/>{profiles.length <= 2 && t('ui.create')}</button>
+      </div>
+    </section>}
+    {worlds && active && !rust && <Worlds busy={busy} profile={active} onClose={() => setWorlds(false)}
+      onStart={id => { setWorlds(false); start(active, id) }}/>}
+  </section>
 }

@@ -9,21 +9,30 @@ import { DATA_DIR, MC_ROOT, instanceDir } from './paths'
 import { getProfile, touchLastPlayed } from './profiles'
 import { downloadFile } from './modrinth'
 import { VError } from './errors'
+import type { StatusFn } from './launch'
 
 const GAME = 'v0.2.97'
 const exec = promisify(execFile)
 const busy = new Set<string>()
-const hash = (file: string, algorithm = 'sha256'): string => crypto.createHash(algorithm).update(fs.readFileSync(file)).digest('hex')
+async function hash(file: string, algorithm = 'sha256'): Promise<string> {
+  const digest = crypto.createHash(algorithm)
+  for await (const chunk of fs.createReadStream(file)) digest.update(chunk)
+  return digest.digest('hex')
+}
+
+function setupLog(id: string, line: string, fresh = false): void {
+  try {
+    fs.writeFileSync(path.join(instanceDir(id), 'rust-setup.log'),
+      `${new Date().toISOString()} ${line}\n`, { flag: fresh ? 'w' : 'a' })
+  } catch { /* Logging must not block the setup. */ }
+}
 
 function preparationError(err: unknown, id: string): Error {
-  if (err instanceof VError) return err
   const failure = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
   const output = String(failure.stderr || failure.message || err)
   const detail = output.trim().split(/\r?\n/).filter(Boolean).slice(-1).join('').slice(0, 400)
-  try {
-    fs.writeFileSync(path.join(instanceDir(id), 'rust-setup.log'),
-      `${new Date().toISOString()}\nExit: ${failure.code ?? 'unknown'}\n${failure.stdout || ''}\n${output}\n`)
-  } catch { /* A logging failure must not hide the original error. */ }
+  setupLog(id, `Failed (${failure.code ?? 'unknown'}):\n${failure.stdout || ''}\n${output}`)
+  if (err instanceof VError) return err
   return new VError('engine.prepareDetail', { detail })
 }
 
@@ -31,12 +40,12 @@ async function verifiedDownload(url: string, dest: string, sha1: string): Promis
   const parsed = new URL(url)
   if (!/^[a-f0-9]{40}$/.test(sha1) || parsed.protocol !== 'https:' ||
       !['piston-meta.mojang.com', 'piston-data.mojang.com', 'launcher.mojang.com', 'launchermeta.mojang.com', 'resources.download.minecraft.net', 'libraries.minecraft.net'].includes(parsed.hostname)) throw new VError('engine.archive')
-  if (fs.existsSync(dest) && hash(dest, 'sha1') === sha1) return
+  if (fs.existsSync(dest) && await hash(dest, 'sha1') === sha1) return
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   const temp = `${dest}.${crypto.randomUUID()}.tmp`
   try {
     await downloadFile(url, temp)
-    if (hash(temp, 'sha1') !== sha1) throw new VError('engine.checksum')
+    if (await hash(temp, 'sha1') !== sha1) throw new VError('engine.checksum')
     fs.renameSync(temp, dest)
   } finally {
     fs.rmSync(temp, { force: true })
@@ -67,8 +76,41 @@ function profileRoot(id: string): string {
   return instanceDir(id)
 }
 
+export function rustModsDirectory(id: string): string {
+  return path.join(profileRoot(id), 'horizon', 'horizon-mods')
+}
+
+export function listRustMods(id: string): string[] {
+  const directory = rustModsDirectory(id)
+  if (!fs.existsSync(directory)) return []
+  return fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => (entry.isFile() && entry.name.toLowerCase().endsWith('.hmod')) ||
+      (entry.isDirectory() && fs.existsSync(path.join(directory, entry.name, 'horizon-mod.toml'))))
+    .map(entry => entry.name).sort((a, b) => a.localeCompare(b))
+}
+
+export function importRustMod(id: string, file: string): string {
+  const directory = rustModsDirectory(id)
+  const name = path.basename(file)
+  try {
+    if (path.extname(name).toLowerCase() !== '.hmod' ||
+        !new AdmZip(file).getEntry('horizon-mod.toml')) throw new VError('engine.invalidMod')
+  } catch {
+    throw new VError('engine.invalidMod')
+  }
+  const target = path.join(directory, name)
+  fs.mkdirSync(directory, { recursive: true })
+  try {
+    fs.copyFileSync(file, target, fs.constants.COPYFILE_EXCL)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new VError('engine.modExists')
+    throw err
+  }
+  return name
+}
+
 /** Direct engine distribution: no Horizon launcher process or second account store. */
-async function engine(root: string): Promise<string> {
+async function engine(root: string, status: StatusFn): Promise<string> {
   const prior = path.join(root, 'horizon-launcher', 'versions', GAME)
   const binary = process.platform === 'win32' ? 'horizon-client.exe' : 'horizon-client'
   if (fs.existsSync(path.join(prior, binary))) return prior
@@ -86,28 +128,35 @@ async function engine(root: string): Promise<string> {
   fs.mkdirSync(dir, { recursive: true })
   const archive = path.join(dir, 'engine.zip')
   await downloadFile(`https://github.com/horizon-rust/horizon/releases/download/${GAME}/${platform.folder}.zip`, archive)
-  if (hash(archive) !== platform.sha256) throw new VError('engine.checksum')
-  const zip = new AdmZip(archive)
+  if (await hash(archive) !== platform.sha256) throw new VError('engine.checksum')
+  status('engine.extracting')
+  const zip = new AdmZip(await fs.promises.readFile(archive))
   for (const entry of zip.getEntries()) {
     const target = path.resolve(dir, entry.entryName)
     if (!target.startsWith(path.resolve(dir) + path.sep)) throw new VError('engine.archive')
   }
-  zip.extractAllTo(dir, true)
+  await new Promise<void>((resolve, reject) =>
+    zip.extractAllToAsync(dir, true, false, err => err ? reject(err) : resolve()))
   if (!fs.existsSync(path.join(unpacked, binary)) || !fs.existsSync(path.join(unpacked, preparer)) || !fs.existsSync(path.join(unpacked, 'research-lock.json'))) throw new VError('engine.archive')
   if (process.platform === 'darwin') fs.chmodSync(path.join(unpacked, preparer), 0o755)
   fs.writeFileSync(path.join(dir, '.visual-ready'), GAME)
   return unpacked
 }
 
-async function prepare(id: string, status: (key: string) => void): Promise<{ dir: string; resources: string; home: string }> {
+async function prepare(id: string, status: StatusFn): Promise<{ dir: string; resources: string; home: string }> {
   const root = profileRoot(id)
-  status('engine.installing')
-  const dir = await engine(root)
+  const stage = (key: string, vars?: Record<string, string | number>): void => {
+    setupLog(id, vars ? `${key} ${JSON.stringify(vars)}` : key)
+    status(key, vars)
+  }
+  setupLog(id, 'Preparing Rust resources', true)
+  stage('engine.installing')
+  const dir = await engine(root, stage)
   const resources = path.join(dir, '.local', 'horizon-client', '26.3')
   const home = path.join(root, 'horizon') // Preserve existing worlds.
   fs.mkdirSync(home, { recursive: true })
   if (fs.existsSync(path.join(resources, 'horizon-resources.json'))) return { dir, resources, home }
-  status('engine.preparing')
+  stage('engine.preparing')
   const pins = JSON.parse(fs.readFileSync(path.join(dir, 'research-lock.json'), 'utf8')).minecraft
   // Bootstrap an isolated vanilla installation from Mojang's pinned manifest.
   // A fresh Visual installation must not depend on a prior Horizon/Java launch.
@@ -131,56 +180,76 @@ async function prepare(id: string, status: (key: string) => void): Promise<{ dir
   if (!/^[a-zA-Z0-9_.-]+$/.test(index.id)) throw new VError('engine.archive')
   const indexFile = path.join(MC_ROOT, 'assets', 'indexes', `${index.id}.json`)
   await verifiedDownload(index.url, indexFile, index.sha1)
-  const objects = Object.values(JSON.parse(fs.readFileSync(indexFile, 'utf8')).objects) as { hash: string }[]
+  const assets = Object.values(JSON.parse(fs.readFileSync(indexFile, 'utf8')).objects) as { hash: string }[]
+  const objects = [...new Set(assets.map(entry => entry.hash))]
   let next = 0
+  let completed = 0
+  let reported = -1
+  const assetProgress = (): void => {
+    const pct = objects.length ? Math.floor(100 * completed / objects.length) : 100
+    if (reported === pct) return
+    reported = pct
+    if (pct % 10 === 0) setupLog(id, `Minecraft assets: ${completed}/${objects.length}`)
+    status('engine.assets', { completed, total: objects.length, pct })
+  }
+  setupLog(id, `Checking ${objects.length} Minecraft assets`)
+  assetProgress()
   // Bound parallel downloads; objects are content-addressed and safe to reuse.
   const workers = await Promise.allSettled(Array.from({ length: 6 }, async () => {
     while (next < objects.length) {
-      const entry = objects[next++]
-      if (!/^[a-f0-9]{40}$/.test(entry.hash)) throw new VError('engine.archive')
-      const key = `${entry.hash.slice(0, 2)}/${entry.hash}`
-      await verifiedDownload(`https://resources.download.minecraft.net/${key}`, path.join(MC_ROOT, 'assets', 'objects', key), entry.hash)
+      const asset = objects[next++]
+      if (typeof asset !== 'string' || !/^[a-f0-9]{40}$/.test(asset)) throw new VError('engine.archive')
+      const key = `${asset.slice(0, 2)}/${asset}`
+      await verifiedDownload(`https://resources.download.minecraft.net/${key}`, path.join(MC_ROOT, 'assets', 'objects', key), asset)
+      completed++
+      assetProgress()
     }
   }))
   const failed = workers.find(r => r.status === 'rejected')
   if (failed?.status === 'rejected') throw failed.reason
   const server = path.join(dir, 'server-26.3.jar')
-  if (!fs.existsSync(server) || hash(server, 'sha1') !== pins.server_sha1) {
-    const url = new URL(manifest.downloads.server.url)
-    if (url.protocol !== 'https:' || !['piston-data.mojang.com', 'launcher.mojang.com'].includes(url.hostname)) throw new VError('engine.archive')
-    await downloadFile(url.href, server)
-    if (hash(server, 'sha1') !== pins.server_sha1) throw new VError('engine.checksum')
-  }
+  stage('engine.server')
+  await verifiedDownload(manifest.downloads.server.url, server, pins.server_sha1)
   const { ensureJava } = await import('./launch')
+  stage('engine.java')
   const java = await ensureJava(pins.java_major, status)
   const javaHome = path.dirname(path.dirname(java))
   const preparer = path.join(dir, process.platform === 'win32' ? 'horizon-prepare.exe' : 'horizon-prepare')
-  await exec(preparer, ['--root', dir, '--prepare', '--server-jar', server, '--minecraft-dir', MC_ROOT], {
+  stage('engine.exporting')
+  const preparation = exec(preparer, ['--root', dir, '--prepare', '--server-jar', server, '--minecraft-dir', MC_ROOT], {
     cwd: dir, env: { ...process.env, JAVA_HOME: javaHome, PATH: `${path.dirname(java)}${path.delimiter}${process.env.PATH || ''}` },
     windowsHide: true, timeout: 30 * 60 * 1000, maxBuffer: 32 * 1024 * 1024
   })
-  if (!fs.existsSync(path.join(resources, 'horizon-resources.json'))) throw new VError('engine.prepareFailed')
+  preparation.child?.stdout?.on('data', chunk => setupLog(id, String(chunk).trimEnd()))
+  const output = await preparation
+  if (!fs.existsSync(path.join(resources, 'horizon-resources.json'))) {
+    setupLog(id, `${output.stdout}\n${output.stderr}`)
+    throw new VError('engine.prepareFailed')
+  }
+  setupLog(id, 'Rust resources ready')
   return { dir, resources, home }
 }
 
-export async function setupHorizon(id: string): Promise<void> {
+export async function setupHorizon(id: string, status: StatusFn = () => {}): Promise<void> {
   if (busy.has(id)) throw new VError('engine.busy')
   busy.add(id)
-  try { await prepare(id, () => {}) }
+  try { await prepare(id, status) }
   catch (err) { throw preparationError(err, id) }
   finally { busy.delete(id) }
 }
 
-export async function playHorizon(id: string, status: (key: string) => void, onStarted: () => void = () => {}, language = 'en'): Promise<void> {
+export async function playHorizon(id: string, status: StatusFn, onStarted: () => void = () => {}, language = 'en'): Promise<void> {
   if (busy.has(id)) throw new VError('engine.busy')
   busy.add(id)
   try {
     const executable = visualExecutable()
     const { dir, resources, home } = await prepare(id, status)
-    const bundledShader = path.join(app.getAppPath(), 'build', 'rust', 'shaderpacks', 'VisualGoldenHour')
-    const profileShader = path.join(home, 'shaderpacks', 'VisualGoldenHour')
-    if (fs.existsSync(bundledShader) && !fs.existsSync(profileShader)) {
-      fs.cpSync(bundledShader, profileShader, { recursive: true })
+    for (const pack of ['VisualGoldenHour', 'VisualClearHorizon']) {
+      const bundledShader = path.join(app.getAppPath(), 'build', 'rust', 'shaderpacks', pack)
+      const profileShader = path.join(home, 'shaderpacks', pack)
+      if (fs.existsSync(bundledShader) && !fs.existsSync(profileShader)) {
+        fs.cpSync(bundledShader, profileShader, { recursive: true })
+      }
     }
     const graphics = path.join(home, 'horizon-graphics.txt')
     // Older launcher builds wrote an unused filename. Never replace real engine settings.

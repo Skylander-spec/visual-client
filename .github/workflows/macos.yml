@@ -1,16 +1,32 @@
-name: Build Visual Client for Apple Silicon
+name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/macos-1.9.14]
+    branches: [codex/macos-1.10.0]
 permissions:
   contents: read
 jobs:
   package:
-    runs-on: macos-15
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: macos-15
+            platform: darwin
+            arch: x64
+          - os: ubuntu-24.04
+            platform: linux
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: launcher
+    env:
+      ARCH: ${{ matrix.arch }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,26 +38,32 @@ jobs:
           cache-dependency-path: launcher/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm run build:rust
-        env:
-          CARGO_BUILD_JOBS: 2
-      - name: Verify native game and package launcher
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: node --test scripts/test-launcher.cjs
+      - if: matrix.arch == 'arm64'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.arch == 'arm64'
         run: |
           test "$(uname -m)" = arm64
+          npm run build:rust
           file build/rust/visual-client | grep 'Mach-O.*arm64'
           build/rust/visual-client --help >/dev/null
-          npm run build
-          npx electron-builder --mac dir --arm64 -c.directories.output=dist-mac --publish never
-          app="dist-mac/mac-arm64/Visual Client.app"
-          codesign --force --deep --sign - "$app"
-          ln -s /Applications dist-mac/mac-arm64/Applications
-          hdiutil create -volname 'Visual Client' -srcfolder dist-mac/mac-arm64 -format UDZO dist-mac/Visual-Client-1.9.14-arm64.dmg
-      - name: Verify mounted disk image
+        env:
+          CARGO_BUILD_JOBS: 2
+      - run: npm run build
+      - name: Package application and create disk image
+        if: matrix.platform == 'darwin'
         run: |
-          dmg=dist-mac/Visual-Client-1.9.14-arm64.dmg
+          npx --no-install electron-builder --mac dir --"$ARCH" -c.directories.output=dist-mac --publish never
+          app="$(find dist-mac -maxdepth 2 -name 'Visual Client.app' -type d -print -quit)"
+          test -d "$app"
+          codesign --force --deep --sign - "$app"
+          folder="$(dirname "$app")"
+          ln -s /Applications "$folder/Applications"
+          hdiutil create -volname 'Visual Client' -srcfolder "$folder" -format UDZO "dist-mac/Visual-Client-macOS-$ARCH.dmg"
+      - name: Verify mounted disk image, signature, icon and installed files
+        if: matrix.platform == 'darwin'
+        run: |
+          dmg="dist-mac/Visual-Client-macOS-$ARCH.dmg"
           hdiutil verify "$dmg"
           mount="$RUNNER_TEMP/visual-dmg"
           mkdir -p "$mount"
@@ -49,11 +71,30 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/Visual Client.app"
           codesign --verify --deep --strict "$app"
-          file "$app/Contents/MacOS/Visual Client" | grep 'Mach-O.*arm64'
-          npx asar list "$app/Contents/Resources/app.asar" > "$RUNNER_TEMP/asar-files"
-          grep -Fx '/build/rust/visual-client' "$RUNNER_TEMP/asar-files"
+          cpu=arm64
+          if [[ "$ARCH" = x64 ]]; then cpu=x86_64; fi
+          file "$app/Contents/MacOS/Visual Client" | grep "Mach-O.*$cpu"
+          test -n "$(find "$app/Contents/Resources" -name '*.icns' -size +1k -print -quit)"
+          node scripts/verify-package.cjs "$app/Contents/Resources/app.asar" "darwin-$ARCH"
+          shasum -a 256 "$dmg"
+      - name: Package and verify Linux Java edition
+        if: matrix.platform == 'linux'
+        run: |
+          npx --no-install electron-builder --linux tar.gz --x64 -c.directories.output=dist-linux --publish never
+          archive=dist-linux/Visual-Client-Linux-x64.tar.gz
+          dest="$RUNNER_TEMP/linux-test"
+          mkdir -p "$dest"
+          tar xzf "$archive" -C "$dest"
+          app="$(find "$dest" -name 'visual-client' -type f -executable -print -quit)"
+          test -x "$app"
+          file "$app" | grep 'ELF 64-bit.*x86-64'
+          node scripts/verify-package.cjs "$(dirname "$app")/resources/app.asar" linux-x64
+          sha256sum "$archive"
       - uses: actions/upload-artifact@v4
         with:
-          name: Visual-Client-macOS-arm64
-          path: launcher/dist-mac/Visual-Client-1.9.14-arm64.dmg
+          name: Visual-Client-${{ matrix.platform }}-${{ matrix.arch }}
+          compression-level: 0
+          path: |
+            launcher/dist-mac/Visual-Client-macOS-*.dmg
+            launcher/dist-linux/Visual-Client-Linux-*.tar.gz
           if-no-files-found: error

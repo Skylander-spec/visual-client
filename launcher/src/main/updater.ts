@@ -38,6 +38,22 @@ const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`
 
 let pendingVersion: string | null = null
 let applying = false
+let picking = false
+let pendingDownload: string | null = null
+
+// Only Windows uses the app.asar channel. The other packages contain native,
+// architecture-specific files, so they must be installed as a whole.
+function desktopPackage(): string | null {
+  if (process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch)) {
+    return 'Visual-Client-macOS-' + process.arch + '.dmg'
+  }
+  if (process.platform === 'linux' && process.arch === 'x64') return 'Visual-Client-Linux-x64.tar.gz'
+  return null
+}
+
+export function installerDownload(): string | null {
+  return pendingDownload
+}
 
 type Release = {
   tag_name?: string
@@ -110,7 +126,15 @@ async function vonGithub(): Promise<boolean> {
   const version = (rel.tag_name ?? rel.name ?? '').replace(/^v/i, '')
   const laufend = app.getVersion()
   protokoll(`Release ${version} gefunden, laufend ${laufend}`)
-  if (!version || !istNeuer(version, laufend)) return false
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Ungültige Release-Version')
+  if (!istNeuer(version, laufend) || pendingVersion === version) return false
+  if (process.platform !== 'win32') {
+    const name = desktopPackage()
+    if (!name || !rel.assets?.some(a => a.name === name)) throw new Error('Kein passendes Installationspaket')
+    pendingDownload = 'https://github.com/' + REPO + '/releases/download/v' + version + '/' + name
+    pendingVersion = version
+    return false
+  }
   return inDenKanal(rel, version)
 }
 
@@ -122,44 +146,45 @@ async function vonGithub(): Promise<boolean> {
 async function inDenKanal(rel: Release, version: string): Promise<boolean> {
   const asar = rel.assets?.find((a) => a.name === 'app.asar')
   const meta = rel.assets?.find((a) => a.name === 'latest.json')
-  if (!asar || !meta) {
-    protokoll('app.asar oder latest.json fehlt im Release')
-    return false
-  }
+  if (!asar || !meta) throw new Error('app.asar oder latest.json fehlt im Release')
 
   const beschreibung = (await (await holen(meta.browser_download_url, 10_000)).json()) as {
     version?: string
     hash?: string
   }
-  if (!beschreibung.hash) return false
+  if (beschreibung.version !== version || !/^[a-f0-9]{64}$/.test(beschreibung.hash ?? '')) {
+    throw new Error('Unvollständige Update-Metadaten')
+  }
 
   fs.mkdirSync(RELEASE_DIR, { recursive: true })
-  const teil = RELEASE_ASAR + '.teil'
-  const daten = Buffer.from(await (await holen(asar.browser_download_url, 300_000)).arrayBuffer())
-  fs.writeFileSync(teil, daten)
-  const geprueft = crypto.createHash('sha256').update(daten).digest('hex')
-  if (geprueft !== beschreibung.hash) {
-    protokoll('Pruefsumme stimmt nicht — Download verworfen')
-    fs.rmSync(teil, { force: true })
-    return false
-  }
-  // Unter Windows kann das Umbenennen ueber eine bestehende Datei mit EPERM
-  // scheitern — Virenscanner, ein offener Handle oder eine Dateisystem-
-  // Umleitung reichen dafuer. Deshalb erst weg mit der alten Datei, und wenn
-  // das Umbenennen trotzdem nicht geht, eben kopieren.
-  ohneAsar(() => {
+  const teil = RELEASE_ASAR + '.' + crypto.randomUUID() + '.teil'
+  const manifest = teil + '.json'
+  const digest = crypto.createHash('sha256')
+  try {
+    const res = await holen(asar.browser_download_url, 300_000)
+    if (!res.body) throw new Error('Leerer Update-Download')
+    const reader = res.body.getReader()
+    const output = await fs.promises.open(teil, 'wx')
     try {
-      fs.rmSync(RELEASE_ASAR, { force: true })
-      fs.renameSync(teil, RELEASE_ASAR)
-    } catch {
-      fs.copyFileSync(teil, RELEASE_ASAR)
-      fs.rmSync(teil, { force: true })
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        digest.update(value)
+        await output.writeFile(value)
+      }
+    } finally {
+      reader.releaseLock()
+      await output.close()
     }
-  })
-  fs.writeFileSync(
-    RELEASE_JSON,
-    JSON.stringify({ version, hash: geprueft, source: REPO }, null, 2)
-  )
+    const hash = digest.digest('hex')
+    if (hash !== beschreibung.hash) throw new Error('Prüfsumme des Downloads stimmt nicht')
+    await fs.promises.writeFile(manifest, JSON.stringify({ version, hash, source: REPO }, null, 2))
+    ohneAsar(() => fs.renameSync(teil, RELEASE_ASAR))
+    pendingVersion = null
+    fs.renameSync(manifest, RELEASE_JSON)
+  } finally {
+    await Promise.all([teil, manifest].map(file => fs.promises.rm(file, {force:true}).catch(() => {})))
+  }
   return true
 }
 
@@ -192,13 +217,15 @@ export async function listeVersionen(): Promise<
  * eingespielt (jetzt neu starten oder beim Schliessen).
  */
 export async function holeVersion(version: string): Promise<{ ok: boolean; version?: string }> {
-  if (process.platform !== 'win32' || !app.isPackaged) return { ok: false }
+  if (process.platform !== 'win32' || !app.isPackaged || picking || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false }
+  picking = true
   try {
+    await inFlight
     const rel = (await (
       await holen(`https://api.github.com/repos/${REPO}/releases/tags/v${version}`, 10_000)
     ).json()) as Release
     const nummer = (rel.tag_name ?? rel.name ?? '').replace(/^v/i, '')
-    if (!nummer) return { ok: false }
+    if (nummer !== version || rel.draft || rel.prerelease) return { ok: false }
     protokoll(`Fassung ${nummer} wird geholt (laufend ${app.getVersion()})`)
     if (!(await inDenKanal(rel, nummer))) return { ok: false }
     // Direkt als wartend setzen: checkForUpdate() wuerde eine aeltere
@@ -208,6 +235,8 @@ export async function holeVersion(version: string): Promise<{ ok: boolean; versi
   } catch (err) {
     protokoll(`Fassung ${version} nicht ladbar: ${err instanceof Error ? err.message : String(err)}`)
     return { ok: false }
+  } finally {
+    picking = false
   }
 }
 
@@ -215,16 +244,26 @@ export async function holeVersion(version: string): Promise<{ ok: boolean; versi
  * GitHub abfragen. Wirft nie — ohne Netz, ohne Repo oder bei einem
  * kaputten Download bleibt es schlicht bei der laufenden Fassung.
  */
-export async function checkGithub(): Promise<{ available: boolean; version?: string }> {
+type UpdateCheck = { available: boolean; version?: string; failed?: boolean }
+let inFlight: Promise<UpdateCheck> | undefined
+export function checkGithub(): Promise<UpdateCheck> {
+  if (picking) return Promise.resolve({ available: !!pendingVersion, version: pendingVersion ?? undefined, failed: true })
+  if (!inFlight) inFlight = fetchLatest().finally(() => { inFlight = undefined })
+  return inFlight
+}
+
+async function fetchLatest(): Promise<UpdateCheck> {
   protokoll(`Suche nach Updates … (isPackaged=${app.isPackaged}, Version ${app.getVersion()})`)
-  if (process.platform !== 'win32' || !app.isPackaged) return { available: false }
+  if (!app.isPackaged) return { available: false }
   try {
     if (await vonGithub()) {
       protokoll('Neue Fassung in den Kanal gelegt')
-      return checkForUpdate()
+      const state = checkForUpdate()
+      return state.available ? state : { available:false, failed:true }
     }
   } catch (err) {
     protokoll(`Abfrage fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`)
+    return { available: !!pendingVersion, version: pendingVersion ?? undefined, failed: true }
   }
   return { available: !!pendingVersion, version: pendingVersion ?? undefined }
 }
@@ -248,7 +287,16 @@ function ohneAsar<T>(tun: () => T): T {
 }
 
 function sha256(file: string): string {
-  return ohneAsar(() => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'))
+  return ohneAsar(() => {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const part = Buffer.allocUnsafe(512 * 1024)
+      const digest = crypto.createHash('sha256')
+      let n: number
+      while ((n = fs.readSync(fd, part)) > 0) digest.update(part.subarray(0, n))
+      return digest.digest('hex')
+    } finally { fs.closeSync(fd) }
+  })
 }
 
 /**
@@ -268,11 +316,6 @@ export function checkForUpdate(): { available: boolean; version?: string } {
     // "es gibt etwas Neueres". Der Hash sagt nur, dass die Dateien sich
     // unterscheiden, und faengt zusaetzlich den Fall ab, dass der Kanal von
     // Hand mit derselben Nummer gefuellt wurde (Entwicklung).
-    if (latest.version && istNeuer(latest.version, app.getVersion())) {
-      pendingVersion = latest.version
-      protokoll(`Kanal hat ${latest.version}, installiert ist ${app.getVersion()}`)
-      return { available: true, version: pendingVersion }
-    }
     // Ist die Nummer im Kanal aelter als die installierte, ist es kein
     // Update, sondern ein Rueckschritt. Ohne diese Zeile griff darunter der
     // reine Hash-Vergleich, und ein liegengebliebener Kanal bot an, eine
@@ -281,13 +324,16 @@ export function checkForUpdate(): { available: boolean; version?: string } {
       protokoll(`Kanal ist aelter (${latest.version} gegen ${app.getVersion()}) - kein Update`)
       return { available: false }
     }
-    const channelHash = latest.hash ?? sha256(RELEASE_ASAR)
-    const installedHash = sha256(app.getAppPath())
-    if (channelHash !== installedHash) {
-      pendingVersion = latest.version ?? 'neu'
-      protokoll(`Kanal weicht ab (${channelHash.slice(0, 8)} statt ${installedHash.slice(0, 8)})`)
-      return { available: true, version: pendingVersion }
+    if (!latest.version || !/^\d+\.\d+\.\d+$/.test(latest.version) || !latest.hash) return { available:false }
+    if (latest.version === app.getVersion() && sha256(app.getAppPath()) === latest.hash) return { available:false }
+    if (sha256(RELEASE_ASAR) !== latest.hash) {
+      pendingVersion = null
+      protokoll('Datei im Updatekanal ist unvollständig')
+      return { available:false }
     }
+    pendingVersion = latest.version
+    protokoll(`Kanal hat ${latest.version}, installiert ist ${app.getVersion()}`)
+    return { available: true, version: pendingVersion }
   } catch (err) {
     protokoll(`Kanal nicht lesbar: ${err instanceof Error ? err.message : String(err)}`)
   }

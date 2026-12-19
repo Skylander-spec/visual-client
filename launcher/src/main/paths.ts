@@ -1,11 +1,12 @@
 import { app } from 'electron'
 import path from 'path'
 import fs from 'fs'
+import { dataDirectory } from './platform-paths'
 
-/** Alle Launcher-Daten liegen unter %APPDATA%/.visualclient */
-export const DATA_DIR = path.join(
-  process.env.APPDATA ?? app.getPath('appData'),
-  '.visualclient'
+/** Linux: ~/.visualclient, wie VConfig der Java-Mods; Windows: %APPDATA%/.visualclient. */
+export const DATA_DIR = dataDirectory(
+  process.platform, app.getPath('home'), app.getPath('appData'),
+  process.env.APPDATA, process.env.VISUAL_CLIENT_DATA_DIR
 )
 export const MC_ROOT = path.join(DATA_DIR, 'minecraft') // geteilte versions/libraries/assets
 export const INSTANCES_DIR = path.join(DATA_DIR, 'instances')

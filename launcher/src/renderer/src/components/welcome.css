@@ -1,0 +1,79 @@
+.welcome {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  padding: 26px clamp(22px, 5vw, 80px);
+  overflow: auto;
+  background: radial-gradient(ellipse at 20% 15%, var(--accent-bg), var(--bg) 73%);
+}
+
+.welcome-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(300px, 1fr);
+  width: min(100%, 960px);
+  min-height: 460px;
+  margin: auto;
+  overflow: hidden;
+  border: 1px solid var(--border-hi);
+  border-radius: 24px;
+  background: var(--bg-1);
+  box-shadow: 0 32px 84px #0007;
+  animation: welcome-enter 240ms ease-out;
+}
+
+.welcome-art {
+  background-position: 53% center;
+  background-size: cover;
+  box-shadow: inset -14px 0 30px #0d122040;
+}
+
+.welcome-content {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: clamp(22px, 4vw, 46px);
+  color: #f1f5fb;
+}
+
+.welcome-top, .welcome-brand, .welcome-progress {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.welcome-top {
+  justify-content: space-between;
+  margin-bottom: 9px;
+}
+
+.welcome-brand { font-size: 14px; font-weight: 700; }
+.welcome-progress i { width: 15px; height: 3px; border-radius: 4px; background: #526178; }
+.welcome-progress i[data-active="true"] { width: 24px; background: var(--accent); }
+.welcome h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); line-height: 1.08; letter-spacing: -0.035em; }
+.welcome-note { margin: 0; color: var(--text-dim); line-height: 1.45; }
+.welcome-languages { display: grid; gap: 8px; margin-top: 6px; }
+.welcome .btn { min-height: 42px; border-radius: 10px; }
+.welcome-languages .btn { justify-content: space-between; padding-inline: 14px; }
+.welcome-microsoft { justify-content: center; }
+.welcome-divider { color: var(--text-dim); font-size: 12px; border-top: 1px solid var(--border-hi); padding-top: 10px; }
+.welcome-offline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; }
+.welcome-offline label { grid-column: 1 / -1; font-size: 12px; }
+.welcome-offline input { width: 100%; min-height: 42px; border-radius: 10px; }
+.welcome-offline-hint { font-size: 12px; }
+.welcome-back { align-self: start; border: 0; background: none; color: var(--accent-2); font: inherit; cursor: pointer; padding: 4px 0; }
+.welcome :is(button, input):focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; }
+
+@keyframes welcome-enter {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+@media (max-width: 650px) {
+  .welcome { padding: 14px; }
+  .welcome-card { grid-template-columns: 1fr; min-height: 0; }
+  .welcome-art { min-height: 112px; background-position: center 52%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-card { animation: none; }
+}

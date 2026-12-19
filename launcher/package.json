@@ -1,6 +1,6 @@
 {
   "name": "visual-client",
-  "version": "1.9.14",
+  "version": "1.10.0",
   "description": "Visual Client - Minecraft PvP launcher (Forge, Modrinth, Profile)",
   "main": "out/main/index.js",
   "author": "visual",
@@ -27,8 +27,6 @@
     "files": [
       "out/**/*",
       "build/visual.ico",
-      "build/visual-branding.jar",
-      "build/visuals-fabric-*.jar",
       "package.json",
       "build/icon.png",
       "build/icon.ico",
@@ -37,6 +35,12 @@
       "build/rust/**"
     ],
     "win": {
+      "extraFiles": [
+        {
+          "from": "build/visual.ico",
+          "to": "visual.ico"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -48,6 +52,7 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
+      "artifactName": "Visual-Client-Windows-Setup.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
@@ -55,6 +60,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Visual Client",
       "installerIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico"
     },
@@ -81,6 +87,13 @@
     },
     "dmg": {
       "title": "Visual Client"
+    },
+    "linux": {
+      "target": ["tar.gz"],
+      "category": "Game",
+      "icon": "build/icon.png",
+      "executableName": "visual-client",
+      "artifactName": "Visual-Client-Linux-${arch}.${ext}"
     }
   },
   "dependencies": {

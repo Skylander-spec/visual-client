@@ -1,9 +1,30 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 const api = {
+  platform: process.platform,
+  arch: process.arch,
+  openDataFolder: () => ipcRenderer.invoke('data:open'),
+  listWorlds: (id: string) => ipcRenderer.invoke('worlds:list', id),
   clientPreferences: { get: () => ipcRenderer.invoke('client-preferences:get'), save: (input: unknown) => ipcRenderer.invoke('client-preferences:save', input) },
   panorama: () => ipcRenderer.invoke('panorama:faces'),
-  horizon: { setup: (id: string) => ipcRenderer.invoke('horizon:setup', id) },
+  shaders: {
+    listZips: (id: string) => ipcRenderer.invoke('shaders:listZips', id),
+    copyZip: (from: string, to: string, name: string) => ipcRenderer.invoke('shaders:copyZip', from, to, name)
+  },
+  horizon: {
+    setup: async (id: string, onStatus?: (key: string, vars?: Record<string, string | number>) => void) => {
+      const listener = (_: unknown, profileId: string, key: string, vars?: Record<string, string | number>): void => {
+        if (profileId === id) onStatus?.(key, vars)
+      }
+      ipcRenderer.on('horizon:setup-status', listener)
+      try { await ipcRenderer.invoke('horizon:setup', id) }
+      finally { ipcRenderer.removeListener('horizon:setup-status', listener) }
+    },
+    mods: (id: string) => ipcRenderer.invoke('horizon:mods', id),
+    catalog: (id: string, refresh = false) => ipcRenderer.invoke('horizon:catalog', id, refresh),
+    downloadMod: (id: string, entryId: string) => ipcRenderer.invoke('horizon:downloadMod', id, entryId),
+    importMod: (id: string) => ipcRenderer.invoke('horizon:importMod', id)
+  },
   win: {
     minimize: () => ipcRenderer.send('win:minimize'),
     maximize: () => ipcRenderer.send('win:maximize'),
@@ -50,38 +71,6 @@ const api = {
     toggleFile: (profileId: string, kind: string, fileName: string) =>
       ipcRenderer.invoke('mods:toggleFile', profileId, kind, fileName)
   },
-  visuals: {
-    install: (profileId: string) => ipcRenderer.invoke('visuals:install', profileId)
-  },
-  // Mod-Pruefung beim Start: blockierender Bildschirm, bis alles da ist
-  modcheck: {
-    onStart: (cb: (i: { profile: number; mods: number }) => void) => {
-      const h = (_e: unknown, i: { profile: number; mods: number }): void => cb(i)
-      ipcRenderer.on('modcheck:start', h)
-      return () => ipcRenderer.removeListener('modcheck:start', h)
-    },
-    onStatus: (cb: (s: { text: string; fertig: number; gesamt: number; prozent: number }) => void) => {
-      const h = (_e: unknown, s: { text: string; fertig: number; gesamt: number; prozent: number }): void => cb(s)
-      ipcRenderer.on('modcheck:status', h)
-      return () => ipcRenderer.removeListener('modcheck:status', h)
-    },
-    onDone: (cb: (r: { offen: number; namen: string[] }) => void) => {
-      const h = (_e: unknown, r: { offen: number; namen: string[] }): void => cb(r)
-      ipcRenderer.on('modcheck:done', h)
-      return () => ipcRenderer.removeListener('modcheck:done', h)
-    }
-  },
-  pack: {
-    install: (profileId: string) => ipcRenderer.invoke('pack:install', profileId),
-    onStatus: (cb: (s: unknown) => void) => {
-      const h = (_e: unknown, s: unknown): void => cb(s)
-      ipcRenderer.on('pack:status', h)
-      return () => ipcRenderer.removeListener('pack:status', h)
-    }
-  },
-  performance: {
-    apply: (profileId: string) => ipcRenderer.invoke('perf:apply', profileId)
-  },
   skins: {
     list: () => ipcRenderer.invoke('skins:list'),
     add: (titel: string) => ipcRenderer.invoke('skins:add', titel),
@@ -122,8 +111,8 @@ const api = {
     active: () => ipcRenderer.invoke('capes:active')
   },
   launch: {
-    start: (profileId: string, lang: string) =>
-      ipcRenderer.invoke('launch:start', profileId, lang),
+    start: (profileId: string, lang: string, worldId?: string) =>
+      ipcRenderer.invoke('launch:start', profileId, lang, worldId),
     instances: () => ipcRenderer.invoke('launch:instances'),
     onStatus: (cb: (s: { key: string; vars?: Record<string, string | number>; progress: number }) => void) => {
       const listener = (_e: unknown, s: { key: string; vars?: Record<string, string | number>; progress: number }) => cb(s)

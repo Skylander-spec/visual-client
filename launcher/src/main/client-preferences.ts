@@ -4,7 +4,8 @@ import crypto from 'crypto'
 import { DATA_DIR } from './paths'
 import { clientDefaults as defaults, validPreference, type ClientPreferences } from '../shared/client-preferences'
 
-const file = path.join(process.platform === 'win32' ? DATA_DIR : path.join(process.env.HOME || DATA_DIR, '.visualclient'), 'visualsfabric.json')
+const file = path.join(process.platform === 'darwin' && process.env.HOME && !process.env.VISUAL_CLIENT_DATA_DIR
+  ? path.join(process.env.HOME, '.visualclient') : DATA_DIR, 'visualsfabric.json')
 function read(): Record<string, unknown> {
   if (!fs.existsSync(file)) return {}
   const value = JSON.parse(fs.readFileSync(file, 'utf8'))

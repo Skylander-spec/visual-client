@@ -1,266 +1,180 @@
 import { useEffect, useState } from 'react'
+import { LANGS, type Lang, useLang, useT } from '../lib/i18n'
+import { accents, scenes, type AppearanceProps } from '../lib/appearance'
 import Modal from './Modal'
-import { LANGS, Lang, translate } from '../lib/i18n'
+import { Confirm, Switch } from './Controls'
+import Icon from './LauncherIcon'
 
-const ACCENTS: { key: string; a: string; a2: string }[] = [
-  { key: 'color.teal', a: '#14b8a6', a2: '#2dd4bf' },
-  { key: 'color.cyan', a: '#22d3ee', a2: '#67e8f9' },
-  { key: 'color.blue', a: '#3b82f6', a2: '#60a5fa' },
-  { key: 'color.violet', a: '#a855f7', a2: '#c084fc' },
-  { key: 'color.pink', a: '#ec4899', a2: '#f472b6' },
-  { key: 'color.green', a: '#22c55e', a2: '#4ade80' },
-  { key: 'color.orange', a: '#f97316', a2: '#fb923c' },
-  { key: 'color.red', a: '#ef4444', a2: '#f87171' },
-  { key: 'color.yellow', a: '#eab308', a2: '#facc15' }
-]
+const tabs = [
+  ['app','ui.languageAndApp','tweaks'],
+  ['look','ui.appearance','landscape'],
+  ['update','update.settings','download'],
+  ['keys','ui.shortcut','keyboard']
+] as const
 
-export function applyAccent(a: string, a2: string): void {
-  const root = document.documentElement.style
-  root.setProperty('--accent', a)
-  root.setProperty('--accent-2', a2)
-  root.setProperty('--accent-bg', a + '20')
-  root.setProperty('--accent-soft', a)
-}
-
-export function bootAccent(): void {
-  try {
-    const saved = JSON.parse(localStorage.getItem('accent') ?? 'null')
-    if (saved) applyAccent(saved.a, saved.a2)
-  } catch {
-    /* Standard-Teal */
-  }
-}
-
-export default function SettingsModal({
-  lang,
-  onLang,
-  onClose
-}: {
-  lang: Lang
-  onLang: (l: Lang) => void
-  onClose: () => void
-}): JSX.Element {
-  const tr = (k: string): string => translate(lang, k)
-  const [current, setCurrent] = useState<string>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('accent') ?? 'null')?.a ?? '#14b8a6'
-    } catch {
-      return '#14b8a6'
-    }
-  })
-
-  function pick(a: string, a2: string): void {
-    applyAccent(a, a2)
-    localStorage.setItem('accent', JSON.stringify({ a, a2 }))
-    setCurrent(a)
-  }
-
-  const [discordEnabled, setDiscordEnabled] = useState(true)
+export default function SettingsModal({ lang, onLang, onClose, appearance, change, showAppearance, busy }: AppearanceProps & {
+  lang: Lang; onLang: (lang: Lang) => void; onClose: () => void; showAppearance: boolean; busy: boolean
+}) {
+  const t = useT()
+  const [tab, setTab] = useState<typeof tabs[number][0]>(showAppearance ? 'look' : 'app')
+  const [discord, setDiscord] = useState<boolean | null>(null)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const ctrl = window.visual.platform === 'darwin' ? '⌘' : 'Ctrl'
 
   useEffect(() => {
-    window.visual.settings.get().then((s) => setDiscordEnabled(s.discordEnabled))
+    void window.visual.settings.get().then(s => setDiscord(s.discordEnabled)).catch(() => setError(t('ui.bootError')))
   }, [])
 
-  const [upd, setUpd] = useState<{ available: boolean; version: string | null; current: string }>({
-    available: false,
-    version: null,
-    current: ''
-  })
-  const [sucht, setSucht] = useState(false)
-
-  useEffect(() => {
-    window.visual.update.state().then(setUpd)
-  }, [])
-
-  async function suchen(): Promise<void> {
-    setSucht(true)
-    try {
-      setUpd(await window.visual.update.check())
-    } finally {
-      setSucht(false)
-    }
+  async function saveDiscord(discordEnabled: boolean) {
+    setSaving(true)
+    try { setDiscord((await window.visual.settings.save({ discordEnabled })).discordEnabled) }
+    catch { setError(t('ui.bootError')) }
+    finally { setSaving(false) }
   }
-
-  const [alte, setAlte] = useState<{ version: string; datum: string; laufend: boolean }[] | null>(
-    null
-  )
-  const [holt, setHolt] = useState<string | null>(null)
-  const [fehler, setFehler] = useState(false)
-
-  async function alteZeigen(): Promise<void> {
-    if (alte) return setAlte(null)
-    setAlte(await window.visual.update.versions())
-  }
-
-  async function alteHolen(version: string): Promise<void> {
-    setHolt(version)
-    setFehler(false)
-    try {
-      const r = await window.visual.update.pick(version)
-      if (r.ok) setUpd(await window.visual.update.state())
-      else setFehler(true)
-    } finally {
-      setHolt(null)
-    }
-  }
-
-  async function saveDiscord(patch: { discordEnabled?: boolean }): Promise<void> {
-    const s = await window.visual.settings.save(patch)
-    setDiscordEnabled(s.discordEnabled)
-  }
-
-  return (
-    <Modal
-      title={tr('settings.title')}
-      width={760}
-      onClose={onClose}
-      footer={
-        <>
-          <div className="grow" />
-          <button className="btn primary" onClick={onClose}>
-            {tr('common.done')}
-          </button>
-        </>
-      }
-    >
-      <div style={{ padding: '4px 6px' }}>
-        <div className="pset-h">🌐 {tr('settings.language')}</div>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          {tr('settings.languageDesc')}
-        </div>
-        <div className="row" style={{ marginBottom: 22, flexWrap: 'wrap', gap: 8 }}>
-          {LANGS.map((l) => (
-            <button
-              key={l.id}
-              className={`vtile ${lang === l.id ? 'active' : ''}`}
-              style={{ minWidth: 130 }}
-              onClick={() => onLang(l.id)}
-            >
-              {l.flag} {l.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="pset-h">{tr('settings.accent')}</div>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          {tr('settings.accentDesc')}
-        </div>
-        <div className="row" style={{ flexWrap: 'wrap', gap: 10, marginBottom: 22 }}>
-          {ACCENTS.map((c) => (
-            <button
-              key={c.key}
-              title={tr(c.key)}
-              onClick={() => pick(c.a, c.a2)}
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 3,
-                cursor: 'pointer',
-                background: c.a,
-                border: current === c.a ? '2px solid #fff' : '2px solid transparent',
-                display: 'grid',
-                placeItems: 'center',
-                color: '#fff',
-                fontSize: 16
-              }}
-            >
-              {current === c.a ? '✓' : ''}
-            </button>
-          ))}
-        </div>
-
-        <div className="pset-h">💬 Discord</div>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          {tr('settings.discordDesc')}
-        </div>
-        <label className="checkline" style={{ marginBottom: 8 }} onClick={(e) => e.preventDefault()}>
-          <span
-            className={`switch ${discordEnabled ? 'on' : ''}`}
-            role="switch"
-            aria-checked={discordEnabled}
-            onClick={() => saveDiscord({ discordEnabled: !discordEnabled })}
-          />
-          {tr('settings.discordToggle')}
-        </label>
-        <div className="muted" style={{ marginBottom: 8 }}>
-          {discordEnabled
-            ? tr('settings.discordHint')
-            : tr('settings.discordOff')}
-        </div>
-
-        <div className="pset-h">✨ {tr('update.settings')}</div>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          {tr('update.hint')}
-        </div>
-        <div className="row" style={{ gap: 10, alignItems: 'center', marginBottom: 22 }}>
-          <span className="muted">
-            {tr('update.current')}: <b>v{upd.current}</b>
-          </span>
-          <div className="grow" />
-          {upd.available ? (
-            <>
-              <span className="muted">{translate(lang, 'update.ready', { v: upd.version ?? '' })}</span>
-              <button className="btn primary" onClick={() => window.visual.update.apply()}>
-                {tr('update.install')}
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="muted">{sucht ? '' : tr('update.upToDate')}</span>
-              <button className="btn" disabled={sucht} onClick={suchen}>
-                {sucht ? tr('update.checking') : tr('update.check')}
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="row" style={{ gap: 10, alignItems: 'center', marginBottom: 8 }}>
-          <span className="muted">{tr('update.older')}</span>
-          <div className="grow" />
-          <button className="btn" onClick={alteZeigen}>
-            {alte ? tr('update.hide') : tr('update.show')}
-          </button>
-        </div>
-        {alte && (
-          <div style={{ marginBottom: 22 }}>
-            <div className="muted" style={{ marginBottom: 8 }}>
-              {tr('update.olderHint')}
-            </div>
-            {fehler && (
-              <div className="muted" style={{ marginBottom: 8 }}>
-                {tr('update.failed')}
-              </div>
-            )}
-            {alte.map((f) => (
-              <div
-                key={f.version}
-                className="row"
-                style={{ gap: 10, alignItems: 'center', padding: '6px 0' }}
-              >
-                <b>v{f.version}</b>
-                <span className="muted">{f.datum}</span>
-                <div className="grow" />
-                {f.laufend ? (
-                  <span className="muted">{tr('update.running')}</span>
-                ) : (
-                  <button
-                    className="btn"
-                    disabled={holt !== null}
-                    onClick={() => alteHolen(f.version)}
-                  >
-                    {holt === f.version ? tr('update.loading') : tr('update.load')}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="pset-h">{tr('settings.storage')}</div>
-        <div className="muted" style={{ lineHeight: 1.7 }}>
-          {tr('settings.storageDesc')}
-        </div>
+  return <Modal title={t('settings.title')} width={810} onClose={onClose} className="settings"
+    footer={<><small className="grow">{t('ui.onDevice')}</small><button className="btn primary" onClick={onClose}>{t('common.done')}</button></>}>
+    <div className="panel-layout">
+      <div className="panel-tabs">
+        {tabs.map(([id,key,icon]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+          <Icon name={icon} size={18}/>{t(key)}
+        </button>)}
       </div>
-    </Modal>
-  )
+      <section className="panel-page" key={tab}>
+        {tab === 'app' && <>
+          <h3>{t('settings.language')}</h3>
+          <div className="option-row language-row">
+            {LANGS.map(l => <button key={l.id} lang={l.id} aria-pressed={lang === l.id} onClick={() => onLang(l.id)}>
+              <b>{l.id.toUpperCase()}</b>{l.label}
+            </button>)}
+          </div>
+          <Switch label={t('settings.discordToggle')} disabled={saving || discord === null} checked={!!discord} onChange={saveDiscord}/>
+          <p className="form-note">{t(discord ? 'settings.discordDesc' : 'settings.discordOff')}</p>
+          <h3>{t('settings.storage')}</h3>
+          <p className="form-note">{t('ui.folderHint')}</p>
+          <button className="btn" onClick={async () => {
+            try { setError(await window.visual.openDataFolder()) } catch { setError(t('ui.bootError')) }
+          }}><Icon name="folder" size={17}/>{t('ui.fromDisk')}</button>
+          {error && <p className="error">{error}</p>}
+        </>}
+        {tab === 'look' && <>
+          <h3>{t('ui.background')}</h3>
+          <div className="scenes">
+            {scenes.map(scene => <button key={scene.id} aria-pressed={appearance.scene === scene.id} onClick={() => change({scene: scene.id})}>
+              <span style={scene.image ? {backgroundImage:'url(' + scene.image + ')'} : undefined}>
+                {!scene.image && <Icon name="rotate" size={26}/>}
+              </span>{t(scene.label)}
+            </button>)}
+          </div>
+          <h3>{t('settings.accent')}</h3>
+          <div className="swatches">
+            {accents.map(([id,color]) => <button key={id} title={t('color.'+id)} aria-pressed={appearance.accent===id}
+              style={{background:color}} onClick={() => change({accent:id})}>
+              {appearance.accent === id && <Icon name="check" size={19}/>}
+            </button>)}
+          </div>
+          <div>
+            <Switch label={t('ui.motion')} checked={appearance.motion} onChange={motion => change({motion})}/>
+            <Switch label={t('ui.avatar')} checked={appearance.avatar} onChange={avatar => change({avatar})}/>
+            <Switch label={t('play.skinAnim')} disabled={!appearance.avatar} checked={appearance.animatedSkin} onChange={animatedSkin => change({animatedSkin})}/>
+            <Switch label={t('ui.power')} checked={appearance.pauseInGame} onChange={pauseInGame => change({pauseInGame})}/>
+          </div>
+        </>}
+        {tab === 'keys' && <>
+          <h3>{t('ui.shortcut')}</h3>
+          {[['ui.searchKey','K'],['ui.create','N'],['settings.title',','],['nav.play','1'],['nav.profiles','2'],
+            ['nav.mods','3'],['nav.skins','4'],['nav.capes','5'],['common.close','Esc']].map(([key,letter]) =>
+            <div className="shortcut-line" key={key}>{t(key)}<kbd>{letter === 'Esc' ? letter : ctrl + ' + ' + letter}</kbd></div>)}
+        </>}
+        {tab === 'update' && <Updates busy={busy}/>}
+      </section>
+    </div>
+  </Modal>
+}
+
+export function UpdateDialog({ busy, close }: {busy:boolean; close:()=>void}) {
+  const t = useT()
+  return <Modal title={t("update.settings")} width={554} onClose={close}>
+    <div className="panel-page"><Updates busy={busy} checkOnOpen/></div>
+  </Modal>
+}
+
+function Updates({ busy, checkOnOpen = false }: { busy: boolean; checkOnOpen?: boolean }) {
+  const t = useT()
+  const lang = useLang()
+  const api = window.visual.update
+  const windows = window.visual.platform === 'win32'
+  const [state, setState] = useState<Awaited<ReturnType<typeof api.state>>>()
+  const [working, setWorking] = useState<string>()
+  const [history, setHistory] = useState<Awaited<ReturnType<typeof api.versions>>>()
+  const [confirm, setConfirm] = useState('')
+  const [checked, setChecked] = useState<Date>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    const refresh = () => api.state().then(setState).catch(() => setError(true))
+    void refresh().then(() => { if (checkOnOpen) void act('check') })
+    return api.onAvailable(refresh)
+  }, [])
+
+  async function act(action: 'history' | 'check' | 'pick' | 'install') {
+    setError(false)
+    setWorking(action)
+    try {
+      if (action === 'install') { await api.apply() } else if (action === 'check') {
+        const next = await api.check()
+        if (next.failed) throw Error()
+        setState(next)
+        setChecked(new Date())
+      } else if (action === 'history') {
+        if (history) setHistory(undefined)
+        else {
+          const versions = await api.versions()
+          if (!versions.length) throw Error()
+          setHistory(versions)
+        }
+      } else {
+        const version = confirm
+        setConfirm('')
+        if (!(await api.pick(version)).ok) throw Error()
+        setState(await api.state())
+      }
+    } catch { setError(true) }
+    finally { setWorking(undefined) }
+  }
+  return <>
+    <div className="update-summary row">
+      <Icon name={state?.available ? "download" : checked && !error ? "check" : "refresh"} size={26}/>
+      <div className="grow">
+        <h3>Visual Client {state?.current && "· v" + state.current}</h3>
+        <p role="status">{working === "check" ? t("ui.checkingNow") : state?.available ? t("ui.readyForYou", {version:state.version || ""})
+          : checked && !error ? t("update.upToDate") + " " + t("ui.lastChecked",{time:checked.toLocaleTimeString(lang)})
+          : (windows ? "Windows" : window.visual.platform === "darwin" ? "macOS" : "Linux") + " · " + window.visual.arch}</p>
+      </div>
+    </div>
+    <p className="muted">{t(windows ? "update.hint" : "ui.installerHint")}</p>
+    {error && <p className="error" role="alert">{t("ui.checkFailed")}</p>}
+    <div className="row update-actions">
+      {state?.available ? <button className="btn primary" disabled={busy || !!working} onClick={() => act("install")}>
+        <Icon name="download" size={16}/>{t(windows ? "update.install" : "ui.getInstaller")}
+      </button> : <button className="btn primary" disabled={!!working} onClick={() => act("check")}>
+        {working === "check" ? <i className="spinner"/> : <Icon name="refresh" size={16}/>}{t(working === "check" ? "update.checking" : "update.check")}
+      </button>}
+      <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>
+    </div>
+    {windows && <>
+      <div className="row section-title"><b className="grow">{t('update.older')}</b>
+        <button className="btn" disabled={!!working} onClick={() => act('history')}>{t(working === 'history' ? 'common.loading' : history ? 'update.hide' : 'update.show')}</button>
+      </div>
+      {working === 'pick' && <p className="muted" role="status">{t('update.loading')}</p>}
+      {history && <div>
+        {history.map(item => <div key={item.version} className="row release-row">
+          <b>v{item.version}</b><small className="grow">{item.datum}</small>
+          {item.laufend ? <small>{t('update.running')}</small> :
+            <button className="btn" disabled={!!working || busy} onClick={() => setConfirm(item.version)}>{t('update.load')}</button>}
+        </div>)}
+      </div>}
+      {confirm && <Confirm title={t('ui.reinstall', { version: confirm })} confirm={t('update.load')}
+        onConfirm={() => act('pick')} onClose={() => setConfirm('')}>{t('ui.reinstallInfo')}</Confirm>}
+    </>}
+  </>
 }

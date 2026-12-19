@@ -11,26 +11,38 @@ index 66ca987..ea2d1a0 100644
  # Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
  # Linux: the server build (`--no-default-features`, released as horizon-engine; docs/server.md).
 diff --git a/crates/horizon-client/src/extras.rs b/crates/horizon-client/src/extras.rs
-index d2f0b4e..b4f4181 100644
+index d2f0b4e..c8150f5 100644
 --- a/crates/horizon-client/src/extras.rs
 +++ b/crates/horizon-client/src/extras.rs
-@@ -287,6 +287,23 @@ impl Extras {
+@@ -287,6 +287,35 @@ impl Extras {
  pub fn fov_target(vanilla: f32, zoom: f32) -> f32 {
      if zoom == 1.0 { vanilla } else { vanilla / zoom }
  }
 +
++pub const MAX_VISUAL_ZOOM: f32 = 1_048_576.0;
++
++/// Apply optical magnification after the camera's vanilla FOV modifier.
++pub fn visual_zoom_fov(fov: f32, factor: f32) -> f32 {
++    let half_angle = (fov.to_radians() * 0.5).tan();
++    2.0 * (half_angle / factor).atan().to_degrees()
++}
++
 +/// Multiplicative wheel zoom, bounded even for high-resolution trackpads.
 +pub fn visual_scroll_zoom(factor: f32, delta: f32) -> f32 {
 +    if !delta.is_finite() { return factor; }
-+    (factor * 1.2_f32.powf(delta.clamp(-20.0, 20.0))).clamp(1.0, 32.0)
++    (factor * 1.2_f32.powf(delta.clamp(-20.0, 20.0))).clamp(1.0, MAX_VISUAL_ZOOM)
 +}
 +
 +#[test]
 +fn visual_zoom_wheel_bounds_and_reversal() {
 +    let near = visual_scroll_zoom(4.0, 1.0);
 +    assert!(near > 4.0);
++    assert!((visual_zoom_fov(70.0, 1.0) - 70.0).abs() < 0.00001);
++    assert!((0.0..0.03).contains(&visual_zoom_fov(70.0, MAX_VISUAL_ZOOM)));
 +    assert!((visual_scroll_zoom(near, -1.0) - 4.0).abs() < 0.00001);
-+    assert_eq!(visual_scroll_zoom(32.0, 20.0), 32.0);
++    assert!(visual_scroll_zoom(32.0, 1.0) > 32.0);
++    assert!(visual_scroll_zoom(4096.0, 1.0) > 4096.0);
++    assert_eq!(visual_scroll_zoom(MAX_VISUAL_ZOOM, 20.0), MAX_VISUAL_ZOOM);
 +    assert_eq!(visual_scroll_zoom(1.0, -20.0), 1.0);
 +    assert_eq!(visual_scroll_zoom(4.0, f32::NAN), 4.0);
 +    assert_eq!(visual_scroll_zoom(4.0, f32::INFINITY), 4.0);
@@ -39,7 +51,7 @@ index d2f0b4e..b4f4181 100644
  /// and the 1% low, recomputed twice a second.
  pub struct FpsCounter {
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 5f45e39..412b97d 100644
+index 5f45e39..8e244a7 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1493,6 +1493,7 @@ struct Game<'a> {
@@ -59,7 +71,29 @@ index 5f45e39..412b97d 100644
          }
      }
      /// Only enabled LOD worlds extend the renderer's range, never simulation.
-@@ -12653,8 +12654,8 @@ impl ApplicationHandler for Game<'_> {
+@@ -12549,6 +12550,13 @@ impl Game<'_> {
+             log::warn!("Horizon: failed to save unloaded chunks: {e}");
+         }
+         let (far_distance, far_reduced) = self.far_terrain_choice();
++        let zoom_detail = self.visual_zoom_active() && self.visual_zoom_factor >= 2.0;
++        let zoom_focus = (zoom_detail && self.visual_zoom_factor >= 32.0)
++            .then(|| self.eye_position())
++            .flatten()
++            .and_then(|eye| horizon_client::lod::zoom_ground_focus(
++                eye, view_vector(self.yaw, self.pitch), self.lod_distance(),
++            ));
+         if let Some(renderer) = self.renderer.as_mut() {
+             let g = &self.settings.horizon;
+             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
+@@ -12606,6 +12614,7 @@ impl Game<'_> {
+                     horizon_client::graphics::lod_distance_capped(far_distance, &renderer.info);
+                 lod.set_near_loading(self.streaming.busy());
+                 lod.set_reduced_detail(far_reduced);
++                lod.set_zoom_detail(zoom_detail, zoom_focus);
+                 // The covered columns change only with the complete ones and
+                 // the render area: rebuilt then, not every frame.
+                 let at = (
+@@ -12653,8 +12662,8 @@ impl ApplicationHandler for Game<'_> {
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes = Window::default_attributes()
@@ -70,7 +104,7 @@ index 5f45e39..412b97d 100644
          // Wayland names the window by its app id, which the horizon.desktop entry matches.
          #[cfg(target_os = "linux")]
          let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-@@ -12721,6 +12722,23 @@ impl ApplicationHandler for Game<'_> {
+@@ -12721,6 +12730,23 @@ impl ApplicationHandler for Game<'_> {
              }
              return;
          }
@@ -94,7 +128,7 @@ index 5f45e39..412b97d 100644
          // KeyboardHandler.keyPress: the debug keys come before the game's.
          if let WindowEvent::KeyboardInput {
              event: key_event, ..
-@@ -12893,6 +12911,10 @@ impl ApplicationHandler for Game<'_> {
+@@ -12893,6 +12919,10 @@ impl ApplicationHandler for Game<'_> {
                          }) * wheel_sensitivity
                      };
                      let d = scaled(raw_y) as f32;
@@ -105,7 +139,7 @@ index 5f45e39..412b97d 100644
                      if self.dialog_open() {
                          self.dialog_scroll(d);
                      } else if let Some(title) = &mut self.title
-@@ -13823,6 +13845,7 @@ impl<'a> Game<'a> {
+@@ -13823,6 +13853,7 @@ impl<'a> Game<'a> {
              mouse: MouseLook::default(),
              agent_pointer: false,
              smooth_camera: false,
@@ -113,7 +147,7 @@ index 5f45e39..412b97d 100644
              toggles: Default::default(),
              was_playing: false,
              pause: false,
-@@ -15110,8 +15133,8 @@ impl Loading {
+@@ -15110,8 +15141,8 @@ impl Loading {
              .map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes = Window::default_attributes()
@@ -124,7 +158,7 @@ index 5f45e39..412b97d 100644
          // Wayland names the window by its app id, which the horizon.desktop entry matches.
          #[cfg(target_os = "linux")]
          let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-@@ -15788,3 +15811,18 @@ mod tests {
+@@ -15788,3 +15819,18 @@ mod tests {
          }
      }
  }
@@ -143,8 +177,35 @@ index 5f45e39..412b97d 100644
 +    }
 +    winit::window::Icon::from_rgba(pixels, 32, 32).ok()
 +}
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 0fe5d89..0d5c5c6 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -24,6 +24,7 @@ const HELP: &[&str] = &[
+     "give ITEM [COUNT]              add items to the inventory",
+     "render-distance N              chunks, 2..64",
+     "lod-distance N                 far surface chunks, 0 disables, up to1024",
++    "visual-zoom FACTOR             set Visual Client zoom for input and render probes",
+     "time TICKS                     set the time of day",
+     "summon KIND [X Y Z] [baby]     spawn a mob (in front of the player without a position)",
+     "mobs [RADIUS]                  list mobs near the player with their AI state",
+@@ -521,6 +522,14 @@ impl Game<'_> {
+                 self.apply_settings();
+                 ok()
+             }
++            "visual-zoom" if cfg!(feature = "visual-client") => {
++                let factor: f32 = arg(1)?.parse()?;
++                if !factor.is_finite() || !(1.0..=horizon_client::extras::MAX_VISUAL_ZOOM).contains(&factor) {
++                    return Err("zoom factor out of range".into());
++                }
++                self.visual_zoom_factor = factor;
++                Ok(Some(json!({ "ok": true, "factor": factor })))
++            }
+             "lod-distance" => {
+                 let n: u32 = arg(1)?.parse()?;
+                 if n > 1024 {
 diff --git a/crates/horizon-client/src/game/extras.rs b/crates/horizon-client/src/game/extras.rs
-index 4d21f52..eace896 100644
+index 4d21f52..a7ab564 100644
 --- a/crates/horizon-client/src/game/extras.rs
 +++ b/crates/horizon-client/src/game/extras.rs
 @@ -200,7 +200,15 @@ impl Game<'_> {
@@ -158,11 +219,21 @@ index 4d21f52..eace896 100644
 +    }
      fn zoom_now(&self) -> (f32, bool, f64) {
 +        if self.visual_zoom_active() {
-+            return (self.visual_zoom_factor, true, 1.0 / f64::from(self.visual_zoom_factor));
++            return (self.visual_zoom_factor, false, 1.0 / f64::from(self.visual_zoom_factor));
 +        }
          self.mod_zoom().map_or((1.0, true, 1.0), |z| {
              (z.factor, z.smooth, f64::from(z.turn))
          })
+@@ -214,6 +222,9 @@ impl Game<'_> {
+     }
+     /// The field of view in degrees, divided by an instant zoom.
+     pub(super) fn zoomed_fov_degrees(&self, fov: f32) -> f32 {
++        if self.visual_zoom_active() {
++            return horizon_client::extras::visual_zoom_fov(fov, self.visual_zoom_factor);
++        }
+         match self.zoom_now() {
+             (factor, false, _) => fov / factor,
+             _ => fov,
 diff --git a/crates/horizon-client/src/graphics.rs b/crates/horizon-client/src/graphics.rs
 index f3e4c94..cea6694 100644
 --- a/crates/horizon-client/src/graphics.rs
@@ -268,7 +339,7 @@ index cb097c1..9db7b62 100644
              Item::Vanilla(Opt::RenderDistance).label(&s).plain(),
              format!("Full Detail Distance: {near} chunks")
 diff --git a/crates/horizon-client/src/lod.rs b/crates/horizon-client/src/lod.rs
-index 1ee61cd..d0ce726 100644
+index 1ee61cd..d2f2b55 100644
 --- a/crates/horizon-client/src/lod.rs
 +++ b/crates/horizon-client/src/lod.rs
 @@ -29,8 +29,11 @@ const SAMPLE_JOBS: usize = 4;
@@ -285,16 +356,99 @@ index 1ee61cd..d0ce726 100644
  /// Top solid face and optional fluid face, in absolute block coordinates.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub struct Surface {
-@@ -338,7 +341,7 @@ impl Plan {
+@@ -322,11 +325,32 @@ struct Plan {
+     nodes: FxHashSet<TileKey>,
+     split: FxHashSet<TileKey>,
+     elevation: i32,
++    zoom_forward: Option<[f32; 2]>,
++    zoom_focus: Option<[i32; 2]>,
+ }
++
++/// Approximate the ground under a steep view from high altitude. Bucket the
++/// target so small camera motion doesn't discard in-flight terrain work.
++pub fn zoom_ground_focus(eye: [f64; 3], ray: [f64; 3], distance: u32) -> Option<[i32; 2]> {
++    if eye[1] < 512.0 || ray[1] > -0.5 || distance == 0 {
++        return None;
++    }
++    let t = (64.0 - eye[1]) / ray[1];
++    let offset = [ray[0] * t, ray[2] * t];
++    if offset[0].hypot(offset[1]) > f64::from(distance) * 16.0 {
++        return None;
++    }
++    let ground = [eye[0] + offset[0], eye[2] + offset[1]];
++    if ground.iter().any(|v| !v.is_finite() || v.abs() > 30_000_000.0) {
++        return None;
++    }
++    Some(ground.map(|v| (v / 64.0).round() as i32 * 64))
++}
++
+ impl Plan {
+     #[cfg(test)]
+     fn new(camera: [i32; 2], detail: i32, distance: u32) -> Self {
+-        Self::with_previous(camera, detail, distance, &Self::default(), 0, false)
++        Self::with_previous(camera, detail, distance, &Self::default(), 0, false, None, None)
+     }
+     /// `reduced`: Reduced far detail (`graphics::FarDetail`), each level from
+     /// half the distance.
+@@ -337,8 +361,10 @@ impl Plan {
+         previous: &Self,
          elevation: i32,
          reduced: bool,
++        zoom_yaw_step: Option<i32>,
++        zoom_focus: Option<[i32; 2]>,
      ) -> Self {
 -        let range = distance.min(1024) as i32 * 16;
 +        let range = distance.min(crate::graphics::MAX_LOD_DISTANCE) as i32 * 16;
          let mut level = 0;
          while (16 << level) < range {
              level += 1;
-@@ -403,7 +406,7 @@ impl Plan {
+@@ -346,6 +372,11 @@ impl Plan {
+         let size = 16 << level;
+         let mut result = Self {
+             elevation,
++            zoom_focus,
++            zoom_forward: zoom_yaw_step.map(|step| {
++                let (sin, cos) = (step as f32 * 5.0).to_radians().sin_cos();
++                [-sin, cos]
++            }),
+             ..Self::default()
+         };
+         for z in (camera[1] - range).div_euclid(size)..=(camera[1] + range).div_euclid(size) {
+@@ -373,9 +404,20 @@ impl Plan {
+         // Keep distant cells small on screen; finest tiles retain individual
+         // blocks. Reduced keeps them twice as large (a quarter of the cells).
+         let split = if previous.split.contains(&key) { 10 } else { 8 };
+-        let threshold = key.size() * if reduced { split / 2 } else { split };
++        let zoom_detail = self.zoom_forward.is_some_and(|[fx, fz]| {
++            let [x, _, z] = key.origin();
++            let half = key.size() as f32 * 0.5;
++            let dx = (x - camera[0]) as f32 + half;
++            let dz = (z - camera[1]) as f32 + half;
++            let forward = fx * dx + fz * dz;
++            let sideways = (fz * dx - fx * dz).abs();
++            // Cover the sightline and a margin for the 5-degree yaw buckets.
++            forward > 0.0 && sideways < forward * 0.16 + half * 1.42
++        });
++        let boost = if zoom_detail { 2 } else { 1 };
++        let threshold = key.size() * if reduced { split / 2 } else { split } * boost;
+         if key.level > 0
+-            && (key.distance(camera) < detail * 16 + 16
++            && (self.in_zoom_focus(key) || key.distance(camera) < detail * 16 + 16
+                 || key.distance(camera).max(self.elevation) < threshold)
+         {
+             self.split.insert(key);
+@@ -384,6 +426,10 @@ impl Plan {
+             }
+         }
+     }
++    fn in_zoom_focus(&self, key: TileKey) -> bool {
++        self.zoom_focus.is_some_and(|point| key.distance(point) < 192)
++    }
++
+     fn select(
+         &self,
+         key: TileKey,
+@@ -403,7 +449,7 @@ impl Plan {
              if complete {
                  return true;
              }
@@ -303,7 +457,16 @@ index 1ee61cd..d0ce726 100644
                  // Its mesh is clipped around every selected finer tile.
                  out.push(key);
                  return true;
-@@ -536,6 +539,7 @@ pub struct Lod {
+@@ -530,12 +576,15 @@ pub struct Lod {
+     /// The plan or the covered columns changed: covered leaves need stand-ins.
+     replanned: bool,
+     invalidated: FxHashSet<(i32, i32)>,
+-    area: Option<([i32; 2], i32, u32, i32, bool)>,
++    area: Option<([i32; 2], i32, u32, i32, bool, Option<i32>, Option<[i32; 2]>)>,
++    zoom_detail: bool,
++    zoom_focus: Option<[i32; 2]>,
+     plan: Plan,
+     /// Reduced far detail (`set_reduced_detail`).
      reduced_detail: bool,
      pending: FxHashSet<TileKey>,
      sample_nearby: bool,
@@ -311,7 +474,13 @@ index 1ee61cd..d0ce726 100644
      detail_masks: FxHashMap<TileKey, [u64; 4]>,
      detail_request_pending: bool,
      detail_request_at: std::time::Instant,
-@@ -734,6 +738,7 @@ impl Lod {
+@@ -730,10 +779,13 @@ impl Lod {
+             replanned: true,
+             invalidated: FxHashSet::default(),
+             area: None,
++            zoom_detail: false,
++            zoom_focus: None,
+             reduced_detail: false,
              plan: Plan::default(),
              pending: FxHashSet::default(),
              sample_nearby: true,
@@ -319,7 +488,43 @@ index 1ee61cd..d0ce726 100644
              detail_masks: FxHashMap::default(),
              detail_request_pending: false,
              detail_request_at: std::time::Instant::now(),
-@@ -1067,6 +1072,7 @@ impl Lod {
+@@ -966,8 +1018,12 @@ impl Lod {
+     pub fn set_near_loading(&mut self, loading: bool) {
+         self.near_loading = loading;
+     }
+-    /// Reduced far detail (`graphics::FarDetail::Reduced`): the next update
+-    /// replans when it changes.
++    pub fn set_zoom_detail(&mut self, enabled: bool, focus: Option<[i32; 2]>) {
++        self.zoom_detail = enabled;
++        self.zoom_focus = focus;
++    }
++
++    /// The next update replans when the far detail setting changes.
+     pub fn set_reduced_detail(&mut self, reduced: bool) {
+         self.reduced_detail = reduced;
+     }
+@@ -1051,11 +1107,12 @@ impl Lod {
+         // Fill the view ahead first; a nearest-only ring spends most work out
+         // of sight while visible forests remain undecorated noise terrain.
+         let ahead = (detail * 16 + 128).max(elevation * 2).min(4096) as f32;
++        let zoom_yaw_step = self.zoom_detail.then(|| (yaw.rem_euclid(360.0) / 5.0).round() as i32 % 72);
+         let yaw = yaw.to_radians();
+-        let focus = [
++        let focus = self.zoom_focus.unwrap_or([
+             camera[0] - (yaw.sin() * ahead) as i32,
+             camera[1] + (yaw.cos() * ahead) as i32,
+-        ];
++        ]);
+         // Replan at chunk boundaries, not on every camera movement.
+         let area = (
+             [camera[0].div_euclid(16), camera[1].div_euclid(16)],
+@@ -1063,10 +1120,13 @@ impl Lod {
+             distance,
+             elevation,
+             self.reduced_detail,
++            zoom_yaw_step,
++            self.zoom_focus,
+         );
          if self.area != Some(area) {
              crate::spans::time("lod_plan", || {
                  self.area = Some(area);
@@ -327,7 +532,16 @@ index 1ee61cd..d0ce726 100644
                  self.plan = Plan::with_previous(
                      camera,
                      detail,
-@@ -1228,6 +1234,9 @@ impl Lod {
+@@ -1074,6 +1134,8 @@ impl Lod {
+                     &self.plan,
+                     elevation,
+                     self.reduced_detail,
++                    zoom_yaw_step,
++                    self.zoom_focus,
+                 );
+                 self.ready.retain(|key, _| self.plan.nodes.contains(key));
+                 self.detail_masks
+@@ -1228,6 +1290,9 @@ impl Lod {
          detail: i32,
          elevation: i32,
      ) {
@@ -337,7 +551,7 @@ index 1ee61cd..d0ce726 100644
          // Every sample slot busy: no tile can be requested this frame.
          let free = if self.held() {
              usize::from(
-@@ -1246,7 +1255,9 @@ impl Lod {
+@@ -1246,14 +1311,16 @@ impl Lod {
          // Waiting for every ancestor/sibling made full detail take minutes to appear.
          let mut wanted = Vec::new();
          for &root in &self.plan.roots {
@@ -348,7 +562,15 @@ index 1ee61cd..d0ce726 100644
                  wanted.push((0, 0, root));
              }
          }
-@@ -1280,6 +1291,10 @@ impl Lod {
+         for &key in &self.plan.nodes {
+             if !self.plan.split.contains(&key) && !self.ready.contains_key(&key) {
+                 wanted.push((
+-                    if key.in_view(camera, yaw) { 1 } else { 3 },
++                    if self.plan.in_zoom_focus(key) || key.in_view(camera, yaw) { 1 } else { 3 },
+                     i64::from(key.distance(focus)) * 4 + i64::from(key.distance(camera)),
+                     key,
+                 ));
+@@ -1280,6 +1347,10 @@ impl Lod {
                  }
              }
          }
@@ -359,7 +581,16 @@ index 1ee61cd..d0ce726 100644
          // Only the first `free` keys not already pending are taken. A key is
          // listed at most twice (as a root and as a node), so the best
          // `2 * (SAMPLE_JOBS + pending)` entries hold them, in order.
-@@ -1501,9 +1516,14 @@ mod tests {
+@@ -1480,7 +1551,7 @@ mod tests {
+         for camera in [[0, 0], [100, -40]] {
+             for distance in [64, 128, 512, 1024] {
+                 let full = Plan::new(camera, 12, distance);
+-                let reduced = Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true);
++                let reduced = Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true, None, None);
+                 // Never finer than Full anywhere, and as fine next to the
+                 // full-detail area, whose edge the finest tiles match.
+                 assert!(reduced.split.is_subset(&full.split));
+@@ -1501,9 +1572,14 @@ mod tests {
      #[test]
      fn far_plan_is_bounded_and_near_tiles_align_with_chunks() {
          for camera in [[0, 0], [-1, -17], [1023, -4097]] {
@@ -376,7 +607,7 @@ index 1ee61cd..d0ce726 100644
                  assert!(plan.roots.iter().all(|key| key.level <= MAX_LEVEL));
                  for key in &plan.nodes {
                      if !plan.split.contains(key) && key.distance(camera) < 12 * 16 {
-@@ -1515,7 +1535,7 @@ mod tests {
+@@ -1515,7 +1591,7 @@ mod tests {
                      .iter()
                      .filter(|k| !plan.split.contains(k))
                      .count();
@@ -385,6 +616,76 @@ index 1ee61cd..d0ce726 100644
              }
          }
          assert_eq!(
+@@ -1528,10 +1604,50 @@ mod tests {
+             [-32, 0, -64]
+         );
+     }
++    #[test]
++    fn zoom_refines_the_sightline_without_refining_behind_the_player() {
++        let camera = [0, 0];
++        let distance = crate::graphics::MAX_LOD_DISTANCE;
++        let normal = Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true, None, None);
++        let zoomed = Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true, Some(0), None);
++        let leaf_size = |plan: &Plan, point: [i32; 2]| {
++            plan.nodes.iter().filter(|key| !plan.split.contains(key) && key.distance(point) == 0)
++                .map(|key| key.size()).min().unwrap()
++        };
++        assert!(leaf_size(&zoomed, [13, 9_011]) < leaf_size(&normal, [13, 9_011]));
++        assert_eq!(leaf_size(&zoomed, [13, -9_011]), leaf_size(&normal, [13, -9_011]));
++        assert!(zoomed.nodes.len() < 2 * normal.nodes.len());
++    }
++
++    #[test]
++    fn aerial_zoom_refines_a_distant_ground_target_with_a_bounded_plan() {
++        let camera = [0, 0];
++        let eye = [0.0, 20_000_000.0, 0.0];
++        let tilt = 1.5_f64.to_radians();
++        let ray = [tilt.sin(), -tilt.cos(), 0.0];
++        let range = crate::graphics::MAX_LOD_DISTANCE;
++        if !cfg!(feature = "visual-client") {
++            return;
++        }
++        let target = zoom_ground_focus(eye, ray, range).unwrap();
++        assert!((target[0] - 523_714).abs() <= 32);
++        assert_eq!(target[1], 0);
++        assert_eq!(zoom_ground_focus(eye, ray, 256), None);
++        let normal = Plan::with_previous(camera, 12, range, &Plan::default(), 16_384, false, None, None);
++        let zoomed = Plan::with_previous(camera, 12, range, &Plan::default(), 16_384, false, None, Some(target));
++        assert!(zoomed.nodes.contains(&TileKey {
++            x: target[0].div_euclid(16),
++            z: target[1].div_euclid(16),
++            level: 0,
++        }));
++        assert!(zoomed.nodes.len() > normal.nodes.len());
++        assert!(zoomed.nodes.len() < normal.nodes.len() + 1_500);
++    }
++
+     #[test]
+     fn aerial_distance_avoids_unseen_full_detail_outside_the_near_area() {
+         let ground = Plan::new([0, 0], 12, 1024);
+-        let high = Plan::with_previous([0, 0], 12, 1024, &Plan::default(), 1024, false);
++        let high = Plan::with_previous([0, 0], 12, 1024, &Plan::default(), 1024, false, None, None);
+         assert!(high.nodes.len() < ground.nodes.len());
+         assert!(
+             high.nodes.contains(&TileKey {
+@@ -1583,7 +1699,7 @@ mod tests {
+     #[test]
+     fn detail_survives_movement_across_a_split_threshold() {
+         let before = Plan::new([0, 0], 2, 256);
+-        let after = Plan::with_previous([16, 0], 2, 256, &before, 0, false);
++        let after = Plan::with_previous([16, 0], 2, 256, &before, 0, false, None, None);
+         let mut retained = 0;
+         for key in &before.split {
+             if key.distance([16, 0]) < key.size() * 10 {
+@@ -1878,7 +1994,7 @@ mod tests {
+         // Exercise the actual worker/update seam: a parent stays displayed
+         // until all four child meshes can replace it in the same update.
+         let camera = [-256.0, 100.0, -256.0];
+-        lod.area = Some(([-16, -16], 2, 64, 0, false));
++        lod.area = Some(([-16, -16], 2, 64, 0, false, None, None));
+         lod.plan.roots = vec![key];
+         lod.plan.nodes.insert(key);
+         // As a replan does (`update` only selects after a change).
 diff --git a/crates/horizon-client/src/lod/mesh.rs b/crates/horizon-client/src/lod/mesh.rs
 index 852f45e..f122bdc 100644
 --- a/crates/horizon-client/src/lod/mesh.rs

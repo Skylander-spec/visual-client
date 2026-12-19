@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import { pipeline } from 'stream/promises'
 import { Readable, Transform } from 'stream'
 import AdmZip from 'adm-zip'
@@ -150,9 +151,8 @@ export async function downloadFile(
 export async function installMod(
   profileId: string,
   projectId: string,
-  kind: ProjectType = 'mod',
-  depth = 0
-): Promise<InstalledMod> {
+  kind: ProjectType = 'mod'
+): Promise<InstalledMod & { missingDependencies?: string[] }> {
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
   if (profile.engine === 'horizon') throw new VError('engine.modsHint')
@@ -170,7 +170,38 @@ export async function installMod(
 
   const destDir = path.join(instanceDir(profileId), TYPE_FOLDERS[kind])
   fs.mkdirSync(destDir, { recursive: true })
-  await downloadFile(file.url, path.join(destDir, file.filename))
+  if (path.basename(file.filename) !== file.filename) throw new Error('Invalid mod filename')
+  const staged = path.join(destDir, `.${randomUUID()}.download`)
+  let current: InstalledMod[]
+  try {
+    await downloadFile(file.url, staged)
+    const fresh = getProfile(profileId)
+    if (!fresh || fresh.loader !== profile.loader || fresh.mcVersion !== profile.mcVersion || fresh.engine === 'horizon') {
+      throw new VError('error.profileMissing')
+    }
+    current = fresh.mods
+    const previous = kind === 'mod' ? current.find(m => m.projectId === projectId && (m.kind ?? 'mod') === 'mod') : undefined
+    const oldName = previous?.fileName
+    const oldPath = oldName && path.basename(oldName) === oldName ? path.join(destDir, oldName) : null
+    const disabled = oldPath && fs.existsSync(oldPath + '.disabled') && !fs.existsSync(oldPath)
+    const target = path.join(destDir, file.filename + (disabled ? '.disabled' : ''))
+    const previousPath = oldPath && (disabled ? oldPath + '.disabled' : oldPath)
+    let backup: string | undefined
+    if (previousPath && previousPath !== target && fs.existsSync(previousPath)) {
+      const backups = path.join(instanceDir(profileId), 'content-backups', randomUUID())
+      fs.mkdirSync(backups, { recursive: true })
+      backup = path.join(backups, path.basename(previousPath))
+      fs.renameSync(previousPath, backup)
+    }
+    try {
+      fs.renameSync(staged, target)
+    } catch (error) {
+      if (backup && previousPath) fs.renameSync(backup, previousPath)
+      throw error
+    }
+  } finally {
+    fs.rmSync(staged, { force: true })
+  }
 
   const installed: InstalledMod = {
     projectId,
@@ -180,22 +211,17 @@ export async function installMod(
     iconUrl: project.icon_url ?? undefined,
     kind
   }
-  const mods = profile.mods.filter((m) => m.projectId !== projectId)
+  const mods = current.filter((m) => m.projectId !== projectId)
   mods.push(installed)
   updateMods(profileId, mods)
 
-  // Benötigte Abhängigkeiten automatisch mitinstallieren (max. 3 Ebenen, nur Mods)
-  if (kind === 'mod' && depth < 3) {
-    for (const dep of version.dependencies ?? []) {
-      if (dep.dependency_type !== 'required' || !dep.project_id) continue
-      const fresh = getProfile(profileId)
-      if (fresh?.mods.some((m) => m.projectId === dep.project_id)) continue
-      try {
-        await installMod(profileId, dep.project_id, 'mod', depth + 1)
-      } catch {
-        // Abhängigkeit hat keine passende Version — Mod meldet es dann selbst
-      }
-    }
+  // A click installs exactly one file. Report other required projects for manual selection.
+  if (kind === 'mod') {
+    const required = new Set((version.dependencies ?? [])
+      .filter(dep => dep.dependency_type === 'required' && dep.project_id)
+      .map(dep => dep.project_id!))
+    const missing = [...required].filter(id => !mods.some(m => m.projectId === id && (m.kind ?? 'mod') === 'mod'))
+    if (missing.length) return { ...installed, missingDependencies: missing }
   }
   return installed
 }

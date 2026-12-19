@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { CubeTextureLoader, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
 
-export default function Panorama({ animated }: { animated: boolean }): JSX.Element {
+export default function Panorama({ animated, onError }: { animated: boolean; onError: () => void }): JSX.Element {
   const host = useRef<HTMLDivElement>(null)
   const moving = useRef(animated)
-  moving.current = animated
+  const fail = useRef(onError)
+  fail.current = onError
+  const resume = useRef<() => void>(() => {})
+  useEffect(() => { moving.current = animated; resume.current() }, [animated])
   useEffect(() => {
     const container = host.current!
     let disposed = false
@@ -12,9 +15,10 @@ export default function Panorama({ animated }: { animated: boolean }): JSX.Eleme
     let renderer: WebGLRenderer | undefined
     let texture: ReturnType<CubeTextureLoader['load']> | undefined
     let resize: ResizeObserver | undefined
-    const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const failed = () => { if (!disposed) fail.current() }
     void window.visual.panorama().then(faces => {
-      if (disposed || !faces || faces.length !== 6) return
+      if (disposed) return
+      if (!faces || faces.length !== 6) return failed()
       texture = new CubeTextureLoader().load([faces[1], faces[3], faces[4], faces[5], faces[0], faces[2]], cube => {
         if (disposed) { cube.dispose(); return }
         try {
@@ -38,21 +42,26 @@ export default function Panorama({ animated }: { animated: boolean }): JSX.Eleme
           resize.observe(container)
           let last = 0
           const draw = (time: number): void => {
-            if (disposed || !renderer) return
+            frame = 0
+            if (disposed || !renderer || !moving.current) return
             frame = requestAnimationFrame(draw)
-            if (document.hidden || !moving.current || preference.matches) { last = time; return }
             if (time - last < 1000 / 24) return
             const elapsed = Math.min((time - last) / 1000, .1)
             last = time
             camera.rotation.y += elapsed * Math.PI / 90
             renderer.render(scene, camera)
           }
-          frame = requestAnimationFrame(draw)
-        } catch { renderer?.dispose(); container.replaceChildren() }
-      }, undefined, () => { texture?.dispose() })
-    }).catch(() => { /* Static landscape stays visible without local assets or WebGL. */ })
+          resume.current = () => {
+            if (!moving.current && frame) { cancelAnimationFrame(frame); frame = 0 }
+            if (moving.current && !frame) { last = performance.now(); frame = requestAnimationFrame(draw) }
+          }
+          resume.current()
+        } catch { renderer?.dispose(); container.replaceChildren(); failed() }
+      }, undefined, () => { texture?.dispose(); failed() })
+    }).catch(failed)
     return () => {
       disposed = true
+      resume.current = () => {}
       cancelAnimationFrame(frame)
       resize?.disconnect()
       texture?.dispose()
