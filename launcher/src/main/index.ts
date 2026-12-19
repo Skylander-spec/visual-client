@@ -193,7 +193,6 @@ function registerIpc(): void {
   ipcMain.handle('profiles:delete', (_e, id: string) => profiles.deleteProfile(id))
   ipcMain.handle('profiles:duplicate', (_e, id: string) => profiles.duplicateProfile(id))
   ipcMain.handle('profiles:openFolder', (_e, id: string) => {
-    const { instanceDir } = require('./paths') as typeof import('./paths')
     return shell.openPath(instanceDir(id))
   })
   /**
@@ -205,7 +204,6 @@ function registerIpc(): void {
    * wuerde wortlos nichts tun.
    */
   ipcMain.handle('profiles:openMods', (_e, id: string) => {
-    const { instanceDir } = require('./paths') as typeof import('./paths')
     const ordner = profiles.getProfile(id)?.engine === 'horizon'
       ? rustModsDirectory(id)
       : path.join(instanceDir(id), 'mods')
@@ -222,7 +220,6 @@ function registerIpc(): void {
     })
     if (res.canceled || !res.filePath) return false
     const AdmZip = (require('adm-zip') as typeof import('adm-zip'))
-    const { instanceDir } = require('./paths') as typeof import('./paths')
     const zip = new AdmZip()
     if (profile.engine === 'horizon') {
       for (const name of profiles.HORIZON_PORTABLE_PATHS) {

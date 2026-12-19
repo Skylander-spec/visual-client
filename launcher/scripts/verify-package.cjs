@@ -17,6 +17,7 @@ function verifyPackage(file, platform) {
   const main = read(pkg.main).toString('utf8')
   const preload = read('out/preload/index.js').toString('utf8')
   for (const script of [main,preload]) {
+    assert.doesNotMatch(script, /\brequire\(["']\.{1,2}\//, 'local modules in the main and preload bundles must be statically linked')
     assert.doesNotMatch(script, /modcheck:|pack:install|perf:apply|visuals:install|oneconfig|visuals-fabric-/i)
     for (const channel of ['mods:install','update:check','update:apply','worlds:list','launch:start']) {
       assert.ok(script.includes(channel), 'missing IPC channel '+channel)
