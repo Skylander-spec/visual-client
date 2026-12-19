@@ -157,7 +157,7 @@ function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.
       if (bad==='offline') throw Error('offline')
       if (apiStatus && url.startsWith('https://api.github.com/')) return new Response('unavailable',{status:apiStatus})
       if (url.endsWith('latest.json')) return Response.json({version:bad==='version'?'1.10.1':version,hash:digest(payload)})
-      if (url.endsWith('app.asar')) return new Response(bad==='digest'?'truncated':payload)
+      if (url.endsWith('app.asar')) return new Response(bad==='digest'?'truncated':payload, {headers:{'content-length':String(payload.length)}})
       return Response.json({tag_name:'v'+version,assets:files.map(name=>({name,browser_download_url:'https://github.com/Skylander-spec/visual-client/releases/download/v'+version+'/'+name}))})
     }
   })
@@ -182,6 +182,132 @@ test('a 1.9.22 update streams exactly one ASAR, stays opt-in and does not redown
   fs.writeFileSync(path.join(release,'app.asar'),'damaged')
   assert.equal(api.checkForUpdate().available,false)
   assert.equal(api.updateState().available,false)
+})
+
+test('direct updates reuse a verified download offline, replace missing cache files and report real byte counts', async t=>{
+  const {api,calls,release,payload} = updater(t)
+  const events=[]
+  api.setUpdateProgressListener(p=>events.push(p))
+  const [first,second] = await Promise.all([api.checkGithub(),api.checkLauncherUpdate()])
+  assert.equal(first.version,second.version)
+  assert.equal(second.newer,true)
+  assert.equal(second.progress,undefined)
+  assert.equal(events.at(-1).stage,'verifying')
+  const last = events.filter(p=>p.stage==='downloading').at(-1)
+  assert.equal(last.received,payload.length)
+  assert.equal(last.total,payload.length)
+  assert.equal(calls.length,3)
+  assert.equal((await api.checkLauncherUpdate(first.version)).newer,true)
+  assert.equal(calls.length,3)
+  for (const file of ['app.asar','latest.json']) {
+    fs.unlinkSync(path.join(release,file))
+    assert.equal(api.checkForUpdate().available,false)
+    assert.equal(api.updateState().version,null)
+    assert.equal((await api.checkLauncherUpdate(first.version)).newer,true)
+    assert.deepEqual(fs.readFileSync(path.join(release,'app.asar')),payload)
+  }
+  assert.equal(calls.filter(u=>u.endsWith('app.asar')).length,3)
+})
+
+test('a late file lock gives a single-launch warning and never schedules a second installation', t=>{
+  for (const [notice,expected] of [['1.10.3','1.10.3'],['1.10.2',null],['invalid',null]]) {
+    const {api,release}=updater(t,{current:'1.10.2'})
+    fs.mkdirSync(release)
+    const marker=path.join(release,'update-timeout.txt')
+    fs.writeFileSync(marker,notice)
+    assert.equal(api.updateState().timedOut,expected)
+    assert.equal(api.updateState().timedOut,expected)
+    assert.equal(api.hasPending(),false)
+    assert.equal(fs.existsSync(marker),false)
+  }
+})
+
+test('a direct click cannot apply a stale version, silently downgrade or act as a manual rollback', async t=>{
+  const {api} = updater(t)
+  await api.checkGithub()
+  assert.equal(await api.applyUpdate(true,'1.10.1'),false)
+  const prior = updater(t,{current:'1.10.3',version:'1.10.2'})
+  assert.ok((await prior.api.holeVersion('1.10.2')).ok)
+  assert.equal(prior.api.updateState().newer,false)
+  assert.equal(await prior.api.applyUpdate(true,'1.10.2'),false)
+  const checked = await prior.api.checkLauncherUpdate('1.10.2')
+  assert.equal(checked.available,false)
+  assert.equal(prior.api.hasPending(),false)
+})
+
+function clickFixture(overrides={}) {
+  const {directUpdate} = moduleFor('renderer/src/lib/directUpdate')
+  const stages=[], applied=[], candidates=[], scheduled=[], listeners=new Set()
+  const state={available:true,version:'1.10.3',current:'1.10.2',newer:true}
+  const api={
+    onProgress(listener){ listeners.add(listener);return ()=>listeners.delete(listener) },
+    onQuit:async value=>scheduled.push(value),
+    check:async ()=>state,
+    apply:async version=>applied.push(version),
+    ...overrides
+  }
+  let busy=false
+  const controller=directUpdate(api,view=>stages.push(view.stage),v=>candidates.push(v),()=>busy)
+  return {api,controller,stages,applied,candidates,scheduled,listeners,state,setBusy:v=>busy=v}
+}
+
+test('one explicit click checks, awaits confirmation from the worker and triggers exactly one restart',async ()=>{
+  const c=clickFixture()
+  assert.deepEqual(c.applied,[])
+  await Promise.all([c.controller.start(),c.controller.start()])
+  await c.controller.start()
+  assert.deepEqual(c.scheduled,[false])
+  assert.deepEqual(c.applied,['1.10.3'])
+  assert.deepEqual(c.stages,['checking','preparing'])
+  assert.equal(c.listeners.size,0)
+  assert.equal(c.controller.cancel(),false)
+})
+
+test('Later invalidates pending checks even after immediately reopening the dialog',async ()=>{
+  const pending=[]
+  const c=clickFixture({check:()=>new Promise(resolve=>pending.push(resolve))})
+  const first=c.controller.start()
+  await new Promise(setImmediate)
+  assert.equal(pending.length,1)
+  assert.equal(c.controller.cancel(),true)
+  assert.equal(c.listeners.size,0)
+  const next=c.controller.start()
+  await new Promise(setImmediate)
+  assert.equal(pending.length,2)
+  pending[0](c.state)
+  await first
+  assert.deepEqual(c.applied,[])
+  pending[1]({available:false,newer:false})
+  await next
+  assert.equal(c.stages.at(-1),'current')
+  assert.equal(c.listeners.size,0)
+})
+
+test('a running game blocks restart even mid-check, errors are retryable, and offline is distinct from current',async ()=>{
+  const c=clickFixture()
+  c.setBusy(true)
+  await c.controller.start()
+  assert.equal(c.stages.at(-1),'busy')
+  c.setBusy(false)
+  c.api.check=async()=>{c.setBusy(true);return c.state}
+  await c.controller.start()
+  assert.equal(c.stages.at(-1),'busy')
+  c.setBusy(false)
+  c.api.check=async()=>({available:false,failed:true})
+  await c.controller.start()
+  assert.equal(c.stages.at(-1),'checkFailed')
+  c.api.check=async()=>({...c.state,newer:false})
+  await c.controller.start()
+  assert.equal(c.stages.at(-1),'current')
+  assert.deepEqual(c.applied,[])
+  c.api.check=async()=>c.state
+  c.api.apply=async()=>{throw Error('locked')}
+  await c.controller.start()
+  assert.equal(c.stages.at(-1),'installFailed')
+  c.api.apply=async v=>c.applied.push(v)
+  await c.controller.start()
+  assert.deepEqual(c.applied,['1.10.3'])
+  assert.equal(c.listeners.size,0)
 })
 
 test('Windows can get a pinned update from the official download when the API is unavailable', async t=>{
@@ -313,7 +439,7 @@ async function runWorker(t,{locks=0,parentBusy=false,changed=false,relaunch=true
   Object.assign(proc,{
     connected:true,execPath:path.join(root,'Visual Client.exe'),
     env:{ELECTRON_RUN_AS_NODE:'1',ELECTRON_NO_ASAR:'1',VISUAL_UPDATE_PLAN:JSON.stringify({
-      source,installed,expected:digest('verified'),parent:1234,relaunch
+      source,installed,expected:digest('verified'),version:'1.10.3',parent:1234,relaunch
     })},
     send(value,callback){
       assert.equal(value,'staged')
@@ -344,6 +470,9 @@ async function runWorker(t,{locks=0,parentBusy=false,changed=false,relaunch=true
   })
   assert.equal(fs.readdirSync(root).some(n=>n.endsWith('.tmp')),false)
   assert.equal(proc.connected,false)
+  const marker=path.join(path.dirname(source),'update-timeout.txt')
+  if (retries===120) assert.equal(fs.readFileSync(marker,'utf8'),'1.10.3')
+  else assert.equal(fs.existsSync(marker),false)
   return {installed:fs.readFileSync(installed,'utf8'),retries,swaps,launches,status:proc.exitCode||0}
 }
 
@@ -357,6 +486,7 @@ test('temporary Windows locks use timers and relaunch only the actual client onc
   assert.equal(launches[0].opts.shell,false)
   assert.equal(launches[0].opts.env.ELECTRON_RUN_AS_NODE,undefined)
   assert.equal(launches[0].opts.env.VISUAL_UPDATE_PLAN,undefined)
+  assert.equal(launches[0].opts.env.VISUAL_CLIENT_UPDATED_TO,'1.10.3')
 })
 
 test('permanent locks, a running parent or a concurrent reinstall never overwrite or relaunch',async t=>{

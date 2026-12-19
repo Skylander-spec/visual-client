@@ -79,7 +79,14 @@ async function update() {
       }
       await delay(250)
     }
-    if (stagedHere) throw failure('UPDATE_TIMEOUT')
+    if (stagedHere) {
+      if (/^\d+\.\d+\.\d+$/.test(plan.version)) {
+        try {
+          fs.writeFileSync(path.join(path.dirname(source), 'update-timeout.txt'), plan.version, { flag: 'wx' })
+        } catch { /* The original installation is still intact. */ }
+      }
+      throw failure('UPDATE_TIMEOUT')
+    }
   } finally {
     if (stagedHere) {
       try { fs.unlinkSync(staged) } catch { log('Could not remove temporary update file') }
@@ -91,6 +98,7 @@ async function update() {
     delete env.ELECTRON_RUN_AS_NODE
     delete env.ELECTRON_NO_ASAR
     delete env.NODE_CHANNEL_FD
+    if (/^\d+\.\d+\.\d+$/.test(plan.version)) env.VISUAL_CLIENT_UPDATED_TO = plan.version
     const child = spawn(process.execPath, [], {
       cwd: path.dirname(process.execPath), env, detached: true, stdio: 'ignore', shell: false
     })

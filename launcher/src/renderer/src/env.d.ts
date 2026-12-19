@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { LauncherUpdateState, UpdateProgress } from '../../shared/launcher-update'
 
 export interface Account {
   id: string
@@ -147,13 +148,14 @@ declare global {
       }
       appVersion(): Promise<string>
       update: {
-        state(): Promise<{ available: boolean; version: string | null; current: string }>
-        apply(): Promise<void>
+        state(): Promise<LauncherUpdateState>
+        apply(version?: string): Promise<void>
+        onProgress(cb: (progress: UpdateProgress) => void): () => void
         onQuit(erlauben: boolean): Promise<void>
-        check(): Promise<{ available: boolean; version: string | null; current: string; failed?: boolean }>
+        check(readyVersion?: string): Promise<LauncherUpdateState & { failed?: boolean }>
         versions(): Promise<{ version: string; datum: string; laufend: boolean }[]>
         pick(version: string): Promise<{ ok: boolean; version?: string }>
-        onAvailable(cb: (info: { version: string }) => void): () => void
+        onAvailable(cb: (info: { version: string | null }) => void): () => void
       }
       capes: {
         list(): Promise<CosmeticFile[]>

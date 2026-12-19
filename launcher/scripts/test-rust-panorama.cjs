@@ -127,7 +127,7 @@ test('launcher ready never provisions profiles and retains only manual download 
     './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {},
     './launch': { setInstanceListener() {} }, './client-preferences': {},
     './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
-    './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}) },
+    './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}), setUpdateProgressListener() {} },
     './discord': { initDiscord() {} }
   }, { __dirname })
   await new Promise(resolve => setImmediate(resolve))

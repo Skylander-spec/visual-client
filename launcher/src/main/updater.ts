@@ -5,17 +5,15 @@ import { app } from 'electron'
 import { spawn } from 'child_process'
 import { DATA_DIR } from './paths'
 import windowsUpdateWorker from './windows-update.cjs?raw'
+import type { LauncherUpdateState, UpdateProgress } from '../shared/launcher-update'
 
 /**
  * Selbst-Update in zwei Stufen.
  *
- * Unten liegt der "Release-Kanal": der Ordner
- * %APPDATA%/.visualclient/release mit einer app.asar und einer latest.json
- * ({ version, hash }). Unterscheidet sich die dortige Datei von der
- * installierten, gilt ein Update als verfuegbar und wird beim Schliessen
- * darueberkopiert. Das bleibt der einzige Weg, wie eine neue Fassung
- * eingespielt wird — auch beim Entwickeln, wo der Kanal von Hand gefuellt
- * wird.
+ * Unter Windows liegen app.asar und latest.json im Ordner
+ * %APPDATA%/.visualclient/release. Erst der Klick auf Update oder die
+ * ausdrückliche Auswahl "Beim Schließen" erlaubt den Austausch.
+ * Der Hintergrundabruf legt nur den geprüften Download bereit.
  *
  * Darueber liegt GitHub: beim Start fragt der Launcher das neueste Release
  * des Repos ab, und wenn dessen Version hoeher ist als die laufende, laedt
@@ -32,6 +30,7 @@ import windowsUpdateWorker from './windows-update.cjs?raw'
 const RELEASE_DIR = path.join(DATA_DIR, 'release')
 const RELEASE_ASAR = path.join(RELEASE_DIR, 'app.asar')
 const RELEASE_JSON = path.join(RELEASE_DIR, 'latest.json')
+const TIMEOUT_NOTICE = path.join(RELEASE_DIR, 'update-timeout.txt')
 
 /** Oeffentliches Repo — bewusst ohne Token, der Feed ist frei lesbar. */
 const REPO = 'Skylander-spec/visual-client'
@@ -43,6 +42,34 @@ let applying: Promise<boolean> | undefined
 let pendingHash: string | null = null
 let picking = false
 let pendingDownload: string | null = null
+const updatedTo = process.env.VISUAL_CLIENT_UPDATED_TO
+delete process.env.VISUAL_CLIENT_UPDATED_TO
+let progress: UpdateProgress | undefined
+let progressListener: ((value: UpdateProgress) => void) | undefined
+let timedOut: string | null | undefined
+
+// A persistent file lock can outlive the launcher. Explain the last attempt
+// on the next launch without relaunching a locked or changed installation.
+function interruptedUpdate(): string | null {
+  if (timedOut !== undefined) return timedOut
+  timedOut = null
+  try {
+    if (process.platform !== 'win32' || !app.isPackaged || !fs.existsSync(TIMEOUT_NOTICE)) return null
+    const version = fs.readFileSync(TIMEOUT_NOTICE, 'utf8')
+    if (/^\d+\.\d+\.\d+$/.test(version) && istNeuer(version, app.getVersion())) timedOut = version
+    fs.unlinkSync(TIMEOUT_NOTICE)
+  } catch { /* an optional status message must never prevent startup */ }
+  return timedOut
+}
+
+export function setUpdateProgressListener(listener: (value: UpdateProgress) => void): void {
+  progressListener = listener
+}
+
+function report(value: UpdateProgress): void {
+  progress = value
+  progressListener?.(value)
+}
 
 // Only Windows uses the app.asar channel. The other packages contain native,
 // architecture-specific files, so they must be installed as a whole.
@@ -64,7 +91,7 @@ type Release = {
   prerelease?: boolean
   draft?: boolean
   published_at?: string
-  assets?: { name: string; browser_download_url: string }[]
+  assets?: { name: string; browser_download_url: string; size?: number }[]
 }
 
 /** "1.4.10" ist neuer als "1.4.9" — deshalb Zahl fuer Zahl, nicht als Text. */
@@ -164,7 +191,7 @@ async function inDenKanal(rel: Release, version: string): Promise<boolean> {
 
   const info = await readManifest(meta.browser_download_url)
   if (info.version !== version) throw new Error('Falsche Update-Version')
-  return cacheWindowsUpdate(asar.browser_download_url, version, info.hash)
+  return cacheWindowsUpdate(asar.browser_download_url, version, info.hash, asar.size)
 }
 
 async function readManifest(url: string): Promise<{version: string; hash: string}> {
@@ -176,7 +203,7 @@ async function readManifest(url: string): Promise<{version: string; hash: string
   return { version: info.version, hash: info.hash }
 }
 
-async function cacheWindowsUpdate(url: string, version: string, expected: string): Promise<boolean> {
+async function cacheWindowsUpdate(url: string, version: string, expected: string, size?: number): Promise<boolean> {
   fs.mkdirSync(RELEASE_DIR, { recursive: true })
   const teil = RELEASE_ASAR + '.' + crypto.randomUUID() + '.teil'
   const manifest = teil + '.json'
@@ -184,6 +211,11 @@ async function cacheWindowsUpdate(url: string, version: string, expected: string
   try {
     const res = await holen(url, 300_000)
     if (!res.body) throw new Error('Leerer Update-Download')
+    const length = Number(res.headers.get('content-length')) || size || 0
+    const total = Number.isSafeInteger(length) && length > 0 ? length : undefined
+    let received = 0
+    let lastReport = Date.now()
+    report({ stage: 'downloading', version, received, total })
     const reader = res.body.getReader()
     const output = await fs.promises.open(teil, 'wx')
     try {
@@ -192,16 +224,24 @@ async function cacheWindowsUpdate(url: string, version: string, expected: string
         if (done) break
         digest.update(value)
         await output.writeFile(value)
+        received += value.byteLength
+        if (Date.now() - lastReport >= 150) {
+          report({ stage: 'downloading', version, received, total })
+          lastReport = Date.now()
+        }
       }
     } finally {
       reader.releaseLock()
       await output.close()
     }
+    report({ stage: 'downloading', version, received, total })
+    report({ stage: 'verifying', version })
     const hash = digest.digest('hex')
     if (hash !== expected) throw new Error('Prüfsumme des Downloads stimmt nicht')
     await fs.promises.writeFile(manifest, JSON.stringify({ version, hash, source: REPO }, null, 2))
     ohneAsar(() => fs.renameSync(teil, RELEASE_ASAR))
     pendingVersion = null
+    pendingHash = null
     fs.renameSync(manifest, RELEASE_JSON)
     pendingHash = hash
   } finally {
@@ -252,6 +292,7 @@ export async function holeVersion(version: string): Promise<{ ok: boolean; versi
     if (!(await inDenKanal(rel, nummer))) return { ok: false }
     // Direkt als wartend setzen: checkForUpdate() wuerde eine aeltere
     // Nummer als Rueckschritt abweisen — hier ist sie aber gewollt.
+    beimBeendenErlaubt = false
     pendingVersion = nummer
     return { ok: true, version: nummer }
   } catch (err) {
@@ -259,6 +300,7 @@ export async function holeVersion(version: string): Promise<{ ok: boolean; versi
     return { ok: false }
   } finally {
     picking = false
+    progress = undefined
   }
 }
 
@@ -270,7 +312,13 @@ type UpdateCheck = { available: boolean; version?: string; failed?: boolean }
 let inFlight: Promise<UpdateCheck> | undefined
 export function checkGithub(): Promise<UpdateCheck> {
   if (applying || picking) return Promise.resolve({ available: !!pendingVersion, version: pendingVersion ?? undefined, failed: true })
-  if (!inFlight) inFlight = fetchLatest().finally(() => { inFlight = undefined })
+  if (!inFlight) {
+    report({ stage: 'checking' })
+    inFlight = fetchLatest().finally(() => { inFlight = undefined; progress = undefined })
+  } else if (progress) {
+    // A click can join the automatic check half way through the same download.
+    report(progress)
+  }
   return inFlight
 }
 
@@ -328,6 +376,10 @@ function sha256(file: string): string {
  */
 export function checkForUpdate(): { available: boolean; version?: string } {
   if (process.platform !== 'win32' || !app.isPackaged) return { available: false }
+  if (applying) return { available: !!pendingVersion, version: pendingVersion ?? undefined }
+  // A removed, replaced or interrupted download must not suppress a fresh download.
+  pendingVersion = null
+  pendingHash = null
   try {
     if (!ohneAsar(() => fs.existsSync(RELEASE_ASAR))) return { available: false }
     const latest = JSON.parse(fs.readFileSync(RELEASE_JSON, 'utf8')) as {
@@ -363,18 +415,38 @@ export function checkForUpdate(): { available: boolean; version?: string } {
   return { available: false }
 }
 
-export function updateState(): { available: boolean; version: string | null; current: string } {
-  return { available: !!pendingVersion, version: pendingVersion, current: app.getVersion() }
+export function updateState(): LauncherUpdateState {
+  const current = app.getVersion()
+  return { available: !!pendingVersion, version: pendingVersion, current, progress,
+    newer: !!pendingVersion && istNeuer(pendingVersion, current),
+    justUpdated: process.platform === 'win32' && updatedTo === current, timedOut: interruptedUpdate() }
+}
+
+export async function checkLauncherUpdate(readyVersion?: string): Promise<LauncherUpdateState & {failed?: boolean}> {
+  if (applying || picking) return { ...updateState(), failed: true }
+  if (!inFlight) {
+    const cached = checkForUpdate()
+    // The banner identifies an exact, previously downloaded package. Verify
+    // it locally and allow installation even without a network connection.
+    if (readyVersion && readyVersion === cached.version && updateState().newer) return updateState()
+  }
+  const { failed } = await checkGithub()
+  return { ...updateState(), failed }
 }
 
 // An application update is opt-in. The child confirms a verified, writable
 // replacement before we close the launcher. Concurrent clicks share one handoff.
-export function applyUpdate(relaunch: boolean): Promise<boolean> {
+export function applyUpdate(relaunch: boolean, requested?: string): Promise<boolean> {
+  // Only an explicit selection in the version history can install an older build.
+  if (requested !== undefined && (requested !== pendingVersion || !istNeuer(requested, app.getVersion()))) {
+    return Promise.resolve(false)
+  }
   if (applying) return applying
   if (process.platform !== 'win32' || !app.isPackaged || !pendingVersion || !pendingHash || picking) {
     return Promise.resolve(false)
   }
-  const task = startWindowsUpdate(pendingHash, relaunch).catch(err => {
+  report({ stage: 'preparing', version: pendingVersion })
+  const task = startWindowsUpdate(pendingHash, pendingVersion, relaunch).catch(err => {
     protokoll('Update konnte nicht vorbereitet werden: ' + (err instanceof Error ? err.message : 'unbekannt'))
     return false
   })
@@ -382,16 +454,17 @@ export function applyUpdate(relaunch: boolean): Promise<boolean> {
   void task.then(ok => {
     if (!ok) {
       applying = undefined
+      progress = undefined
       beimBeendenErlaubt = false
     }
   })
   return task
 }
 
-function startWindowsUpdate(expected: string, relaunch: boolean): Promise<boolean> {
+function startWindowsUpdate(expected: string, version: string, relaunch: boolean): Promise<boolean> {
   const installed = app.getAppPath()
   const exe = app.getPath('exe')
-  const plan = JSON.stringify({source: RELEASE_ASAR, installed, expected, parent: process.pid, relaunch})
+  const plan = JSON.stringify({source: RELEASE_ASAR, installed, expected, version, parent: process.pid, relaunch})
   protokoll('Windows-Update wird vorbereitet')
   return new Promise((resolve, reject) => {
     // The program text comes exclusively from this build and is supplied on

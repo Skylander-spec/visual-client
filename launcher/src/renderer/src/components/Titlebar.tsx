@@ -89,7 +89,8 @@ export default function Titlebar({ account, accounts = [], instances = 0, versio
     {children}
     <div className="grow drag-space"/>
     {instances > 0 && <span className="running" title={t('top.instances', { n: instances })}><i/>{instances}</span>}
-    <button className={"header-update" + (available ? " ready" : "")} onClick={updates} title={t("update.check")}>
+    <button className={"header-update" + (available ? " ready" : "")} onClick={updates}
+      title={t(window.visual.platform === 'win32' ? "update.direct" : "update.check")}>
       <Icon name="download" size={16}/>{t("ui.updateNav")}
     </button>
     {search && <button className="icon-btn" title={t('ui.searchKey') + ' (Ctrl+K)'} onClick={search}><Icon name="search"/></button>}

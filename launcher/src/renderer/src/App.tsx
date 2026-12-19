@@ -4,6 +4,8 @@ import { LangContext, getLang, langChosen, Lang, translate } from './lib/i18n'
 import { applyAppearance, loadAppearance, type Appearance } from './lib/appearance'
 import { readProfileFavorites, writeProfileFavorites, selectLibraryProfiles } from './lib/profileLibrary'
 import { useGameStart } from './lib/useGameStart'
+import { directUpdate, type DirectUpdateView } from './lib/directUpdate'
+import DirectUpdateDialog from './components/DirectUpdateDialog'
 import Titlebar from './components/Titlebar'
 import Navigation, { type Page, NAV } from './components/Sidebar'
 import Icon from './components/LauncherIcon'
@@ -33,13 +35,14 @@ export default function App(): JSX.Element {
   const [lang, setLangState] = useState<Lang>(getLang())
   const [chosen, setChosen] = useState(langChosen())
   const [update, setUpdate] = useState<string | null>(null)
-  const [preparingUpdate, setPreparingUpdate] = useState(false)
-  const [updateFailed, setUpdateFailed] = useState(false)
+  const [updateView, setUpdateView] = useState<DirectUpdateView>({ stage: 'checking' })
+  const [updated, setUpdated] = useState(false)
+  const [interrupted, setInterrupted] = useState<string | null>(null)
   const [version, setVersion] = useState('')
   const [appearance, setAppearance] = useState(loadAppearance)
   const [modsRequest, setModsRequest] = useState<{ tab: 'browse' | 'installed'; n: number }>({ tab: 'installed', n: 0 })
   const scroll = useRef<HTMLElement>(null)
-  const t = (key: string) => translate(lang, key)
+  const t = (key: string, vars?: Record<string, string | number>) => translate(lang, key, vars)
   const reloadProfiles = useCallback(async () => {
     const list = await window.visual.profiles.list()
     setProfiles(list)
@@ -47,6 +50,10 @@ export default function App(): JSX.Element {
       selectLibraryProfiles(list, { query: '', loader: 'all', favoritesOnly: false, favorites: [], sort: 'recent' })[0]?.id ?? null)
   }, [])
   const { start, activity, busy: gameBusy, instances, dismiss } = useGameStart(lang, reloadProfiles)
+  const gameActive = useRef(false)
+  gameActive.current = gameBusy || instances > 0
+  const [updater] = useState(() => directUpdate(window.visual.update, setUpdateView, setUpdate, () => gameActive.current))
+  const preparingUpdate = updateView.stage === 'preparing'
   const busy = gameBusy || preparingUpdate
   const reloadAccounts = useCallback(async () => {
     const [active, list] = await Promise.all([window.visual.auth.get(), window.visual.auth.list()])
@@ -64,9 +71,19 @@ export default function App(): JSX.Element {
   useEffect(() => {
     void init()
     void window.visual.appVersion().then(setVersion)
-    void window.visual.update.state().then(state => { if (state.available) setUpdate(state.version) })
+    void window.visual.update.state().then(state => {
+      if (state.newer) setUpdate(state.version)
+      if (state.justUpdated) setUpdated(true)
+      else if (state.timedOut) setInterrupted(state.timedOut)
+    })
     return window.visual.update.onAvailable(info => setUpdate(info.version))
   }, [init])
+  useEffect(() => () => { updater.cancel() }, [updater])
+  useEffect(() => {
+    if (!updated) return
+    const id = setTimeout(() => setUpdated(false), 6500)
+    return () => clearTimeout(id)
+  }, [updated])
   useEffect(() => { document.documentElement.lang = lang }, [lang])
   useEffect(() => { scroll.current?.scrollTo(0, 0) }, [page])
   useEffect(() => {
@@ -99,13 +116,14 @@ export default function App(): JSX.Element {
   const active = profiles.find(p => p.id === activeId) ?? null
   const windows = window.visual.platform === 'win32'
   const loggedIn = boot === 'ready' && chosen && !!account
-  const close = () => { setUpdateFailed(false); setModal(null) }
-  async function installUpdate() {
-    if (busy) return
-    setPreparingUpdate(true)
-    try { await window.visual.update.apply() }
-    catch { setUpdateFailed(windows); setModal('updates') }
-    finally { setPreparingUpdate(false) }
+  const close = () => {
+    if (modal === 'updates' && !updater.cancel()) return
+    setModal(null)
+  }
+  function openUpdate(readyVersion?: string) {
+    setInterrupted(null)
+    setModal('updates')
+    if (windows) void updater.start(readyVersion)
   }
   const create = () => setModal('new')
   function select(id: string) {
@@ -121,17 +139,28 @@ export default function App(): JSX.Element {
   const loading = <div role="status" className="loading-view"><i className="spinner"/>{t('common.loading')}</div>
   return <LangContext.Provider value={lang}>
     <div className="app">
-      {loggedIn ? <Titlebar updates={() => setModal("updates")} available={!!update} version={version} account={account} accounts={accounts} instances={instances}
+      {loggedIn ? <Titlebar updates={() => openUpdate()} available={!!update} version={version} account={account} accounts={accounts} instances={instances}
         onHome={() => navigate('home')} refresh={reloadAccounts} settings={() => setModal('settings')} search={() => setModal('search')}>
         <Navigation page={page} onNavigate={navigate}/>
-      </Titlebar> : <Titlebar updates={() => setModal("updates")} available={!!update} version={version}/>}
+      </Titlebar> : <Titlebar updates={() => openUpdate()} available={!!update} version={version}/>}
+      {updated && version && !activity && <div className="job" role="status">
+        <Icon name="check" size={20}/><b className="grow">{t('update.success', {version})}</b>
+        <button className="icon-btn" aria-label={t('common.close')} onClick={() => setUpdated(false)}><Icon name="close"/></button>
+      </div>}
+      {interrupted && !activity && <div className="job failed" role="alert">
+        <p className="grow">{t('update.locked', {version: interrupted})}</p>
+        <button className="btn" onClick={() => openUpdate()}>{t('ui.retry')}</button>
+        <button className="icon-btn" aria-label={t('common.close')} onClick={() => setInterrupted(null)}><Icon name="close"/></button>
+      </div>}
       {update && <div className="updatebar">
         <Icon name="download" size={17}/><span className="grow">{t('update.available')} · <b>v{update}</b></span>
         <button className="btn ghost" disabled={preparingUpdate} onClick={() => { void window.visual.update.onQuit(false); setUpdate(null) }}>{t('update.later')}</button>
         {windows && <button className="btn" disabled={preparingUpdate} onClick={() => { void window.visual.update.onQuit(true); setUpdate(null) }}>{t("update.onClose")}</button>}
-        <button className="btn primary" disabled={busy} onClick={installUpdate}>{t(preparingUpdate ? "ui.preparingUpdate" : windows ? 'update.install' : 'ui.getInstaller')}</button>
+        <button className="btn primary" disabled={busy} onClick={() => windows ? openUpdate(update) : void window.visual.update.apply().catch(() => openUpdate())}>{t(preparingUpdate ? "ui.preparingUpdate" : windows ? 'update.install' : 'ui.getInstaller')}</button>
       </div>}
-      {modal === "updates" && <Suspense fallback={null}><UpdateDialog close={close} busy={busy} failed={updateFailed}/></Suspense>}
+      {modal === "updates" && (windows ?
+        <DirectUpdateDialog view={updateView} version={version} busy={gameActive.current} close={close} retry={() => openUpdate()}/> :
+        <Suspense fallback={null}><UpdateDialog close={close} busy={busy}/></Suspense>)}
       {boot === 'pending' ? loading : boot === 'failed' ?
         <div className="loading-view">{t('ui.bootError')}<button className="btn" onClick={init}>{t('ui.retry')}</button></div>
         : !chosen ? <LanguagePicker onPick={l => { changeLang(l); setChosen(true) }}/>
@@ -166,7 +195,8 @@ export default function App(): JSX.Element {
           </div>}
           <Suspense fallback={null}>
             {(modal === 'settings' || modal === 'appearance') && <SettingsModal lang={lang} onLang={changeLang}
-              onClose={close} appearance={appearance} change={change} showAppearance={modal === 'appearance'} busy={busy}/>}
+              onClose={close} appearance={appearance} change={change} showAppearance={modal === 'appearance'}
+              busy={busy || instances > 0} updateNow={openUpdate}/>}
             {(modal === 'new' || (modal && typeof modal === 'object')) && <ProfileSettings profile={modal === 'new' ? null : modal}
               onClose={close} onSaved={async (id) => { await reloadProfiles(); if (id) select(id) }} busy={busy}
               prepare={profile => { close(); start(profile, undefined, true) }}/>}

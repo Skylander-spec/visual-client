@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { UpdateProgress } from '../shared/launcher-update'
 
 const api = {
   platform: process.platform,
@@ -88,13 +89,18 @@ const api = {
   appVersion: () => ipcRenderer.invoke('app:version'),
   update: {
     state: () => ipcRenderer.invoke('update:state'),
-    apply: () => ipcRenderer.invoke('update:apply'),
+    apply: (version?: string) => ipcRenderer.invoke('update:apply', version),
+    onProgress: (cb: (progress: UpdateProgress) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, progress: UpdateProgress) => cb(progress)
+      ipcRenderer.on('update:progress', listener)
+      return () => ipcRenderer.removeListener('update:progress', listener)
+    },
     onQuit: (erlauben: boolean) => ipcRenderer.invoke('update:onQuit', erlauben),
-    check: () => ipcRenderer.invoke('update:check'),
+    check: (readyVersion?: string) => ipcRenderer.invoke('update:check', readyVersion),
     versions: () => ipcRenderer.invoke('update:versions'),
     pick: (version: string) => ipcRenderer.invoke('update:pick', version),
-    onAvailable: (cb: (info: { version: string }) => void) => {
-      const listener = (_e: unknown, info: { version: string }) => cb(info)
+    onAvailable: (cb: (info: { version: string | null }) => void) => {
+      const listener = (_e: unknown, info: { version: string | null }) => cb(info)
       ipcRenderer.on('update:available', listener)
       return () => ipcRenderer.removeListener('update:available', listener)
     }

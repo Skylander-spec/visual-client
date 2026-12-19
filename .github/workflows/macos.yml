@@ -1,7 +1,7 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/manual-mods-1.10.2]
+    branches: [codex/one-click-updates-1.10.3]
 permissions:
   contents: read
 jobs:
@@ -59,7 +59,14 @@ jobs:
           codesign --force --deep --sign - "$app"
           folder="$(dirname "$app")"
           ln -s /Applications "$folder/Applications"
-          hdiutil create -volname 'Visual Client' -srcfolder "$folder" -format UDZO "dist-mac/Visual-Client-macOS-$ARCH.dmg"
+          # Retry transient 'Resource busy' failures during disk image creation.
+          for attempt in 1 2 3; do
+            if hdiutil create -ov -volname 'Visual Client' -srcfolder "$folder" -format UDZO "dist-mac/Visual-Client-macOS-$ARCH.dmg"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
       - name: Verify mounted disk image, signature, icon and installed files
         if: matrix.platform == 'darwin'
         run: |

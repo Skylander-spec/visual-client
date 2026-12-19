@@ -12,8 +12,9 @@ const tabs = [
   ['keys','ui.shortcut','keyboard']
 ] as const
 
-export default function SettingsModal({ lang, onLang, onClose, appearance, change, showAppearance, busy }: AppearanceProps & {
+export default function SettingsModal({ lang, onLang, onClose, appearance, change, showAppearance, busy, updateNow }: AppearanceProps & {
   lang: Lang; onLang: (lang: Lang) => void; onClose: () => void; showAppearance: boolean; busy: boolean
+  updateNow: (version?: string) => void
 }) {
   const t = useT()
   const [tab, setTab] = useState<typeof tabs[number][0]>(showAppearance ? 'look' : 'app')
@@ -86,23 +87,23 @@ export default function SettingsModal({ lang, onLang, onClose, appearance, chang
             ['nav.mods','3'],['nav.skins','4'],['nav.capes','5'],['common.close','Esc']].map(([key,letter]) =>
             <div className="shortcut-line" key={key}>{t(key)}<kbd>{letter === 'Esc' ? letter : ctrl + ' + ' + letter}</kbd></div>)}
         </>}
-        {tab === 'update' && <Updates busy={busy}/>}
+        {tab === 'update' && <Updates busy={busy} updateNow={updateNow}/>}
       </section>
     </div>
   </Modal>
 }
 
-export function UpdateDialog({ busy, close, failed }: {busy:boolean; close:()=>void; failed:boolean}) {
+export function UpdateDialog({ busy, close }: {busy:boolean; close:()=>void}) {
   const t = useT()
   return <Modal title={t("update.settings")} width={554} onClose={close}>
-    <div className="panel-page"><Updates busy={busy} checkOnOpen={!failed} initialFailure={failed}/></div>
+    <div className="panel-page"><Updates busy={busy} checkOnOpen/></div>
   </Modal>
 }
 
-function Updates({ busy, checkOnOpen = false, initialFailure = false }: { busy: boolean; checkOnOpen?: boolean; initialFailure?: boolean }) {
+function Updates({ busy, checkOnOpen = false, updateNow }: { busy: boolean; checkOnOpen?: boolean; updateNow?: (version?: string) => void }) {
   const t = useT()
   const lang = useLang()
-  const [installFailed, setInstallFailed] = useState(initialFailure)
+  const [installFailed, setInstallFailed] = useState(false)
   const api = window.visual.update
   const windows = window.visual.platform === 'win32'
   const [state, setState] = useState<Awaited<ReturnType<typeof api.state>>>()
@@ -155,17 +156,19 @@ function Updates({ busy, checkOnOpen = false, initialFailure = false }: { busy: 
           : (windows ? "Windows" : window.visual.platform === "darwin" ? "macOS" : "Linux") + " · " + window.visual.arch}</p>
       </div>
     </div>
-    <p className="muted">{t(windows ? "update.hint" : "ui.installerHint")}</p>
+    <p className="muted">{t(windows ? busy ? "update.gameActive" : "update.hint" : "ui.installerHint")}</p>
     {error && <p className="error" role="alert">{t("ui.checkFailed")}</p>}
     {installFailed && <p className="error" role="alert">{t("ui.installFailed")}</p>}
     <div className="row update-actions">
-      {state?.available ? <button className="btn primary" disabled={busy || !!working} onClick={() => act("install")}>
+      {windows && updateNow && (!state?.available || state.newer) ?
+        <button className="btn primary" disabled={busy || !!working} onClick={() => updateNow(state?.version ?? undefined)}>
+          <Icon name="download" size={16}/>{t('update.install')}
+        </button> : state?.available ? <button className="btn primary" disabled={busy || !!working} onClick={() => act("install")}>
         <Icon name="download" size={16}/>{t(working === "install" ? "ui.preparingUpdate" : windows ? "update.install" : "ui.getInstaller")}
       </button> : <button className="btn primary" disabled={!!working} onClick={() => act("check")}>
         {working === "check" ? <i className="spinner"/> : <Icon name="refresh" size={16}/>}{t(working === "check" ? "update.checking" : "update.check")}
       </button>}
-      {windows ? <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest/download/Visual-Client-Windows-Setup.exe")}>{t("ui.downloadSetup")} ↗</button>
-        : <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>}
+      {!windows && <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>}
     </div>
     {windows && <>
       <div className="row section-title"><b className="grow">{t('update.older')}</b>

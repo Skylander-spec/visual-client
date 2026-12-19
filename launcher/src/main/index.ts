@@ -14,7 +14,10 @@ import { panoramaFaces } from './panorama'
 import { clientPreferences, saveClientPreferences } from './client-preferences'
 import * as cosmetics from './cosmetics'
 import { getSettings, saveSettings } from './settings'
-import { checkForUpdate, checkGithub, updateState, applyUpdate, hasPending, beimBeenden, listeVersionen, holeVersion, installerDownload } from './updater'
+import {
+  checkForUpdate, checkGithub, checkLauncherUpdate, updateState, applyUpdate, hasPending, beimBeenden,
+  listeVersionen, holeVersion, installerDownload, setUpdateProgressListener
+} from './updater'
 import { toPayload } from './errors'
 import {
   initDiscord,
@@ -111,6 +114,9 @@ app.whenReady().then(() => {
   cosmetics.mitgelieferteCapes()
   registerIpc()
   createWindow()
+  setUpdateProgressListener(value => {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('update:progress', value)
+  })
 
   // Discord Rich Presence: Status an laufende Instanzen koppeln
   launch.setInstanceListener((count, last) => {
@@ -133,9 +139,9 @@ app.whenReady().then(() => {
     }
   }
   const upd = checkForUpdate()
-  if (upd.available) melden(upd.version)
+  if (upd.available && updateState().newer) melden(upd.version)
   void checkGithub().then((r) => {
-    if (r.available && r.version !== upd.version) melden(r.version)
+    if (r.available && r.version !== upd.version && updateState().newer) melden(r.version)
   })
 })
 
@@ -237,28 +243,31 @@ function registerIpc(): void {
   // Version + Selbst-Update
   ipcMain.handle('app:version', () => app.getVersion())
   ipcMain.handle('update:state', () => updateState())
-  ipcMain.handle('update:apply', async () => {
-    if (!updateState().available) return
+  ipcMain.handle('update:apply', async (_event, requested?: string) => {
+    if (!updateState().available) throw new Error('update.unavailable')
     if (process.platform !== 'win32') {
       const url = installerDownload()
       if (url) await shell.openExternal(url)
       return
     }
-    if (!(await applyUpdate(true))) throw new Error('update.prepareFailed')
+    if (launch.runningInstances() > 0) throw new Error('update.gameRunning')
+    if (!(await applyUpdate(true, requested))) throw new Error('update.prepareFailed')
     setImmediate(() => app.quit())
   })
   ipcMain.handle('update:onQuit', (_e, erlauben: boolean) => beimBeenden(erlauben))
   ipcMain.handle('update:versions', () => listeVersionen())
   ipcMain.handle('update:pick', async (event, version: string) => {
     const result = await holeVersion(version)
-    if (result.ok && !event.sender.isDestroyed()) event.sender.send('update:available', {version: result.version})
+    if (result.ok && !event.sender.isDestroyed()) {
+      // Older versions are applied explicitly from the history, never from the update banner.
+      event.sender.send('update:available', {version: updateState().newer ? result.version : null})
+    }
     return result
   })
-  ipcMain.handle('update:check', async (event) => {
-    checkForUpdate()
-    const result = await checkGithub()
-    if (result.available && !event.sender.isDestroyed()) event.sender.send('update:available', { version: result.version })
-    return { ...updateState(), failed: result.failed }
+  ipcMain.handle('update:check', async (event, readyVersion?: string) => {
+    const result = await checkLauncherUpdate(readyVersion)
+    if (result.newer && !event.sender.isDestroyed()) event.sender.send('update:available', { version: result.version })
+    return result
   })
 
   // App-Einstellungen (Discord Rich Presence)
