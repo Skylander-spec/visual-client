@@ -24,6 +24,8 @@ function verifyPackage(file, platform) {
     }
   }
   assert.ok(main.includes('Skylander-spec/visual-client'))
+  assert.doesNotMatch(main, /visual-client-update\.cmd|\bping(?:\.exe)?\s+[-/]n\s+\d/i)
+  assert.ok(main.includes('VISUAL_UPDATE_PLAN') && main.includes('UPDATE_TIMEOUT'), 'missing Windows updater')
   assert.ok(files.some(f=>/^out\/renderer\/assets\/sakura-.*\.png$/.test(f)))
   for (const resource of ['build/icon.png','build/visual.ico','out/renderer/index.html','out/renderer/licenses/HORIZON-LICENSE.txt']) assert.ok(read(resource).length)
   const rust = ['darwin-arm64','win32-x64'].includes(platform)

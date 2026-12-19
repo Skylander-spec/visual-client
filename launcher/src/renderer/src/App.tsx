@@ -33,6 +33,8 @@ export default function App(): JSX.Element {
   const [lang, setLangState] = useState<Lang>(getLang())
   const [chosen, setChosen] = useState(langChosen())
   const [update, setUpdate] = useState<string | null>(null)
+  const [preparingUpdate, setPreparingUpdate] = useState(false)
+  const [updateFailed, setUpdateFailed] = useState(false)
   const [version, setVersion] = useState('')
   const [appearance, setAppearance] = useState(loadAppearance)
   const [modsRequest, setModsRequest] = useState<{ tab: 'browse' | 'installed'; n: number }>({ tab: 'installed', n: 0 })
@@ -44,7 +46,8 @@ export default function App(): JSX.Element {
     setActiveId(cur => cur && list.some(p => p.id === cur) ? cur :
       selectLibraryProfiles(list, { query: '', loader: 'all', favoritesOnly: false, favorites: [], sort: 'recent' })[0]?.id ?? null)
   }, [])
-  const { start, activity, busy, instances, dismiss } = useGameStart(lang, reloadProfiles)
+  const { start, activity, busy: gameBusy, instances, dismiss } = useGameStart(lang, reloadProfiles)
+  const busy = gameBusy || preparingUpdate
   const reloadAccounts = useCallback(async () => {
     const [active, list] = await Promise.all([window.visual.auth.get(), window.visual.auth.list()])
     setAccount(active)
@@ -96,7 +99,14 @@ export default function App(): JSX.Element {
   const active = profiles.find(p => p.id === activeId) ?? null
   const windows = window.visual.platform === 'win32'
   const loggedIn = boot === 'ready' && chosen && !!account
-  const close = () => setModal(null)
+  const close = () => { setUpdateFailed(false); setModal(null) }
+  async function installUpdate() {
+    if (busy) return
+    setPreparingUpdate(true)
+    try { await window.visual.update.apply() }
+    catch { setUpdateFailed(windows); setModal('updates') }
+    finally { setPreparingUpdate(false) }
+  }
   const create = () => setModal('new')
   function select(id: string) {
     setActiveId(id)
@@ -117,11 +127,11 @@ export default function App(): JSX.Element {
       </Titlebar> : <Titlebar updates={() => setModal("updates")} available={!!update} version={version}/>}
       {update && <div className="updatebar">
         <Icon name="download" size={17}/><span className="grow">{t('update.available')} · <b>v{update}</b></span>
-        <button className="btn ghost" onClick={() => { void window.visual.update.onQuit(false); setUpdate(null) }}>{t('update.later')}</button>
-        {windows && <button className="btn" onClick={() => { void window.visual.update.onQuit(true); setUpdate(null) }}>{t("update.onClose")}</button>}
-        <button className="btn primary" disabled={busy} onClick={() => window.visual.update.apply().catch(() => setModal("updates"))}>{t(windows ? 'update.install' : 'ui.getInstaller')}</button>
+        <button className="btn ghost" disabled={preparingUpdate} onClick={() => { void window.visual.update.onQuit(false); setUpdate(null) }}>{t('update.later')}</button>
+        {windows && <button className="btn" disabled={preparingUpdate} onClick={() => { void window.visual.update.onQuit(true); setUpdate(null) }}>{t("update.onClose")}</button>}
+        <button className="btn primary" disabled={busy} onClick={installUpdate}>{t(preparingUpdate ? "ui.preparingUpdate" : windows ? 'update.install' : 'ui.getInstaller')}</button>
       </div>}
-      {modal === "updates" && <Suspense fallback={null}><UpdateDialog close={close} busy={busy}/></Suspense>}
+      {modal === "updates" && <Suspense fallback={null}><UpdateDialog close={close} busy={busy} failed={updateFailed}/></Suspense>}
       {boot === 'pending' ? loading : boot === 'failed' ?
         <div className="loading-view">{t('ui.bootError')}<button className="btn" onClick={init}>{t('ui.retry')}</button></div>
         : !chosen ? <LanguagePicker onPick={l => { changeLang(l); setChosen(true) }}/>

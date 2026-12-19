@@ -4,6 +4,7 @@ import crypto from 'crypto'
 import { app } from 'electron'
 import { spawn } from 'child_process'
 import { DATA_DIR } from './paths'
+import windowsUpdateWorker from './windows-update.cjs?raw'
 
 /**
  * Selbst-Update in zwei Stufen.
@@ -37,7 +38,8 @@ const REPO = 'Skylander-spec/visual-client'
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`
 
 let pendingVersion: string | null = null
-let applying = false
+let applying: Promise<boolean> | undefined
+let pendingHash: string | null = null
 let picking = false
 let pendingDownload: string | null = null
 
@@ -182,6 +184,7 @@ async function inDenKanal(rel: Release, version: string): Promise<boolean> {
     ohneAsar(() => fs.renameSync(teil, RELEASE_ASAR))
     pendingVersion = null
     fs.renameSync(manifest, RELEASE_JSON)
+    pendingHash = hash
   } finally {
     await Promise.all([teil, manifest].map(file => fs.promises.rm(file, {force:true}).catch(() => {})))
   }
@@ -217,7 +220,7 @@ export async function listeVersionen(): Promise<
  * eingespielt (jetzt neu starten oder beim Schliessen).
  */
 export async function holeVersion(version: string): Promise<{ ok: boolean; version?: string }> {
-  if (process.platform !== 'win32' || !app.isPackaged || picking || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false }
+  if (process.platform !== 'win32' || !app.isPackaged || applying || picking || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false }
   picking = true
   try {
     await inFlight
@@ -247,7 +250,7 @@ export async function holeVersion(version: string): Promise<{ ok: boolean; versi
 type UpdateCheck = { available: boolean; version?: string; failed?: boolean }
 let inFlight: Promise<UpdateCheck> | undefined
 export function checkGithub(): Promise<UpdateCheck> {
-  if (picking) return Promise.resolve({ available: !!pendingVersion, version: pendingVersion ?? undefined, failed: true })
+  if (applying || picking) return Promise.resolve({ available: !!pendingVersion, version: pendingVersion ?? undefined, failed: true })
   if (!inFlight) inFlight = fetchLatest().finally(() => { inFlight = undefined })
   return inFlight
 }
@@ -331,6 +334,7 @@ export function checkForUpdate(): { available: boolean; version?: string } {
       protokoll('Datei im Updatekanal ist unvollständig')
       return { available:false }
     }
+    pendingHash = latest.hash
     pendingVersion = latest.version
     protokoll(`Kanal hat ${latest.version}, installiert ist ${app.getVersion()}`)
     return { available: true, version: pendingVersion }
@@ -344,64 +348,72 @@ export function updateState(): { available: boolean; version: string | null; cur
   return { available: !!pendingVersion, version: pendingVersion, current: app.getVersion() }
 }
 
-/**
- * Wendet das Update an: wartet (in einem separaten Prozess) bis Visual
- * Client beendet ist, kopiert die neue app.asar über die installierte und
- * startet optional neu. Die app.asar selbst ist im Betrieb gesperrt, daher
- * die Swap-per-Batch-Lösung.
- */
-export function applyUpdate(relaunch: boolean): void {
-  protokoll(`Einspielen angefordert (ausstehend=${pendingVersion}, laeuft=${applying})`)
-  if (!pendingVersion || applying || !app.isPackaged) return
-  applying = true
-  const installedAsar = app.getAppPath() // …/resources/app.asar
-  const exe = app.getPath('exe')
-
-  if (process.platform === 'win32') {
-    const cmdFile = path.join(app.getPath('temp'), 'visual-client-update.cmd')
-    // Frueher wartete das Skript per tasklist darauf, dass "Visual Client.exe"
-    // aus der Prozessliste verschwindet. Diese Pruefung blieb haengen und das
-    // Update wurde nie eingespielt. Jetzt wird schlicht kopiert, bis es
-    // klappt: solange die App laeuft, ist die app.asar gesperrt und copy
-    // scheitert — danach gelingt es beim naechsten Versuch. Kein Abgleich
-    // von Prozessnamen, keine Abhaengigkeit von der Sprache des Systems.
-    const lines = [
-      '@echo off',
-      'for /L %%i in (1,1,90) do (',
-      `  copy /Y "${RELEASE_ASAR}" "${installedAsar}" >nul 2>&1 && goto fertig`,
-      '  ping -n 2 127.0.0.1 >nul',
-      ')',
-      ':fertig',
-      relaunch ? `start "" "${exe}"` : '',
-      'del "%~f0"'
-    ].filter(Boolean)
-    fs.writeFileSync(cmdFile, lines.join('\r\n'))
-    protokoll(`Skript geschrieben: ${cmdFile}`)
-    try {
-      spawn('cmd.exe', ['/c', cmdFile], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
-      }).unref()
-      protokoll('Skript gestartet — Kopie erfolgt nach dem Beenden')
-    } catch (err) {
-      protokoll(`Skript liess sich nicht starten: ${err instanceof Error ? err.message : err}`)
-    }
-    return
+// An application update is opt-in. The child confirms a verified, writable
+// replacement before we close the launcher. Concurrent clicks share one handoff.
+export function applyUpdate(relaunch: boolean): Promise<boolean> {
+  if (applying) return applying
+  if (process.platform !== 'win32' || !app.isPackaged || !pendingVersion || !pendingHash || picking) {
+    return Promise.resolve(false)
   }
+  const task = startWindowsUpdate(pendingHash, relaunch).catch(err => {
+    protokoll('Update konnte nicht vorbereitet werden: ' + (err instanceof Error ? err.message : 'unbekannt'))
+    return false
+  })
+  applying = task
+  void task.then(ok => {
+    if (!ok) {
+      applying = undefined
+      beimBeendenErlaubt = false
+    }
+  })
+  return task
+}
 
-  // macOS und Linux: dasselbe Prinzip als Shell-Skript. cmd.exe und tasklist
-  // gibt es dort nicht — ohne diesen Zweig liefe das Update ins Leere.
-  const shFile = path.join(app.getPath('temp'), 'visual-client-update.sh')
-  const script = [
-    '#!/bin/bash',
-    `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done`,
-    `cp -f "${RELEASE_ASAR}" "${installedAsar}"`,
-    relaunch ? `open -a "${exe.replace(/\/Contents\/MacOS\/.*$/, '')}" || "${exe}" &` : '',
-    'rm -f "$0"'
-  ].filter(Boolean)
-  fs.writeFileSync(shFile, script.join('\n'), { mode: 0o755 })
-  spawn('/bin/bash', [shFile], { detached: true, stdio: 'ignore' }).unref()
+function startWindowsUpdate(expected: string, relaunch: boolean): Promise<boolean> {
+  const installed = app.getAppPath()
+  const exe = app.getPath('exe')
+  const plan = JSON.stringify({source: RELEASE_ASAR, installed, expected, parent: process.pid, relaunch})
+  protokoll('Windows-Update wird vorbereitet')
+  return new Promise((resolve, reject) => {
+    // The program text comes exclusively from this build and is supplied on
+    // stdin. No executable files are created in a shared temporary folder.
+    const child = spawn(exe, ['-'], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1', VISUAL_UPDATE_PLAN: plan },
+      cwd: path.dirname(exe),
+      stdio: ['pipe', 'ignore', 'ignore', 'ipc'],
+      detached: true,
+      windowsHide: true,
+      shell: false
+    })
+    let done = false
+    const finish = (error?: Error): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (child.connected) child.disconnect()
+      child.unref()
+      if (error) reject(error)
+      else {
+        protokoll('Geprüftes Update bereit. Warte auf das Beenden des Launchers.')
+        resolve(true)
+      }
+    }
+    const timer = setTimeout(() => finish(new Error('Zeitüberschreitung bei der Vorbereitung')), 60_000)
+    child.on('error', finish)
+    child.once('exit', () => finish(new Error('Aktualisierung nicht vorbereitet')))
+    child.once('disconnect', () => finish(new Error('Aktualisierung abgebrochen')))
+    child.once('message', message => {
+      if (done) return
+      if (message !== 'staged' || !child.connected) {
+        finish(new Error('Unerwartete Antwort des Updaters'))
+        return
+      }
+      child.send('commit', error => finish(error ?? undefined))
+    })
+    if (!child.stdin) return finish(new Error('Updateprozess nicht verfügbar'))
+    child.stdin.on('error', finish)
+    child.stdin.end(windowsUpdateWorker)
+  })
 }
 
 /** Der Nutzer hat "Beim Schließen" gewählt - sonst wird nichts erzwungen. */
@@ -415,5 +427,5 @@ export function beimBeenden(erlauben: boolean): void {
 
 /** Ob beim Beenden eingespielt werden soll - nur nach ausdrücklicher Wahl. */
 export function hasPending(): boolean {
-  return !!pendingVersion && beimBeendenErlaubt
+  return !!applying || (!!pendingVersion && beimBeendenErlaubt)
 }

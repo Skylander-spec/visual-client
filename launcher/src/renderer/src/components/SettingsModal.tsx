@@ -92,16 +92,17 @@ export default function SettingsModal({ lang, onLang, onClose, appearance, chang
   </Modal>
 }
 
-export function UpdateDialog({ busy, close }: {busy:boolean; close:()=>void}) {
+export function UpdateDialog({ busy, close, failed }: {busy:boolean; close:()=>void; failed:boolean}) {
   const t = useT()
   return <Modal title={t("update.settings")} width={554} onClose={close}>
-    <div className="panel-page"><Updates busy={busy} checkOnOpen/></div>
+    <div className="panel-page"><Updates busy={busy} checkOnOpen={!failed} initialFailure={failed}/></div>
   </Modal>
 }
 
-function Updates({ busy, checkOnOpen = false }: { busy: boolean; checkOnOpen?: boolean }) {
+function Updates({ busy, checkOnOpen = false, initialFailure = false }: { busy: boolean; checkOnOpen?: boolean; initialFailure?: boolean }) {
   const t = useT()
   const lang = useLang()
+  const [installFailed, setInstallFailed] = useState(initialFailure)
   const api = window.visual.update
   const windows = window.visual.platform === 'win32'
   const [state, setState] = useState<Awaited<ReturnType<typeof api.state>>>()
@@ -118,6 +119,7 @@ function Updates({ busy, checkOnOpen = false }: { busy: boolean; checkOnOpen?: b
 
   async function act(action: 'history' | 'check' | 'pick' | 'install') {
     setError(false)
+    setInstallFailed(false)
     setWorking(action)
     try {
       if (action === 'install') { await api.apply() } else if (action === 'check') {
@@ -138,8 +140,10 @@ function Updates({ busy, checkOnOpen = false }: { busy: boolean; checkOnOpen?: b
         if (!(await api.pick(version)).ok) throw Error()
         setState(await api.state())
       }
-    } catch { setError(true) }
-    finally { setWorking(undefined) }
+    } catch {
+      if (windows && action === 'install') setInstallFailed(true)
+      else setError(true)
+    } finally { setWorking(undefined) }
   }
   return <>
     <div className="update-summary row">
@@ -153,13 +157,15 @@ function Updates({ busy, checkOnOpen = false }: { busy: boolean; checkOnOpen?: b
     </div>
     <p className="muted">{t(windows ? "update.hint" : "ui.installerHint")}</p>
     {error && <p className="error" role="alert">{t("ui.checkFailed")}</p>}
+    {installFailed && <p className="error" role="alert">{t("ui.installFailed")}</p>}
     <div className="row update-actions">
       {state?.available ? <button className="btn primary" disabled={busy || !!working} onClick={() => act("install")}>
-        <Icon name="download" size={16}/>{t(windows ? "update.install" : "ui.getInstaller")}
+        <Icon name="download" size={16}/>{t(working === "install" ? "ui.preparingUpdate" : windows ? "update.install" : "ui.getInstaller")}
       </button> : <button className="btn primary" disabled={!!working} onClick={() => act("check")}>
         {working === "check" ? <i className="spinner"/> : <Icon name="refresh" size={16}/>}{t(working === "check" ? "update.checking" : "update.check")}
       </button>}
-      <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>
+      {installFailed ? <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest/download/Visual-Client-Windows-Setup.exe")}>{t("ui.downloadSetup")} ↗</button>
+        : <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>}
     </div>
     {windows && <>
       <div className="row section-title"><b className="grow">{t('update.older')}</b>

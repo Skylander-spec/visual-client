@@ -11,6 +11,9 @@ export const LANGS: { id: Lang; label: string; flag: string }[] = [
 type Dict = Record<string, string>
 
 const de: Dict = {
+  "ui.preparingUpdate": "Update wird vorbereitet …",
+  "ui.installFailed": "Das Update konnte nicht vorbereitet werden. Dein Launcher bleibt geöffnet. Versuche es erneut oder lade den Windows-Installer herunter.",
+  "ui.downloadSetup": "Windows-Installer",
   "ui.updateNav": "Update",
   "ui.getInstaller": "Update herunterladen",
   "ui.installerHint": "Lade das Paket für dein Gerät herunter und öffne es nach dem Beenden des Launchers. Deine Profile bleiben erhalten.",
@@ -471,6 +474,9 @@ const de: Dict = {
 }
 
 const en: Dict = {
+  "ui.preparingUpdate": "Preparing update…",
+  "ui.installFailed": "The update could not be prepared. Your launcher stays open. Try again or download the Windows installer.",
+  "ui.downloadSetup": "Windows installer",
   "ui.updateNav": "Update",
   "ui.getInstaller": "Download update",
   "ui.installerHint": "Download the package for your device and open it after closing the launcher. Your profiles are kept.",
@@ -931,6 +937,9 @@ const en: Dict = {
 }
 
 const ru: Dict = {
+  "ui.preparingUpdate": "Подготовка обновления…",
+  "ui.installFailed": "Не удалось подготовить обновление. Лаунчер останется открытым. Повтори попытку или скачай установщик для Windows.",
+  "ui.downloadSetup": "Установщик Windows",
   "ui.updateNav": "Обновить",
   "ui.getInstaller": "Скачать обновление",
   "ui.installerHint": "Скачай пакет для своего устройства и открой его после закрытия лаунчера. Профили сохранятся.",

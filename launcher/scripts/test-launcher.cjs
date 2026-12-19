@@ -137,19 +137,21 @@ test('skin and cape imports never overwrite names or lose the active cape on a f
 })
 
 const digest = data => crypto.createHash('sha256').update(data).digest('hex')
-function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.10.0', bad, assets} = {}) {
+function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.10.0', bad, assets, spawn, parent=process.pid} = {}) {
   const dir = temporary(t)
-  const installed = path.join(dir,'installed.asar')
+  const installed = path.join(dir,'app.asar')
   const release = path.join(dir,'release')
   fs.writeFileSync(installed,'installed')
   const calls = []
   const payload = Buffer.alloc(131079,0x71)
   const files = assets ?? ['app.asar','latest.json']
   const api = moduleFor('main/updater',{
-    electron:{app:{isPackaged:true,getVersion:()=>current,getAppPath:()=>installed}},
+    './windows-update.cjs?raw':fs.readFileSync(path.join(__dirname,'../src/main/windows-update.cjs'),'utf8'),
+    electron:{app:{isPackaged:true,getVersion:()=>current,getAppPath:()=>installed,getPath:()=>process.execPath}},
+    child_process:{spawn:spawn ?? (()=>{throw Error('unexpected updater process')})},
     './paths':{DATA_DIR:dir}
   },{
-    process:{platform,arch},
+    setTimeout, clearTimeout, process:{platform,arch,pid:parent,env:process.env},
     fetch: async url => {
       calls.push(url)
       if (bad==='offline') throw Error('offline')
@@ -210,4 +212,124 @@ test('macOS and Linux offer only the matching installer, never a Windows ASAR', 
   const {api} = updater(t,{platform:'darwin',arch:'arm64',assets:['Visual-Client-macOS-x64.dmg']})
   assert.equal((await api.checkGithub()).failed,true)
   assert.equal(api.installerDownload(),null)
+})
+
+test('one shell-free updater waits for the parent, swaps the verified copy, and ignores duplicate clicks',async t=>{
+  const {spawn}=require('node:child_process')
+  const {once}=require('node:events')
+  const parent=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']})
+  const parentExit=once(parent,'exit')
+  t.after(()=>parent.stdin.end())
+  let launched=0, exit
+  const {api,installed,payload}=updater(t,{parent:parent.pid,spawn:(program,args,opts)=>{
+    launched++
+    assert.equal(program,process.execPath)
+    assert.equal(args.join(' '),'-')
+    assert.equal(opts.windowsHide,true)
+    assert.equal(opts.shell,false)
+    const worker=spawn(program,args,opts)
+    exit=once(worker,'exit')
+    return worker
+  }})
+  await api.checkGithub()
+  const first=api.applyUpdate(false)
+  assert.equal(first,api.applyUpdate(false))
+  assert.equal(await first,true)
+  assert.equal(launched,1)
+  assert.equal(fs.readFileSync(installed,'utf8'),'installed')
+  parent.stdin.end()
+  await parentExit
+  // The actual launcher unrefs the child. Keep a test handle open until its exit.
+  const alive=setInterval(()=>{},1000)
+  try { assert.equal((await exit)[0],0) } finally { clearInterval(alive) }
+  assert.deepEqual(fs.readFileSync(installed),payload)
+  assert.deepEqual(fs.readdirSync(path.dirname(installed)).sort(),['app.asar','release'])
+})
+
+test('damage after download and a failed helper start leave the old installation intact and allow a retry',async t=>{
+  const {spawn}=require('node:child_process')
+  let calls=0
+  const {api,installed,release}=updater(t,{spawn:(program,args,opts)=>{
+    if (++calls===1) throw Error('cannot start')
+    return spawn(program,args,opts)
+  }})
+  await api.checkGithub()
+  api.beimBeenden(true)
+  assert.equal(await api.applyUpdate(false),false)
+  assert.equal(api.hasPending(),false)
+  fs.writeFileSync(path.join(release,'app.asar'),'changed after validation')
+  assert.equal(await api.applyUpdate(false),false)
+  assert.equal(calls,2)
+  assert.equal(fs.readFileSync(installed,'utf8'),'installed')
+  assert.deepEqual(fs.readdirSync(path.dirname(installed)).sort(),['app.asar','release'])
+})
+
+async function runWorker(t,{locks=0,parentBusy=false,changed=false,relaunch=true}={}){
+  const root=temporary(t)
+  const installed=path.join(root,'app.asar')
+  const source=path.join(root,'release/app.asar')
+  fs.mkdirSync(path.dirname(source))
+  fs.writeFileSync(source,'verified')
+  fs.writeFileSync(installed,'original')
+  const proc=new (require('node:events').EventEmitter)()
+  let retries=0, swaps=0
+  const launches=[]
+  Object.assign(proc,{
+    connected:true,execPath:path.join(root,'Visual Client.exe'),
+    env:{ELECTRON_RUN_AS_NODE:'1',ELECTRON_NO_ASAR:'1',VISUAL_UPDATE_PLAN:JSON.stringify({
+      source,installed,expected:digest('verified'),parent:1234,relaunch
+    })},
+    send(value,callback){
+      assert.equal(value,'staged')
+      if(changed)fs.writeFileSync(installed,'different installation')
+      callback(null)
+      proc.emit('message','commit')
+    },
+    disconnect(){proc.connected=false},
+    kill(pid,signal){
+      assert.equal(pid,1234)
+      assert.equal(signal,0)
+      if(!parentBusy)throw Object.assign(Error(),{code:'ESRCH'})
+    }
+  })
+  const deps={
+    'node:fs':{...fs, renameSync(from,to){
+      if(swaps++ < locks)throw Object.assign(Error(),{code:'EBUSY'})
+      fs.renameSync(from,to)
+    }},
+    'node:timers/promises':{setTimeout:async ms=>{assert.equal(ms,250);retries++}},
+    'node:child_process':{spawn:(program,args,opts)=>{
+      launches.push({program,args,opts})
+      return {once(){},unref(){}}
+    }}
+  }
+  await vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/main/windows-update.cjs'),'utf8'),{
+    process:proc, setTimeout, clearTimeout, require:id=>deps[id]??require(id)
+  })
+  assert.equal(fs.readdirSync(root).some(n=>n.endsWith('.tmp')),false)
+  assert.equal(proc.connected,false)
+  return {installed:fs.readFileSync(installed,'utf8'),retries,swaps,launches,status:proc.exitCode||0}
+}
+
+test('temporary Windows locks use timers and relaunch only the actual client once',async t=>{
+  const {installed,retries,launches,status}=await runWorker(t,{locks:3})
+  assert.equal(status,0)
+  assert.equal(retries,3)
+  assert.equal(installed,'verified')
+  assert.equal(launches.length,1)
+  assert.equal(path.basename(launches[0].program),'Visual Client.exe')
+  assert.equal(launches[0].opts.shell,false)
+  assert.equal(launches[0].opts.env.ELECTRON_RUN_AS_NODE,undefined)
+  assert.equal(launches[0].opts.env.VISUAL_UPDATE_PLAN,undefined)
+})
+
+test('permanent locks, a running parent or a concurrent reinstall never overwrite or relaunch',async t=>{
+  for(const opts of [{locks:Infinity},{parentBusy:true},{changed:true}]){
+    const r=await runWorker(t,opts)
+    assert.equal(r.status,1)
+    assert.equal(r.launches.length,0)
+    assert.equal(r.installed,opts.changed?'different installation':'original')
+    assert.equal(r.retries,opts.changed?0:120)
+    assert.ok(r.swaps<=120)
+  }
 })

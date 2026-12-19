@@ -139,10 +139,10 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('window-all-closed', () => {
+app.on('window-all-closed', async () => {
   stopDiscord()
   // Ausstehendes Update beim Schließen einspielen (nächstes Öffnen = neu)
-  if (hasPending()) applyUpdate(false)
+  if (hasPending()) await applyUpdate(false)
   app.quit()
 })
 
@@ -244,8 +244,8 @@ function registerIpc(): void {
       if (url) await shell.openExternal(url)
       return
     }
-    applyUpdate(true)
-    setTimeout(() => app.quit(), 300)
+    if (!(await applyUpdate(true))) throw new Error('update.prepareFailed')
+    setImmediate(() => app.quit())
   })
   ipcMain.handle('update:onQuit', (_e, erlauben: boolean) => beimBeenden(erlauben))
   ipcMain.handle('update:versions', () => listeVersionen())
