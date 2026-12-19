@@ -149,7 +149,7 @@ export default function App(): JSX.Element {
                     onSelect={p => { select(p.id); navigate('home') }}
                     onPlay={p => { select(p.id); navigate('home'); start(p) }} busy={busy}
                     onMods={id => { select(id); navigate('mods','installed') }}/>
-                : page === 'mods' ? <Mods profiles={profiles} active={active} onSelect={select} onChanged={reloadProfiles} request={modsRequest}/>
+                : page === 'mods' ? <Mods key={active?.id} profiles={profiles} active={active} onSelect={select} onChanged={reloadProfiles} request={modsRequest}/>
                 : page === 'skins' ? <Skins key={account.id} account={account} animate={appearance.animatedSkin && !motionPaused && !modal}/>
                 : <Cosmetics running={busy || instances > 0}/>}
               </div>

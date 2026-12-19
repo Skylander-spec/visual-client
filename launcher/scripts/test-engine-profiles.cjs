@@ -34,6 +34,9 @@ test('legacy profiles remain Java without migrating their files', () => {
 test('new, edited and duplicated Java profiles ignore stale automatic installation preferences', () => {
   const legacy = { name: 'Old', id: 'legacy', autoVisuals: true, loader: 'fabric', mcVersion: '1.21.11', mods: [{ fileName: 'kept.jar' }] }
   const f = fixture([legacy])
+  assert.equal(f.api.listProfiles()[0].autoVisuals, false)
+  assert.equal(f.api.getProfile(legacy.id).autoVisuals, false)
+  assert.equal(f.writes(), 0)
   const copy = f.api.duplicateProfile(legacy.id)
   assert.equal(copy.autoVisuals, false)
   assert.equal(copy.mods[0].fileName, 'kept.jar')

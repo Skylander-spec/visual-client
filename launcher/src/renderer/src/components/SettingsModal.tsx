@@ -164,7 +164,7 @@ function Updates({ busy, checkOnOpen = false, initialFailure = false }: { busy: 
       </button> : <button className="btn primary" disabled={!!working} onClick={() => act("check")}>
         {working === "check" ? <i className="spinner"/> : <Icon name="refresh" size={16}/>}{t(working === "check" ? "update.checking" : "update.check")}
       </button>}
-      {installFailed ? <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest/download/Visual-Client-Windows-Setup.exe")}>{t("ui.downloadSetup")} ↗</button>
+      {windows ? <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest/download/Visual-Client-Windows-Setup.exe")}>{t("ui.downloadSetup")} ↗</button>
         : <button className="btn ghost" onClick={() => window.visual.openExternal("https://github.com/Skylander-spec/visual-client/releases/latest")}>{t("ui.newRelease")} ↗</button>}
     </div>
     {windows && <>

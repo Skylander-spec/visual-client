@@ -41,7 +41,10 @@ export interface Profile {
 
 function readAll(): Profile[] {
   try {
-    return JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8'))
+    const profiles: Profile[] = JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8'))
+    // Older launchers opted every Fabric profile in. Reading a profile must
+    // never reactivate that flag, or rewrite the user's files on startup.
+    return profiles.map(profile => ({ ...profile, autoVisuals: false }))
   } catch {
     return []
   }

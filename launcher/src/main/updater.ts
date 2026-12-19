@@ -36,6 +36,7 @@ const RELEASE_JSON = path.join(RELEASE_DIR, 'latest.json')
 /** Oeffentliches Repo — bewusst ohne Token, der Feed ist frei lesbar. */
 const REPO = 'Skylander-spec/visual-client'
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`
+const RELEASES = `https://github.com/${REPO}/releases`
 
 let pendingVersion: string | null = null
 let applying: Promise<boolean> | undefined
@@ -120,7 +121,18 @@ async function holen(url: string, ms: number): Promise<Response> {
  * ueber die Installation.
  */
 async function vonGithub(): Promise<boolean> {
-  const rel = (await (await holen(RELEASE_API, 10_000)).json()) as Release
+  let rel: Release
+  try {
+    rel = (await (await holen(RELEASE_API, 10_000)).json()) as Release
+  } catch (error) {
+    if (process.platform !== 'win32') throw error
+    // The public API can be rate limited even when release downloads work.
+    // Pin the ASAR to the validated version, never follow a URL from the manifest.
+    protokoll('GitHub-API nicht erreichbar. Prüfe den direkten Windows-Download.')
+    const { version, hash } = await readManifest(RELEASES + '/latest/download/latest.json')
+    if (!istNeuer(version, app.getVersion()) || (pendingVersion && !istNeuer(version, pendingVersion))) return false
+    return cacheWindowsUpdate(RELEASES + '/download/v' + version + '/app.asar', version, hash)
+  }
   if (rel.draft || rel.prerelease) {
     protokoll(`Release ${rel.tag_name} ist Entwurf/Vorab — uebersprungen`)
     return false
@@ -129,11 +141,11 @@ async function vonGithub(): Promise<boolean> {
   const laufend = app.getVersion()
   protokoll(`Release ${version} gefunden, laufend ${laufend}`)
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Ungültige Release-Version')
-  if (!istNeuer(version, laufend) || pendingVersion === version) return false
+  if (!istNeuer(version, laufend) || (pendingVersion && !istNeuer(version, pendingVersion))) return false
   if (process.platform !== 'win32') {
     const name = desktopPackage()
     if (!name || !rel.assets?.some(a => a.name === name)) throw new Error('Kein passendes Installationspaket')
-    pendingDownload = 'https://github.com/' + REPO + '/releases/download/v' + version + '/' + name
+    pendingDownload = RELEASES + '/download/v' + version + '/' + name
     pendingVersion = version
     return false
   }
@@ -150,20 +162,27 @@ async function inDenKanal(rel: Release, version: string): Promise<boolean> {
   const meta = rel.assets?.find((a) => a.name === 'latest.json')
   if (!asar || !meta) throw new Error('app.asar oder latest.json fehlt im Release')
 
-  const beschreibung = (await (await holen(meta.browser_download_url, 10_000)).json()) as {
-    version?: string
-    hash?: string
-  }
-  if (beschreibung.version !== version || !/^[a-f0-9]{64}$/.test(beschreibung.hash ?? '')) {
+  const info = await readManifest(meta.browser_download_url)
+  if (info.version !== version) throw new Error('Falsche Update-Version')
+  return cacheWindowsUpdate(asar.browser_download_url, version, info.hash)
+}
+
+async function readManifest(url: string): Promise<{version: string; hash: string}> {
+  const info = await (await holen(url, 10_000)).json() as {version?: unknown; hash?: unknown}
+  if (typeof info?.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(info.version) ||
+      typeof info.hash !== 'string' || !/^[a-f0-9]{64}$/.test(info.hash)) {
     throw new Error('Unvollständige Update-Metadaten')
   }
+  return { version: info.version, hash: info.hash }
+}
 
+async function cacheWindowsUpdate(url: string, version: string, expected: string): Promise<boolean> {
   fs.mkdirSync(RELEASE_DIR, { recursive: true })
   const teil = RELEASE_ASAR + '.' + crypto.randomUUID() + '.teil'
   const manifest = teil + '.json'
   const digest = crypto.createHash('sha256')
   try {
-    const res = await holen(asar.browser_download_url, 300_000)
+    const res = await holen(url, 300_000)
     if (!res.body) throw new Error('Leerer Update-Download')
     const reader = res.body.getReader()
     const output = await fs.promises.open(teil, 'wx')
@@ -179,7 +198,7 @@ async function inDenKanal(rel: Release, version: string): Promise<boolean> {
       await output.close()
     }
     const hash = digest.digest('hex')
-    if (hash !== beschreibung.hash) throw new Error('Prüfsumme des Downloads stimmt nicht')
+    if (hash !== expected) throw new Error('Prüfsumme des Downloads stimmt nicht')
     await fs.promises.writeFile(manifest, JSON.stringify({ version, hash, source: REPO }, null, 2))
     ohneAsar(() => fs.renameSync(teil, RELEASE_ASAR))
     pendingVersion = null

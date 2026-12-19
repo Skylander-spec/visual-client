@@ -137,7 +137,7 @@ test('skin and cape imports never overwrite names or lose the active cape on a f
 })
 
 const digest = data => crypto.createHash('sha256').update(data).digest('hex')
-function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.10.0', bad, assets, spawn, parent=process.pid} = {}) {
+function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.10.0', bad, apiStatus, assets, spawn, parent=process.pid} = {}) {
   const dir = temporary(t)
   const installed = path.join(dir,'app.asar')
   const release = path.join(dir,'release')
@@ -155,6 +155,7 @@ function updater(t, {platform='win32', arch='x64', current='1.9.22', version='1.
     fetch: async url => {
       calls.push(url)
       if (bad==='offline') throw Error('offline')
+      if (apiStatus && url.startsWith('https://api.github.com/')) return new Response('unavailable',{status:apiStatus})
       if (url.endsWith('latest.json')) return Response.json({version:bad==='version'?'1.10.1':version,hash:digest(payload)})
       if (url.endsWith('app.asar')) return new Response(bad==='digest'?'truncated':payload)
       return Response.json({tag_name:'v'+version,assets:files.map(name=>({name,browser_download_url:'https://github.com/Skylander-spec/visual-client/releases/download/v'+version+'/'+name}))})
@@ -181,6 +182,41 @@ test('a 1.9.22 update streams exactly one ASAR, stays opt-in and does not redown
   fs.writeFileSync(path.join(release,'app.asar'),'damaged')
   assert.equal(api.checkForUpdate().available,false)
   assert.equal(api.updateState().available,false)
+})
+
+test('Windows can get a pinned update from the official download when the API is unavailable', async t=>{
+  for (const apiStatus of [403,429,503]) {
+    const {api,calls,installed,payload,release}=updater(t,{apiStatus,version:'1.10.2'})
+    const [a,b]=await Promise.all([api.checkGithub(),api.checkGithub()])
+    assert.ok(a.available && b.available)
+    assert.equal(a.version,'1.10.2')
+    assert.deepEqual(calls,[
+      'https://api.github.com/repos/Skylander-spec/visual-client/releases/latest',
+      'https://github.com/Skylander-spec/visual-client/releases/latest/download/latest.json',
+      'https://github.com/Skylander-spec/visual-client/releases/download/v1.10.2/app.asar'
+    ])
+    assert.deepEqual(fs.readFileSync(path.join(release,'app.asar')),payload)
+    assert.equal(fs.readFileSync(installed,'utf8'),'installed')
+    assert.equal(api.hasPending(),false)
+    await api.checkGithub()
+    assert.equal(calls.filter(u=>u.endsWith('.asar')).length,1)
+  }
+})
+
+test('direct updates respect current versions and reject invalid metadata or broken files',async t=>{
+  for (const opts of [{version:'1/../../2'}, {bad:'digest'}, {platform:'darwin'}, {platform:'linux'}]) {
+    const {api,installed,calls,release}=updater(t,{apiStatus:429,...opts})
+    assert.equal((await api.checkGithub()).failed,true)
+    assert.equal(api.updateState().available,false)
+    assert.deepEqual(fs.readdirSync(release),['updater.log'])
+    assert.equal(fs.readFileSync(installed,'utf8'),'installed')
+    assert.equal(calls.length,opts.platform?1:opts.bad?3:2)
+  }
+  const {api,calls}=updater(t,{apiStatus:403,current:'1.10.2',version:'1.10.1'})
+  const state=await api.checkGithub()
+  assert.equal(state.available,false)
+  assert.ok(!state.failed)
+  assert.equal(calls.length,2)
 })
 
 test('broken release metadata, interrupted downloads and missing files cannot be reported as current', async t=>{

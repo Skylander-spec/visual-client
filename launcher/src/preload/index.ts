@@ -59,8 +59,8 @@ const api = {
       sort?: string
       category?: string
     }) => ipcRenderer.invoke('mods:search', opts),
-    install: (profileId: string, projectId: string, kind?: string) =>
-      ipcRenderer.invoke('mods:install', profileId, projectId, kind),
+    install: (profileId: string, projectId: string, kind?: string, replaceFile?: string) =>
+      ipcRenderer.invoke('mods:install', profileId, projectId, kind, replaceFile),
     uninstall: (profileId: string, projectId: string) =>
       ipcRenderer.invoke('mods:uninstall', profileId, projectId),
     updates: (profileId: string) => ipcRenderer.invoke('mods:updates', profileId),

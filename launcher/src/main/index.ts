@@ -275,8 +275,8 @@ function registerIpc(): void {
 
   // Modrinth
   ipcMain.handle('mods:search', (_e, opts: modrinth.SearchOpts) => modrinth.searchMods(opts))
-  ipcMain.handle('mods:install', (_e, profileId: string, projectId: string, kind?: string) =>
-    modrinth.installMod(profileId, projectId, (kind as modrinth.ProjectType) ?? 'mod')
+  ipcMain.handle('mods:install', (_e, profileId: string, projectId: string, kind?: string, replaceFile?: string) =>
+    modrinth.installMod(profileId, projectId, (kind as modrinth.ProjectType) ?? 'mod', replaceFile)
   )
   ipcMain.handle('mods:uninstall', (_e, profileId: string, projectId: string) =>
     modrinth.uninstallMod(profileId, projectId)

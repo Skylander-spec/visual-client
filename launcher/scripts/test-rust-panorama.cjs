@@ -201,6 +201,100 @@ test('explicit installation retrieves only selected file and reports other requi
   assert.equal(profile.mods.length, 1)
 })
 
+function managedContentFixture(t) {
+  const root = temp(t)
+  const mods = path.join(root, 'mods')
+  fs.mkdirSync(mods)
+  const record = (projectId, fileName, kind = 'mod') =>
+    ({ name: projectId, projectId, fileName, kind, versionId: 'old' })
+  const profile = { id: 'legacy', autoVisuals: true, loader: 'fabric', mcVersion: '1.21.11', mods: [
+    record('removed', 'removed.jar'), record('disabled', 'off.jar'),
+    record('alias', 'kept.jar'), record('kept', 'kept.jar'),
+    record('other-kind', 'kept.jar', 'shader')
+  ] }
+  for (const file of ['kept.jar', 'off.jar.disabled', 'manual.jar']) fs.writeFileSync(path.join(mods, file), 'existing')
+  const calls = []
+  const hooks = {}
+  const api = load('modrinth.ts', {
+    './paths': { instanceDir: () => root },
+    './profiles': { getProfile: () => profile, updateMods: (_, items) => { profile.mods = items } },
+    './errors': { VError: Error }
+  }, {
+    AbortController, setTimeout, clearTimeout, fetch: async url => {
+      calls.push(url)
+      if (url.includes('/version?')) return Response.json([{
+        id: 'new', version_number: '2', files: [{ url: 'https://example.invalid/new.jar', filename: 'new.jar', primary: true }],
+        dependencies: ['disabled', 'removed'].map(project_id => ({ dependency_type: 'required', project_id }))
+      }])
+      if (url === 'https://example.invalid/new.jar') {
+        hooks.download?.()
+        return new Response('fresh')
+      }
+      hooks.metadata?.()
+      return Response.json({ title: 'selected file' })
+    }
+  })
+  return { api, mods, profile, calls, hooks, list: () => fs.readdirSync(mods).sort() }
+}
+
+test('legacy entries never count as installed unless the file exists, and checking updates only visits active files once', async t => {
+  const { api, calls, list, profile } = managedContentFixture(t)
+  const before = JSON.stringify(profile)
+  const rows = api.listInstalledContent('legacy')
+  assert.equal(rows.length, 3)
+  assert.deepEqual([...rows.find(x => x.fileName === 'kept.jar').projectIds], ['alias', 'kept'])
+  assert.equal(rows.find(x => x.fileName === 'off.jar.disabled').enabled, false)
+  assert.equal(rows.find(x => x.fileName === 'manual.jar').projectId, undefined)
+  assert.equal(calls.length, 0)
+  const matches = await api.checkUpdates('legacy')
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].projectId, 'kept')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /\/project\/kept\/version\?/)
+  assert.equal(JSON.stringify(profile), before)
+  assert.deepEqual(list(), ['kept.jar', 'manual.jar', 'off.jar.disabled'])
+})
+
+test('repair cannot request missing, disabled, manually added or mismatched files', async t => {
+  const { api, calls, list } = managedContentFixture(t)
+  for (const [id, file] of [['removed','removed.jar'], ['disabled','off.jar'], ['disabled','off.jar.disabled'],
+    ['manual','manual.jar'], ['removed','kept.jar'], ['other-kind','kept.jar']]) {
+    await assert.rejects(api.installMod('legacy', id, 'mod', file), /error.contentChanged/)
+  }
+  assert.equal(calls.length, 0)
+  assert.deepEqual(list(), ['kept.jar', 'manual.jar', 'off.jar.disabled'])
+})
+
+test('repair only downloads the selected active file and reports dependencies without adding them', async t => {
+  const { api, calls, list, mods } = managedContentFixture(t)
+  const result = await api.installMod('legacy', 'kept', 'mod', 'kept.jar')
+  assert.deepEqual([...result.missingDependencies], ['disabled', 'removed'])
+  assert.equal(calls.length, 3)
+  assert.deepEqual(list(), ['manual.jar', 'new.jar', 'off.jar.disabled'])
+  assert.equal(fs.readFileSync(path.join(mods, 'new.jar'), 'utf8'), 'fresh')
+  assert.equal(fs.readFileSync(path.join(mods, 'off.jar.disabled'), 'utf8'), 'existing')
+})
+
+test('a removal before transfer or a toggle during transfer wins over a repair', async t => {
+  for (const phase of ['metadata', 'download']) {
+    const { api, mods, calls, hooks, list } = managedContentFixture(t)
+    const source = path.join(mods, 'kept.jar')
+    hooks[phase] = () => phase === 'metadata' ? fs.unlinkSync(source) : fs.renameSync(source, source + '.disabled')
+    await assert.rejects(api.installMod('legacy', 'kept', 'mod', 'kept.jar'), /error.contentChanged/)
+    assert.equal(calls.filter(url => url.endsWith('.jar')).length, phase === 'metadata' ? 0 : 1)
+    assert.deepEqual(list(), phase === 'metadata' ? ['manual.jar', 'off.jar.disabled'] :
+      ['kept.jar.disabled', 'manual.jar', 'off.jar.disabled'])
+  }
+})
+
+test('disabled files are removed by their actual filename and aliases stay scoped to the correct folder', t => {
+  const { api, profile, list } = managedContentFixture(t)
+  api.removeContentFile('legacy', 'mod', 'off.jar.disabled')
+  api.removeContentFile('legacy', 'mod', 'kept.jar')
+  assert.deepEqual(list(), ['manual.jar'])
+  assert.deepEqual(profile.mods.map(mod => mod.projectId), ['removed', 'other-kind'])
+})
+
 test('updating a Java mod replaces the active jar only after a successful download', async t => {
   const root = temp(t);
   const modsDir = path.join(root, 'mods');

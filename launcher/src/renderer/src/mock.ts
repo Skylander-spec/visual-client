@@ -158,12 +158,12 @@ export function installMockApi(): void {
         return { discordEnabled: localStorage.getItem('mock-discord') !== '0' }
       }
     },
-    appVersion: async () => '1.10.1-dev',
+    appVersion: async () => '1.10.2-dev',
     update: {
-      state: async () => ({ available: false, version: null, current: '1.10.1-dev' }),
+      state: async () => ({ available: false, version: null, current: '1.10.2-dev' }),
       apply: async () => {},
       onQuit: async () => {},
-      check: async () => ({ available: false, version: null, current: '1.10.1-dev' }),
+      check: async () => ({ available: false, version: null, current: '1.10.2-dev' }),
       versions: async () => [],
       pick: async () => ({ ok: false }),
       onAvailable: () => () => {}

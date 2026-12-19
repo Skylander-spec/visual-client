@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorText } from '../lib/fehler'
-import type { Loader, Profile, ProjectType } from '../env'
+import type { InstalledItem, Loader, Profile } from '../env'
 import { LOADERS, loaderInfo } from '../lib/loaders'
 import { scenes } from '../lib/appearance'
 import Modal from './Modal'
 import { useLang, useT } from '../lib/i18n'
-import { Confirm, Search, Switch } from './Controls'
+import { Search, Switch } from './Controls'
 import { ProfileArt } from './ProfileArt'
 import Icon from './LauncherIcon'
 
@@ -52,7 +52,9 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
   const [fullscreen, setFullscreen] = useState(profile?.fullscreen ?? false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [confirm, setConfirm] = useState(false)
+  const [choices, setChoices] = useState<InstalledItem[] | null>(null)
+  const [selection, setSelection] = useState('')
+  const [revision, setRevision] = useState(0)
   const [repairing, setRepairing] = useState(false)
   const [message, setMessage] = useState('')
   const version = rust ? '26.3' : mcVersion
@@ -75,6 +77,19 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
     void window.visual.profiles.systemRamMb().then(x => setSysRam(Math.max(1024, Math.floor(x/512)*512))).catch(() => {})
   }, [engine, loadVersions])
   useEffect(() => { if (!profile && engine) nameInput.current?.focus() }, [profile, engine])
+  useEffect(() => {
+    if (tab !== 'files' || !profile || rust) return
+    let active = true
+    setSelection('')
+    setChoices(null)
+    window.visual.mods.installed(profile.id).then(items => {
+      if (active) setChoices(items.filter(item => item.enabled && item.projectId))
+    }).catch(e => {
+      if (active) { setChoices([]); setError(errorText(e, t)) }
+    })
+    return () => { active = false }
+  }, [tab, profile?.id, rust, revision, lang])
+  const selected = choices?.find(item => item.kind + '/' + item.fileName === selection)
   const shown = [...new Set([mcVersion, ...versions])].filter(v => v.includes(query.trim()))
   const openVersion = profile && (profile.mcVersion !== version || profile.loader !== loader)
   async function save(prepareAfter = false) {
@@ -101,23 +116,17 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
   }
 
   async function repair() {
-    if (!profile || locked || busy) return
-    setConfirm(false)
+    if (!profile || locked || busy || openVersion || !selected?.projectId) return
     setRepairing(true)
     setError('')
-    let ok = 0
+    setMessage('')
     try {
-      for (const [i, mod] of profile.mods.entries()) {
-        setMessage((i+1) + '/' + profile.mods.length + ' · ' + mod.name)
-        try {
-          await window.visual.mods.install(profile.id, mod.projectId, (mod.kind ?? 'mod') as ProjectType)
-          ok++
-        } catch { /* Continue with the remaining files and report the total. */ }
-      }
-      setMessage(t('pset.repairDone', { ok, gesamt: profile.mods.length }))
+      const item = await window.visual.mods.install(profile.id, selected.projectId, selected.kind, selected.fileName)
+      setMessage(t('manual.installed', { name: item.name }) + (item.missingDependencies?.length
+        ? ' ' + t('manual.required', { names: item.missingDependencies.join(', ') }) : ''))
       await onSaved()
     } catch (e) { setError(errorText(e,t)) }
-    finally { setRepairing(false) }
+    finally { setRepairing(false); setRevision(value => value + 1) }
   }
   const chooseEngine = () => { setTab('general'); setEngine(undefined); setError('') }
   return <Modal title={profile ? t('pset.title') : engine ? t('ui.create') + ' · ' + (rust ? 'Rust Beta' : 'Java') : t('engine.choose')}
@@ -225,18 +234,24 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
           <h3>{t('settings.storage')}</h3>
           <button className="btn" onClick={() => window.visual.profiles.openFolder(profile.id)}><Icon name="folder" size={17}/>{t('profiles.openFolder')}</button>
           <p className="sub">{t('manual.only')}</p>
-          {!!profile.mods.length && <>
+          {!rust && <>
             <h3>{t('pset.repairTitle')}</h3>
             <p className="sub">{t('pset.repairDesc')}</p>
-            <button className="btn" disabled={locked || busy || !!openVersion} onClick={() => setConfirm(true)}>
-              <Icon name="download" size={16}/>{t('manual.redownload')} ({profile.mods.length})</button>
+            <label className="field">{t('manual.choose')}
+              <select className="full" value={selection} disabled={locked || busy || !!openVersion || !choices?.length}
+                onChange={e => { setSelection(e.target.value); setMessage(''); setError('') }}>
+                <option value="">{t(choices === null ? 'common.loading' : choices.length ? 'manual.choose' : 'manual.empty')}</option>
+                {choices?.map(item => <option key={item.kind + '/' + item.fileName} value={item.kind + '/' + item.fileName}>
+                  {item.name} · {item.fileName}
+                </option>)}
+              </select>
+            </label>
+            <button className="btn" disabled={locked || busy || !!openVersion || !selected} onClick={repair}>
+              <Icon name="download" size={16}/>{t(repairing ? 'common.loading' : 'manual.redownload')}</button>
             <p className="muted" role="status">{message}</p>
           </>}
         </>}
       </section>
-      {confirm && profile && <Confirm title={t('pset.repairTitle')} confirm={t('manual.redownload')} onConfirm={repair} onClose={() => setConfirm(false)}>
-        {t('manual.confirm', { n: profile.mods.length })}
-      </Confirm>}
     </div>}
   </Modal>
 }

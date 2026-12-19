@@ -23,6 +23,7 @@ export interface InstalledItem {
   fileName: string
   kind: ProjectType
   projectId?: string
+  projectIds?: string[]
   iconUrl?: string
   enabled: boolean
 }
@@ -67,6 +68,7 @@ export interface SearchOpts {
 
 export interface SearchHit {
   project_id: string
+  slug?: string
   title: string
   description: string
   icon_url: string | null
@@ -122,7 +124,7 @@ declare global {
       }
       mods: {
         search(opts: SearchOpts): Promise<{ hits: SearchHit[]; total_hits: number }>
-        install(profileId: string, projectId: string, kind?: ProjectType): Promise<InstalledMod & { missingDependencies?: string[] }>
+        install(profileId: string, projectId: string, kind?: ProjectType, replaceFile?: string): Promise<InstalledMod & { missingDependencies?: string[] }>
         uninstall(profileId: string, projectId: string): Promise<void>
         updates(profileId: string): Promise<UpdateInfo[]>
         importMrpack(profileId: string): Promise<number>

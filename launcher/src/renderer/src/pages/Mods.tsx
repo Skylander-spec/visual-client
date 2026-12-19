@@ -191,12 +191,19 @@ export default function Mods({
 
   const reloadInstalled = useCallback(async () => {
     if (!active || active.engine === 'horizon') return
-    setInstalled(await window.visual.mods.installed(active.id))
+    try {
+      setInstalled(await window.visual.mods.installed(active.id))
+    } catch (error) {
+      setInstalled([])
+      setMsg(errorText(error, t))
+    }
   }, [active?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    reloadInstalled()
-  }, [reloadInstalled, active?.mods.length])
+    void reloadInstalled()
+    window.addEventListener('focus', reloadInstalled)
+    return () => window.removeEventListener('focus', reloadInstalled)
+  }, [reloadInstalled, active?.mods.length, tab])
 
   const search = useCallback(
     async (q: string, off = 0) => {
@@ -240,38 +247,39 @@ export default function Mods({
 
   const modsAllowed = loaderInfo(active.loader).mods
   if (active.engine === 'horizon') return <RustMods key={active.id} active={active} profiles={profiles} onSelect={onSelect} />
-  const installedIds = new Set(active.mods.map((m) => m.projectId))
+  const installedById = new Map<string, InstalledItem>()
+  for (const item of installed) {
+    if (item.kind !== contentType || !item.projectId) continue
+    for (const id of item.projectIds ?? [item.projectId]) installedById.set(id, item)
+  }
 
-  async function install(projectId: string, kind = contentType): Promise<void> {
+  async function install(projectId: string, kind = contentType, replaceFile?: string): Promise<void> {
     setBusy(projectId)
     setMsg('')
     try {
-      const mod = await window.visual.mods.install(active!.id, projectId, kind)
+      const mod = await window.visual.mods.install(active!.id, projectId, kind, replaceFile)
       setMsg(t('manual.installed', { name: mod.name }) + (mod.missingDependencies?.length
         ? ' ' + t('manual.required', { names: mod.missingDependencies.join(', ') }) : ''))
       onChanged()
-      reloadInstalled()
+      setUpdates(null)
     } catch (e) {
       setMsg(errorText(e, t))
     } finally {
+      void reloadInstalled()
       setBusy(null)
     }
   }
 
-  async function uninstall(projectId: string): Promise<void> {
-    await window.visual.mods.uninstall(active!.id, projectId)
-    onChanged()
-    reloadInstalled()
-  }
-
   async function removeFile(item: InstalledItem): Promise<void> {
     await window.visual.mods.removeFile(active!.id, item.kind, item.fileName)
+    setUpdates(null)
     onChanged()
     reloadInstalled()
   }
 
   async function toggleFile(item: InstalledItem): Promise<void> {
     await window.visual.mods.toggleFile(active!.id, item.kind, item.fileName)
+    setUpdates(null)
     reloadInstalled()
   }
 
@@ -395,15 +403,15 @@ export default function Mods({
                           </div>
                           <div className="muted">{item.fileName}</div>
                         </div>
-                        {upd && item.projectId && (
+                        {upd && item.projectId && item.enabled && (
                           <button
                             className="btn primary"
                             onClick={() => {
-                              install(item.projectId!, item.kind)
+                              install(item.projectId!, item.kind, item.fileName)
                             }}
                             disabled={busy !== null}
                           >
-                            Update
+                            {t('mods.update')}
                           </button>
                         )}
                         <button
@@ -417,9 +425,7 @@ export default function Mods({
                         <button
                           className="btn ghost iconbtn"
                           title={t('common.remove')}
-                          onClick={() =>
-                            item.projectId ? uninstall(item.projectId) : removeFile(item)
-                          }
+                          onClick={() => removeFile(item)}
                         >
                           ✕
                         </button>
@@ -474,7 +480,9 @@ export default function Mods({
           )}
           {msg && <div className="muted" style={{ marginBottom: 10 }}>{msg}</div>}
           <div className="list">
-            {hits.map((hit) => (
+            {hits.map((hit) => {
+              const local = installedById.get(hit.project_id) ?? (hit.slug ? installedById.get(hit.slug) : undefined)
+              return (
               <div key={hit.project_id} className="card hover row">
                 {hit.icon_url ? (
                   <img className="mod-icon" src={hit.icon_url} alt="" />
@@ -488,9 +496,9 @@ export default function Mods({
                   </div>
                   <div className="mod-desc">{hit.description}</div>
                 </div>
-                {installedIds.has(hit.project_id) ? (
-                  <button className="btn danger" onClick={() => uninstall(hit.project_id)}>
-                    Entfernen
+                {local ? (
+                  <button className="btn danger" disabled={busy !== null} onClick={() => removeFile(local)}>
+                    {t('common.remove')}
                   </button>
                 ) : (
                   <button
@@ -502,7 +510,7 @@ export default function Mods({
                   </button>
                 )}
               </div>
-            ))}
+            )})}
           </div>
           {total > 20 && (
             <div className="row" style={{ marginTop: 14, justifyContent: 'center' }}>

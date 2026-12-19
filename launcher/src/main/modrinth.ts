@@ -31,6 +31,7 @@ async function api<T>(url: string): Promise<T> {
 
 export interface SearchHit {
   project_id: string
+  slug?: string
   title: string
   description: string
   icon_url: string | null
@@ -151,11 +152,31 @@ export async function downloadFile(
 export async function installMod(
   profileId: string,
   projectId: string,
-  kind: ProjectType = 'mod'
+  kind: ProjectType = 'mod',
+  replaceFile?: string
 ): Promise<InstalledMod & { missingDependencies?: string[] }> {
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
   if (profile.engine === 'horizon') throw new VError('engine.modsHint')
+  // Only an explicit catalog install can create a missing file. A repair or
+  // update belongs to one active file and must not resurrect stale entries.
+  let selectedStat: fs.Stats | undefined
+  const checkSelection = (records: InstalledMod[]) => {
+    if (replaceFile === undefined) return
+    const tracked = records.some(item =>
+      (item.kind ?? 'mod') === kind && item.projectId === projectId && item.fileName === replaceFile
+    )
+    if (!tracked || path.basename(replaceFile) !== replaceFile || /\.disabled$/i.test(replaceFile)) {
+      throw new VError('error.contentChanged')
+    }
+    const stat = fs.lstatSync(path.join(instanceDir(profileId), TYPE_FOLDERS[kind], replaceFile), { throwIfNoEntry: false })
+    if (!stat?.isFile() || (selectedStat && (selectedStat.ino !== stat.ino ||
+        selectedStat.size !== stat.size || selectedStat.mtimeMs !== stat.mtimeMs))) {
+      throw new VError('error.contentChanged')
+    }
+    selectedStat = stat
+  }
+  checkSelection(profile.mods)
   const loader = profile.loader ?? 'forge'
   // Resourcepacks/Shader sind loader-unabhängig
   const version = await latestVersion(projectId, profile.mcVersion, kind === 'mod' ? loader : null)
@@ -169,6 +190,7 @@ export async function installMod(
   const project = await api<{ title: string; icon_url: string | null }>(`${API}/project/${projectId}`)
 
   const destDir = path.join(instanceDir(profileId), TYPE_FOLDERS[kind])
+  if (replaceFile !== undefined) checkSelection(getProfile(profileId)?.mods ?? [])
   fs.mkdirSync(destDir, { recursive: true })
   if (path.basename(file.filename) !== file.filename) throw new Error('Invalid mod filename')
   const staged = path.join(destDir, `.${randomUUID()}.download`)
@@ -179,13 +201,16 @@ export async function installMod(
     if (!fresh || fresh.loader !== profile.loader || fresh.mcVersion !== profile.mcVersion || fresh.engine === 'horizon') {
       throw new VError('error.profileMissing')
     }
+    checkSelection(fresh.mods)
     current = fresh.mods
-    const previous = kind === 'mod' ? current.find(m => m.projectId === projectId && (m.kind ?? 'mod') === 'mod') : undefined
-    const oldName = previous?.fileName
+    const previous = current.find(m => m.projectId === projectId && (m.kind ?? 'mod') === kind)
+    const oldName = replaceFile ?? (kind === 'mod' ? previous?.fileName : undefined)
     const oldPath = oldName && path.basename(oldName) === oldName ? path.join(destDir, oldName) : null
     const disabled = oldPath && fs.existsSync(oldPath + '.disabled') && !fs.existsSync(oldPath)
     const target = path.join(destDir, file.filename + (disabled ? '.disabled' : ''))
     const previousPath = oldPath && (disabled ? oldPath + '.disabled' : oldPath)
+    if (replaceFile !== undefined && previousPath !== target &&
+        (fs.existsSync(target) || fs.existsSync(target + '.disabled'))) throw new VError('error.contentChanged')
     let backup: string | undefined
     if (previousPath && previousPath !== target && fs.existsSync(previousPath)) {
       const backups = path.join(instanceDir(profileId), 'content-backups', randomUUID())
@@ -216,11 +241,14 @@ export async function installMod(
   updateMods(profileId, mods)
 
   // A click installs exactly one file. Report other required projects for manual selection.
-  if (kind === 'mod') {
+  if (kind === 'mod' && version.dependencies?.length) {
     const required = new Set((version.dependencies ?? [])
       .filter(dep => dep.dependency_type === 'required' && dep.project_id)
       .map(dep => dep.project_id!))
-    const missing = [...required].filter(id => !mods.some(m => m.projectId === id && (m.kind ?? 'mod') === 'mod'))
+    const enabled = new Set(listInstalledContent(profileId)
+      .filter(item => item.kind === 'mod' && item.enabled)
+      .flatMap(item => item.projectIds ?? []))
+    const missing = [...required].filter(id => !enabled.has(id))
     if (missing.length) return { ...installed, missingDependencies: missing }
   }
   return installed
@@ -248,9 +276,12 @@ export interface UpdateInfo {
 
 export async function checkUpdates(profileId: string): Promise<UpdateInfo[]> {
   const profile = getProfile(profileId)
-  if (!profile) return []
+  if (!profile || profile.engine === 'horizon') return []
   const updates: UpdateInfo[] = []
-  for (const mod of profile.mods) {
+  const checked = new Set<string>()
+  for (const mod of listInstalledContent(profileId)) {
+    if (!mod.enabled || !mod.projectId || !mod.versionId || checked.has(mod.projectId)) continue
+    checked.add(mod.projectId)
     try {
       const loader = (mod.kind ?? 'mod') === 'mod' ? profile.loader ?? 'forge' : null
       const latest = await latestVersion(mod.projectId, profile.mcVersion, loader)
@@ -275,6 +306,8 @@ export interface InstalledItem {
   fileName: string
   kind: ProjectType
   projectId?: string
+  projectIds?: string[]
+  versionId?: string
   iconUrl?: string
   enabled: boolean
 }
@@ -296,9 +329,17 @@ function prettyName(file: string): string {
  */
 export function listInstalledContent(profileId: string): InstalledItem[] {
   const profile = getProfile(profileId)
+  if (!profile || profile.engine === 'horizon') return []
   const dir = instanceDir(profileId)
-  const tracked = new Map<string, InstalledMod>()
-  for (const m of profile?.mods ?? []) tracked.set(m.fileName, m)
+  // Older packs could track both a slug and a project ID for the same file.
+  // Keep the aliases for catalog matching. Expose one row per real file.
+  const tracked = new Map<string, InstalledMod[]>()
+  for (const m of profile.mods) {
+    const key = (m.kind ?? 'mod') + '/' + m.fileName.replace(/\.disabled$/i, '')
+    const entries = tracked.get(key) ?? []
+    entries.push(m)
+    tracked.set(key, entries)
+  }
 
   const items: InstalledItem[] = []
   const scan = (folder: string, kind: ProjectType, exts: string[]): void => {
@@ -314,12 +355,15 @@ export function listInstalledContent(profileId: string): InstalledItem[] {
       const lower = f.toLowerCase()
       if (!isDir && !exts.some((e) => lower.endsWith(e) || lower.endsWith(e + '.disabled'))) continue
       const base = f.replace(/\.disabled$/i, '')
-      const t = tracked.get(base) ?? tracked.get(f)
+      const entries = isDir ? undefined : tracked.get(kind + '/' + base)
+      const t = entries?.at(-1)
       items.push({
         name: t?.name ?? prettyName(base),
         fileName: f,
         kind,
         projectId: t?.projectId,
+        projectIds: entries && [...new Set(entries.map(m => m.projectId))],
+        versionId: t?.versionId,
         iconUrl: t?.iconUrl,
         enabled: !lower.endsWith('.disabled')
       })
@@ -350,7 +394,7 @@ export function removeContentFile(profileId: string, kind: ProjectType, fileName
     const base = fileName.replace(/\.disabled$/i, '')
     updateMods(
       profileId,
-      profile.mods.filter((m) => m.fileName !== fileName && m.fileName !== base)
+      profile.mods.filter((m) => (m.kind ?? 'mod') !== kind || m.fileName.replace(/\.disabled$/i, '') !== base)
     )
   }
 }

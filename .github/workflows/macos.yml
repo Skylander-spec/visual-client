@@ -1,7 +1,7 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/windows-update-1.10.1]
+    branches: [codex/manual-mods-1.10.2]
 permissions:
   contents: read
 jobs:
