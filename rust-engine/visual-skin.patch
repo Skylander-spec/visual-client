@@ -1,0 +1,95 @@
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -3100,6 +3100,32 @@
+         let (value, signature) = profile.textures()?;
+         Some(skins::unpack(&value, signature, &skins::TEXTURE_URIS))
+     }
++    // The launcher passes a bounded PNG only for an explicitly selected local
++    // outfit. Nothing is sent to a server or added to the signed profile cache.
++    #[cfg(feature = "visual-client")]
++    fn visual_skin(&mut self) -> Option<(&'static str, bool)> {
++        use horizon_client::skins::{base64_decode, process_legacy_skin};
++        static IMAGE: std::sync::OnceLock<Option<(bool, Vec<u8>)>> = std::sync::OnceLock::new();
++        const KEY: &str = "visual/local-player";
++        let (slim, pixels) = IMAGE.get_or_init(|| {
++            let value = std::env::var("VISUAL_LOCAL_SKIN").ok()?;
++            let (model, png) = value.split_once(':')?;
++            if !matches!(model, "slim" | "classic") || png.len() > 30_000 {
++                return None;
++            }
++            let bytes = base64_decode(png)?;
++            if bytes.get(16..24)? != [0, 0, 0, 64, 0, 0, 0, 64] {
++                return None;
++            }
++            let (w, h, rgba) = horizon_client::hud::decode_bytes(&bytes).ok()?;
++            Some((model == "slim", process_legacy_skin(w, h, &rgba)?))
++        }).as_ref()?;
++        if !self.show_skin(KEY) || !self.gui.atlas.sprites.contains_key(KEY) {
++            self.skin_slots.retain(|(location, _)| location != KEY);
++            self.store_skin(KEY.into(), pixels.clone());
++        }
++        self.gui.atlas.sprites.contains_key(KEY).then_some((KEY, *slim))
++    }
+     /// `PlayerInfo.getSkin` for every player entity, including NPCs that are
+     /// never in the tab list: resolve each profile's textures and give the
+     /// level's player models their skin.
+@@ -3106,4 +3132,13 @@
+     fn update_remote_skins(&mut self) {
++        #[cfg(feature = "visual-client")]
++        let visual = self.visual_skin();
+         let Some(r) = self.remote.as_ref() else {
++            #[cfg(feature = "visual-client")]
++            if let (Some((key, slim)), Some(mob)) = (visual, self.player_model.as_mut()) {
++                if mob.skin.as_deref() != Some(key) {
++                    mob.skin = Some(key.into());
++                }
++                mob.slim = slim;
++            }
+             return;
+         };
+@@ -3142,6 +3177,16 @@
+             }
+         }
+         resolved.retain(|(_, skin)| !skin.starts_with("skins/") || self.again_skin(skin));
++        #[cfg(feature = "visual-client")]
++        if let Some((key, thin)) = visual {
++            resolved.retain(|(id, _)| *id != local);
++            resolved.push((local, key.into()));
++            if thin {
++                slim.insert(local);
++            } else {
++                slim.remove(&local);
++            }
++        }
+         // PlayerInfo.getSkin: the downloaded skin and its model, else the
+         // profile's default skin (DefaultPlayerSkin.get), slim or wide.
+         let skin_of = |skins: &HashMap<u128, String>, uuid: u128| match skins.get(&uuid) {
+diff --git a/crates/horizon-client/src/game/scoreboard.rs b/crates/horizon-client/src/game/scoreboard.rs
+--- a/crates/horizon-client/src/game/scoreboard.rs
++++ b/crates/horizon-client/src/game/scoreboard.rs
+@@ -669,6 +669,10 @@
+                 let mut me = TabPlayer::new(uuid, PLAYER_NAME);
+                 me.game_mode = self.mode_id();
+                 me.skin = "entity/player/wide/steve".into();
++                #[cfg(feature = "visual-client")]
++                if let Some(key) = self.player_model.as_ref().and_then(|mob| mob.skin.as_ref()) {
++                    me.skin.clone_from(key);
++                }
+                 let guests = self.lan.as_ref().map_or(&[][..], |h| &h.hub.guests);
+                 let players = local_tab_players(me, guests);
+                 let upside_down = players
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -15070,6 +15070,10 @@
+             "elapsed_seconds": game.started.elapsed().as_secs_f64(),
+             "chunks": game.world.chunks.len(),
+             "generated": game.streaming.generated_total,
++            "visual_local_skin": game.player_model.as_ref().is_some_and(|p| {
++                p.skin.as_deref() == Some("visual/local-player")
++                    && game.gui.atlas.sprites.contains_key("visual/local-player")
++            }),
+             "meshed_sections": game.streaming.meshed_total,
+             "player": game.player.as_ref().map(|p| [p.position.x, p.position.y, p.position.z]),
+             "error": game.error.as_ref().map(|e| e.to_string()),

@@ -53,8 +53,10 @@ repositories {
     // OneConfig 1.2 zieht JetBrains Compose und androidx nach; die liegen
     // nicht bei Polyfrost, sondern in diesen Quellen.
     mavenCentral()
-    maven { url = 'https://maven.pkg.jetbrains.space/public/p/compose/dev' }
-    maven { url = 'https://api.modrinth.com/maven' }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
     google()
 }
 

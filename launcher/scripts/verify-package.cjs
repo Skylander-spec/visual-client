@@ -43,7 +43,10 @@ function verifyPackage(file, platform) {
     const binary = read('build/rust/visual-client' + (platform === 'win32-x64' ? '.exe' : ''))
     const manifest = JSON.parse(read('build/rust/build.json'))
     assert.equal(manifest.feature,'visual-client')
-    for (const marker of ['--visual-session-stdin', 'visual-tools.json', 'visual-status']) {
+    // Optimized string comparisons may be divided across machine words.
+    // These runtime messages and storage names stay intact. The game smoke
+    // test exercises visual-status and both shortcuts through the actual binary.
+    for (const marker of ['Visual: cannot read the launcher session', 'visual-tools.json', 'visual-markers', 'visual-scene.txt']) {
       assert.ok(binary.includes(marker), 'Rust executable missing ' + marker)
     }
     assert.ok(binary.includes('VISUAL_LOCAL_SKIN'), 'Rust executable does not include visual-skin.patch')
