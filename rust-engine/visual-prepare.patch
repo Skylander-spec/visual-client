@@ -1,0 +1,130 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index c33d195..edd564f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1561,6 +1561,7 @@ dependencies = [
+  "regex",
+  "sha1",
+  "sha2",
++ "winresource",
+  "zip",
+ ]
+ 
+diff --git a/crates/horizon-prepare/Cargo.toml b/crates/horizon-prepare/Cargo.toml
+index 9bcf546..125361c 100644
+--- a/crates/horizon-prepare/Cargo.toml
++++ b/crates/horizon-prepare/Cargo.toml
+@@ -15,9 +15,15 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
+ [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+ libc = "0.2"
+ 
++[features]
++visual-client = []
++
+ [build-dependencies]
+ sha2 = "0.10"
+ 
++[target.'cfg(windows)'.build-dependencies]
++winresource = "0.1"
++
+ [[bin]]
+ name = "horizon-prepare"
+ path = "src/main.rs"
+diff --git a/crates/horizon-prepare/build.rs b/crates/horizon-prepare/build.rs
+index fa2ef8a..5e7f181 100644
+--- a/crates/horizon-prepare/build.rs
++++ b/crates/horizon-prepare/build.rs
+@@ -7,6 +7,29 @@ use std::fs;
+ use std::path::Path;
+ 
+ fn main() {
++    #[cfg(all(feature = "visual-client", windows))]
++    {
++        println!("cargo:rerun-if-env-changed=VISUAL_ICON_ICO");
++        println!("cargo:rerun-if-env-changed=VISUAL_CLIENT_VERSION");
++        let icon = std::env::var("VISUAL_ICON_ICO").unwrap();
++        let version = std::env::var("VISUAL_CLIENT_VERSION").unwrap();
++        println!("cargo:rerun-if-changed={icon}");
++        let mut numbers = version.split('.').map(|s| s.parse::<u16>().unwrap());
++        let packed = (0..4).fold(0u64, |v, _| (v << 16) | u64::from(numbers.next().unwrap_or(0)));
++        winresource::WindowsResource::new()
++            .set_icon(&icon)
++            .set("FileDescription", "Visual Client")
++            .set("ProductName", "Visual Client")
++            .set("CompanyName", "Visual Client")
++            .set("InternalName", "Visual Client Setup")
++            .set("OriginalFilename", "visual-prepare.exe")
++            .set("FileVersion", &version)
++            .set("ProductVersion", &version)
++            .set_version_info(winresource::VersionInfo::FILEVERSION, packed)
++            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed)
++            .compile()
++            .expect("Visual setup resources");
++    }
+     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+     let mut files = Vec::new();
+     for name in ["Cargo.toml", "build.rs"] {
+diff --git a/crates/horizon-prepare/src/lib.rs b/crates/horizon-prepare/src/lib.rs
+index 830bc41..c066194 100644
+--- a/crates/horizon-prepare/src/lib.rs
++++ b/crates/horizon-prepare/src/lib.rs
+@@ -505,7 +505,8 @@ fn prepare_impl(options: &Options, log: Log, compile_only: bool) -> Result<PathB
+     }
+     steps(&run, &lock, &oracle, options.minecraft_dir.as_deref())?;
+     log(&format!(
+-        "Prepared Horizon native-client resources: {}",
++        "Prepared {} resources: {}",
++        if cfg!(feature = "visual-client") { "Visual Client" } else { "Horizon native-client" },
+         resources.display()
+     ));
+     Ok(resources)
+diff --git a/crates/horizon-prepare/src/main.rs b/crates/horizon-prepare/src/main.rs
+index 10e153a..31ef4e7 100644
+--- a/crates/horizon-prepare/src/main.rs
++++ b/crates/horizon-prepare/src/main.rs
+@@ -7,11 +7,22 @@ use std::process::ExitCode;
+ 
+ /// This release's version: release.yml builds it with `HORIZON_VERSION` from the tag
+ /// (docs/versioning.md); a build from source says Cargo.toml's.
++#[cfg(feature = "visual-client")]
++const VERSION: &str = env!("VISUAL_CLIENT_VERSION");
++#[cfg(not(feature = "visual-client"))]
+ const VERSION: &str = match option_env!("HORIZON_VERSION") {
+     Some(version) if !version.is_empty() => version,
+     _ => env!("CARGO_PKG_VERSION"),
+ };
+ 
++#[cfg(feature = "visual-client")]
++const TOOL: &str = "Visual Client";
++#[cfg(not(feature = "visual-client"))]
++const TOOL: &str = "horizon-prepare";
++
++#[cfg(feature = "visual-client")]
++const HELP: &str = "Visual Client · Minecraft resources\nUsage: visual-prepare --root PATH --prepare --server-jar PATH --minecraft-dir PATH\n";
++#[cfg(not(feature = "visual-client"))]
+ const HELP: &str = "\
+ horizon-prepare: prepare Horizon's resources from your own Minecraft Java Edition
+ 
+@@ -111,19 +122,19 @@ fn main() -> ExitCode {
+                 return ExitCode::SUCCESS;
+             }
+             "-V" | "--version" => {
+-                println!("horizon-prepare {VERSION}");
++                println!("{TOOL} {VERSION}");
+                 return ExitCode::SUCCESS;
+             }
+             _ => Err(format!("unrecognized argument: {text}")),
+         };
+         if let Err(e) = parsed {
+-            eprintln!("horizon-prepare: error: {e}\n\n{HELP}");
++            eprintln!("{TOOL}: error: {e}\n\n{HELP}");
+             return ExitCode::from(2);
+         }
+     }
+     let Some(root) = root.or_else(default_root) else {
+         eprintln!(
+-            "horizon-prepare: error: no research-lock.json beside this program or above the current folder; pass --root"
++            "{TOOL}: error: no research-lock.json beside this program or above the current folder; pass --root"
+         );
+         return ExitCode::from(2);
+     };

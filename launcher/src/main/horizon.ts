@@ -3,6 +3,7 @@ import path from 'path'
 import crypto from 'crypto'
 import { spawn, execFile } from 'child_process'
 import { promisify } from 'util'
+import { clearInterval, setInterval } from 'node:timers'
 import AdmZip from 'adm-zip'
 import { app } from 'electron'
 import { DATA_DIR, MC_ROOT, instanceDir } from './paths'
@@ -33,6 +34,8 @@ function preparationError(err: unknown, id: string): Error {
   const failure = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
   const output = String(failure.stderr || failure.message || err)
   const detail = output.trim().split(/\r?\n/).filter(Boolean).slice(-1).join('').slice(0, 400)
+    .replace(/\bhorizon-prepare(?:\.exe)?\b/gi, 'visual-prepare')
+    .replace(/\bHorizon\b/g, 'Visual Client')
   setupLog(id, `Failed (${failure.code ?? 'unknown'}):\n${failure.stdout || ''}\n${output}`)
   if (err instanceof VError) return err
   return new VError('engine.prepareDetail', { detail })
@@ -54,22 +57,49 @@ async function verifiedDownload(url: string, dest: string, sha1: string): Promis
   }
 }
 
-function visualExecutable(): string {
-  const bundled = path.join(app.getAppPath(), 'build', 'rust')
-  const name = process.platform === 'win32' ? 'visual-client.exe' : 'visual-client'
-  const manifest = path.join(bundled, 'build.json')
-  if (!fs.existsSync(manifest) || !fs.existsSync(path.join(bundled, name))) throw new VError('engine.visualBuildMissing')
-  const info = JSON.parse(fs.readFileSync(manifest, 'utf8'))
-  if (!/^[a-f0-9]{64}$/.test(info.sha256)) throw new VError('engine.checksum')
-  const target = path.join(DATA_DIR, 'runtimes', `visual-rust-${info.sha256}`, name)
-  if (!fs.existsSync(target)) {
-    const binary = fs.readFileSync(path.join(bundled, name))
-    if (crypto.createHash('sha256').update(binary).digest('hex') !== info.sha256) throw new VError('engine.checksum')
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target + '.tmp', binary, { mode: 0o755 })
-    fs.renameSync(target + '.tmp', target)
-  } else if (crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex') !== info.sha256) {
-    throw new VError('engine.checksum')
+type Program = 'visual-client' | 'visual-prepare'
+
+const bundle = (): string => path.join(app.getAppPath(), 'build', 'rust')
+
+function runtimeManifest(): { sha256: string; preparation?: { executable: string; exporters: string } } {
+  const file = path.join(bundle(), 'build.json')
+  if (!fs.existsSync(file)) throw new VError('engine.visualBuildMissing')
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+
+async function bundledBytes(name: string, expected: string): Promise<Buffer> {
+  const source = path.join(bundle(), name)
+  if (!fs.existsSync(source)) throw new VError('engine.visualBuildMissing')
+  const bytes = await fs.promises.readFile(source)
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== expected) throw new VError('engine.checksum')
+  return bytes
+}
+
+// A package update gets a new immutable cache directory. Never run a file
+// from an old profile or a different launcher, even when reusing its data.
+async function visualExecutable(program: Program): Promise<string> {
+  const info = runtimeManifest()
+  const sha = program === 'visual-client' ? info.sha256 : info.preparation?.executable
+  if (!sha || !/^[a-f0-9]{64}$/.test(sha)) throw new VError('engine.checksum')
+  const name = program + (process.platform === 'win32' ? '.exe' : '')
+  const target = path.join(DATA_DIR, 'runtimes', 'visual-rust-' + sha, name)
+  if (fs.existsSync(target)) {
+    if (await hash(target) !== sha) throw new VError('engine.checksum')
+    return target
+  }
+  const bytes = await bundledBytes(name, sha)
+  await fs.promises.mkdir(path.dirname(target), { recursive: true })
+  const temp = target + '.' + crypto.randomUUID() + '.tmp'
+  try {
+    await fs.promises.writeFile(temp, bytes, { mode: 0o755, flag: 'wx' })
+    try {
+      await fs.promises.rename(temp, target)
+    } catch (error) {
+      // Another profile may have started the identical file in the meantime.
+      if (!fs.existsSync(target) || await hash(target) !== sha) throw error
+    }
+  } finally {
+    await fs.promises.rm(temp, { force: true })
   }
   return target
 }
@@ -113,53 +143,79 @@ export function importRustMod(id: string, file: string): string {
   return name
 }
 
-/** Direct engine distribution: no Horizon launcher process or second account store. */
-async function engine(root: string, status: StatusFn): Promise<string> {
-  const prior = path.join(root, 'horizon-launcher', 'versions', GAME)
-  const binary = process.platform === 'win32' ? 'horizon-client.exe' : 'horizon-client'
-  if (fs.existsSync(path.join(prior, binary))) return prior
-  const dir = path.join(root, 'rust-engine', GAME)
-  const platform = process.platform === 'win32' && process.arch === 'x64'
-    ? { folder: 'horizon-windows-x64', sha256: '29d3cef224aecdafea314cf6a3acb5caf8228edef9a3c5d73a0b4fe3b2696fca' }
-    : process.platform === 'darwin' && process.arch === 'arm64'
-      ? { folder: 'horizon-macos-arm64', sha256: '587fb8a653324e6f1b3bf59f1f2227ad99201ccaaf3f31024db25ccd4f37c63e' }
-      : null
-  if (!platform) throw new VError('engine.directPlatform')
-  const unpacked = path.join(dir, platform.folder)
-  const preparer = process.platform === 'win32' ? 'horizon-prepare.exe' : 'horizon-prepare'
-  const installed = fs.existsSync(path.join(unpacked, binary)) ? unpacked : dir
-  if (fs.existsSync(path.join(dir, '.visual-ready')) && fs.existsSync(path.join(installed, binary))) return installed
-  fs.mkdirSync(dir, { recursive: true })
-  const archive = path.join(dir, 'engine.zip')
-  await downloadFile(`https://github.com/horizon-rust/horizon/releases/download/${GAME}/${platform.folder}.zip`, archive)
-  if (await hash(archive) !== platform.sha256) throw new VError('engine.checksum')
-  status('engine.extracting')
-  const zip = new AdmZip(await fs.promises.readFile(archive))
-  for (const entry of zip.getEntries()) {
-    const target = path.resolve(dir, entry.entryName)
-    if (!target.startsWith(path.resolve(dir) + path.sep)) throw new VError('engine.archive')
-  }
-  await new Promise<void>((resolve, reject) =>
-    zip.extractAllToAsync(dir, true, false, err => err ? reject(err) : resolve()))
-  if (!fs.existsSync(path.join(unpacked, binary)) || !fs.existsSync(path.join(unpacked, preparer)) || !fs.existsSync(path.join(unpacked, 'research-lock.json'))) throw new VError('engine.archive')
-  if (process.platform === 'darwin') fs.chmodSync(path.join(unpacked, preparer), 0o755)
-  fs.writeFileSync(path.join(dir, '.visual-ready'), GAME)
-  return unpacked
+// Prepared game data is independent of the executable. Check old layouts
+// without executing or downloading any of their original programs.
+function existingResources(root: string, shared: string): string | undefined {
+  const legacy = path.join(root, 'rust-engine', GAME)
+  const dirs = [
+    path.join(root, 'horizon-launcher', 'versions', GAME),
+    path.join(legacy, 'horizon-windows-x64'),
+    path.join(legacy, 'horizon-macos-arm64'),
+    legacy
+  ]
+  const candidates = dirs.map(dir => path.join(dir, '.local', 'horizon-client', '26.3'))
+  candidates.push(shared)
+  return candidates.find(dir => fs.existsSync(path.join(dir, 'horizon-resources.json')))
 }
 
-async function prepare(id: string, status: StatusFn): Promise<{ dir: string; resources: string; home: string }> {
+async function unpackExporters(dir: string): Promise<void> {
+  const sha = runtimeManifest().preparation?.exporters
+  if (!sha || !/^[a-f0-9]{64}$/.test(sha)) throw new VError('engine.checksum')
+  const zip = new AdmZip(await bundledBytes('visual-exporters.zip', sha))
+  for (const entry of zip.getEntries()) {
+    const name = entry.entryName
+    if (name === 'research-lock.json' || name === 'exporters/manifest.json') continue
+    if (!/^exporters\/(client|server)\/dev\/horizonlab\/parity\/[A-Za-z0-9_$]+\.class$/.test(name) &&
+        !/^mods\/horizon\/src\/test\/java\/dev\/horizonlab\/parity\/[A-Za-z0-9_$]+\.java$/.test(name)) {
+      throw new VError('engine.archive')
+    }
+  }
+  await new Promise<void>((resolve, reject) =>
+    zip.extractAllToAsync(dir, false, false, err => err ? reject(err) : resolve()))
+}
+
+let sharedPreparation: Promise<void> | undefined
+
+async function prepare(id: string, status: StatusFn): Promise<{ resources: string; home: string }> {
   const root = profileRoot(id)
   const stage = (key: string, vars?: Record<string, string | number>): void => {
     setupLog(id, vars ? `${key} ${JSON.stringify(vars)}` : key)
     status(key, vars)
   }
+  const home = path.join(root, 'horizon') // Preserve worlds, options, skins and mods.
+  fs.mkdirSync(home, { recursive: true })
+  const shared = path.join(DATA_DIR, 'runtimes', 'visual-assets-26.3-' + GAME)
+  const existing = existingResources(root, shared)
+  if (existing) return { resources: existing, home }
+
   setupLog(id, 'Preparing Rust resources', true)
   stage('engine.installing')
-  const dir = await engine(root, stage)
-  const resources = path.join(dir, '.local', 'horizon-client', '26.3')
-  const home = path.join(root, 'horizon') // Preserve existing worlds.
-  fs.mkdirSync(home, { recursive: true })
-  if (fs.existsSync(path.join(resources, 'horizon-resources.json'))) return { dir, resources, home }
+  // Only game resources are shared. Concurrent starts reuse the same export.
+  sharedPreparation ??= prepareShared(id, shared, stage).finally(() => { sharedPreparation = undefined })
+  await sharedPreparation
+  return { resources: shared, home }
+}
+
+async function prepareShared(id: string, shared: string, stage: StatusFn): Promise<void> {
+  const preparer = await visualExecutable('visual-prepare')
+  const dir = await fs.promises.mkdtemp(path.join(path.dirname(shared), '.visual-prepare-'))
+  try {
+    stage('engine.extracting')
+    await unpackExporters(dir)
+    await exportResources(id, dir, preparer, stage)
+    // Publish only after a successful exporter exit. A killed setup must
+    // never turn a half-written resource manifest into an installed game.
+    const resources = path.join(dir, '.local', 'horizon-client', '26.3')
+    if (!fs.existsSync(path.join(resources, 'horizon-resources.json'))) throw new VError('engine.prepareFailed')
+    await fs.promises.rename(resources, shared)
+    setupLog(id, 'Rust resources ready')
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() =>
+      setupLog(id, 'Temporary preparation files are still in use'))
+  }
+}
+
+async function exportResources(id: string, dir: string, preparer: string, stage: StatusFn): Promise<void> {
   stage('engine.preparing')
   const pins = JSON.parse(fs.readFileSync(path.join(dir, 'research-lock.json'), 'utf8')).minecraft
   // Bootstrap an isolated vanilla installation from Mojang's pinned manifest.
@@ -194,7 +250,7 @@ async function prepare(id: string, status: StatusFn): Promise<{ dir: string; res
     if (reported === pct) return
     reported = pct
     if (pct % 10 === 0) setupLog(id, `Minecraft assets: ${completed}/${objects.length}`)
-    status('engine.assets', { completed, total: objects.length, pct })
+    stage('engine.assets', { completed, total: objects.length, pct })
   }
   setupLog(id, `Checking ${objects.length} Minecraft assets`)
   assetProgress()
@@ -216,22 +272,33 @@ async function prepare(id: string, status: StatusFn): Promise<{ dir: string; res
   await verifiedDownload(manifest.downloads.server.url, server, pins.server_sha1)
   const { ensureJava } = await import('./launch')
   stage('engine.java')
-  const java = await ensureJava(pins.java_major, status)
+  const java = await ensureJava(pins.java_major, stage)
   const javaHome = path.dirname(path.dirname(java))
-  const preparer = path.join(dir, process.platform === 'win32' ? 'horizon-prepare.exe' : 'horizon-prepare')
   stage('engine.exporting')
   const preparation = exec(preparer, ['--root', dir, '--prepare', '--server-jar', server, '--minecraft-dir', MC_ROOT], {
     cwd: dir, env: { ...process.env, JAVA_HOME: javaHome, PATH: `${path.dirname(java)}${path.delimiter}${process.env.PATH || ''}` },
     windowsHide: true, timeout: 30 * 60 * 1000, maxBuffer: 32 * 1024 * 1024
   })
-  preparation.child?.stdout?.on('data', chunk => setupLog(id, String(chunk).trimEnd()))
-  const output = await preparation
-  if (!fs.existsSync(path.join(resources, 'horizon-resources.json'))) {
-    setupLog(id, `${output.stdout}\n${output.stderr}`)
-    throw new VError('engine.prepareFailed')
+  const started = Date.now()
+  let phase = 'engine.exportFiles'
+  const progress = (): void => stage(phase, { seconds: Math.floor((Date.now() - started) / 1000) })
+  const timer = setInterval(progress, 5000)
+  preparation.child?.stdout?.on('data', chunk => {
+    const text = String(chunk).trimEnd()
+    setupLog(id, text)
+    const previous = phase
+    for (const line of text.split(/\r?\n/)) {
+      if (/^Exporting (block states|model bindings|movement)/i.test(line)) phase = 'engine.exportBlocks'
+      if (/^(Running vanilla|Writing the world|Exporting (block behavio|structure))/i.test(line)) phase = 'engine.exportWorld'
+      if (/^Exporting (entity models|mob data|command|creative)/i.test(line)) phase = 'engine.exportModels'
+    }
+    if (previous !== phase) progress()
+  })
+  try {
+    await preparation
+  } finally {
+    clearInterval(timer)
   }
-  setupLog(id, 'Rust resources ready')
-  return { dir, resources, home }
 }
 
 export async function setupHorizon(id: string, status: StatusFn = () => {}): Promise<void> {
@@ -248,6 +315,43 @@ interface RustLaunch {
   session?: () => ReturnType<typeof rustSession>
 }
 
+// Electron can read files in app.asar, but fs.cpSync's native opendir cannot
+// walk it. Finish the manifest last so an interrupted copy can be resumed.
+function copyShaderFiles(source: string, dest: string): void {
+  const current = fs.lstatSync(dest, { throwIfNoEntry: false })
+  if (current && !current.isDirectory()) throw new Error('Invalid shader directory')
+  if (!current) fs.mkdirSync(dest)
+  const manifest = 'horizon-shaders.toml'
+  const entries = fs.readdirSync(source)
+  for (const name of entries.sort((a, b) => Number(a === manifest) - Number(b === manifest))) {
+    const from = path.join(source, name)
+    const to = path.join(dest, name)
+    const entry = fs.lstatSync(from)
+    if (entry.isDirectory()) copyShaderFiles(from, to)
+    else if (entry.isFile() && !fs.lstatSync(to, { throwIfNoEntry: false })) {
+      fs.writeFileSync(to, fs.readFileSync(from), { flag: 'wx' })
+    }
+  }
+}
+
+function installBundledShaders(id: string, home: string): void {
+  const directory = path.join(home, 'shaderpacks')
+  for (const pack of ['VisualGoldenHour', 'VisualClearHorizon']) {
+    try {
+      const source = path.join(bundle(), 'shaderpacks', pack)
+      const dest = path.join(directory, pack)
+      if (!fs.existsSync(source)) continue
+      const state = fs.lstatSync(directory, { throwIfNoEntry: false })
+      if (state && !state.isDirectory()) return
+      if (!state) fs.mkdirSync(directory)
+      if (!fs.existsSync(path.join(dest, 'horizon-shaders.toml'))) copyShaderFiles(source, dest)
+    } catch (error) {
+      // Optional presets must never prevent the player from opening a world.
+      setupLog(id, `Skipped bundled shader ${pack} (${(error as NodeJS.ErrnoException).code ?? 'unavailable'})`)
+    }
+  }
+}
+
 export async function playHorizon(id: string, status: StatusFn, onStarted: () => void = () => {}, language = 'en', localSkin?: string, player: RustLaunch = {}): Promise<void> {
   const server = serverAddress(player.server)
   if (player.server !== undefined && !server) throw new VError('engine.invalidServer')
@@ -256,14 +360,8 @@ export async function playHorizon(id: string, status: StatusFn, onStarted: () =>
   busy.add(id)
   try {
     const { resources, home } = await prepare(id, status)
-    const executable = visualExecutable()
-    for (const pack of ['VisualGoldenHour', 'VisualClearHorizon']) {
-      const bundledShader = path.join(app.getAppPath(), 'build', 'rust', 'shaderpacks', pack)
-      const profileShader = path.join(home, 'shaderpacks', pack)
-      if (fs.existsSync(bundledShader) && !fs.existsSync(profileShader)) {
-        fs.cpSync(bundledShader, profileShader, { recursive: true })
-      }
-    }
+    const executable = await visualExecutable('visual-client')
+    installBundledShaders(id, home)
     const graphics = path.join(home, 'horizon-graphics.txt')
     // Older launcher builds wrote an unused filename. Never replace real engine settings.
     const legacyGraphics = path.join(home, 'horizon.txt')

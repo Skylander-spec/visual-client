@@ -58,7 +58,7 @@ export default function RustCatalog({ id, onDownloaded }: { id: string; onDownlo
   }
 
   const builtIns = section === 'java' ? BUILT_INS.filter(([name, key]) => match(`${name} ${t('rustCatalog.' + key)}`)) : []
-  const bundled = section === 'shaders' ? ['Clear Horizon', 'Golden Hour'].filter(match) : []
+  const bundled = section === 'shaders' ? ['Visual Clarity', 'Golden Hour'].filter(match) : []
 
   return <section style={{ marginBlock: 20 }}>
     <h2>{t('rustCatalog.title')}</h2>

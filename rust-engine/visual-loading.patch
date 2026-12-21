@@ -1,0 +1,466 @@
+diff --git a/crates/horizon-client/src/font.rs b/crates/horizon-client/src/font.rs
+index a76ed81..ce728c7 100644
+--- a/crates/horizon-client/src/font.rs
++++ b/crates/horizon-client/src/font.rs
+@@ -614,6 +614,11 @@ impl Font {
+             uniform: false,
+             japanese: false,
+         };
++        // The Visual bootstrap atlas has its own embedded glyphs and no
++        // dynamic glyph area. Avoid reading resource files on the UI thread.
++        if region.1 == 0 {
++            return font;
++        }
+         // FontManager.prepare: every font definition of the resources.
+         let mut ids = font_ids(root);
+         ids.sort_by_key(|id| id != DEFAULT);
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 9f68f5c..b1486fc 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -11631,6 +11631,7 @@ impl Game<'_> {
+                         "Opening world"
+                     },
+                     0.0,
++                    &self.settings.language,
+                 );
+                 return renderer.render(&loading_frame(&hud));
+             }
+@@ -11639,12 +11640,7 @@ impl Game<'_> {
+         if self.pending_entry.is_some() {
+             if let (Some(renderer), Some(loader)) = (&mut self.renderer, &self.rest_loader) {
+                 let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
+-                horizon_client::level_loading::draw_progress(
+-                    &mut hud,
+-                    &self.gui.atlas,
+-                    loader.progress.line(),
+-                    loader.progress.fraction(),
+-                );
++                loader.progress.draw(&mut hud, &self.gui.atlas, &self.settings.language);
+                 return renderer.render(&loading_frame(&hud));
+             }
+             return Ok(false);
+@@ -11654,12 +11650,7 @@ impl Game<'_> {
+         if let Some(reload) = &self.server_packs.reload {
+             if let Some(renderer) = &mut self.renderer {
+                 let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
+-                horizon_client::level_loading::draw_progress(
+-                    &mut hud,
+-                    &self.gui.atlas,
+-                    reload.progress.line(),
+-                    reload.progress.fraction(),
+-                );
++                reload.progress.draw(&mut hud, &self.gui.atlas, &self.settings.language);
+                 return renderer.render(&loading_frame(&hud));
+             }
+             return Ok(false);
+@@ -12124,6 +12115,15 @@ impl Game<'_> {
+     ) {
+         use horizon_client::level_loading::{self, Reason, STATUS_RADIUS};
+         let atlas = &self.gui.atlas;
++        #[cfg(feature = "visual-client")]
++        if horizon_client::visual_loading::draw(
++            batch,
++            atlas,
++            &self.settings.language,
++            horizon_client::visual_loading::Page::Terrain(reason, self.loading_progress),
++        ) {
++            return;
++        }
+         let (w, h) = (batch.width, batch.height);
+         match reason {
+             // The panorama and its blur are drawn by the renderer.
+@@ -14464,11 +14464,13 @@ impl Progress {
+     fn set(&self, stage: u32) {
+         self.value.store(stage, Ordering::Relaxed);
+     }
+-    fn fraction(&self) -> f32 {
+-        self.value.load(Ordering::Relaxed) as f32 / (self.lines.len() - 1) as f32
+-    }
+-    fn line(&self) -> &'static str {
+-        self.lines[(self.value.load(Ordering::Relaxed) as usize).min(self.lines.len() - 1)]
++    fn draw(&self, hud: &mut HudBatch, atlas: &HudAtlas, language: &str) {
++        // The worker can advance between frames. Read the checkpoint just once
++        // so the caption and percentage always refer to the same stage.
++        let last = self.lines.len() - 1;
++        let stage = (self.value.load(Ordering::Relaxed) as usize).min(last);
++        let fraction = stage as f32 / last.max(1) as f32;
++        horizon_client::level_loading::draw_progress(hud, atlas, self.lines[stage], fraction, language);
+     }
+ }
+ 
+@@ -14530,7 +14532,7 @@ fn load_resources(
+         }
+         ui_ready = true;
+     }
+-    progress.set(0);
++    progress.set(1);
+     let (assets, render) = match Assets::load(&root).and_then(|assets| {
+         let render = assets.reload(&root)?;
+         Ok((assets, render))
+@@ -14573,7 +14575,7 @@ fn load_resources(
+         }
+     }
+     log::info!("load assets: {:.2}s", started.elapsed().as_secs_f32());
+-    progress.set(1);
++    progress.set(2);
+     let behaviour_json: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+         std::fs::File::open(root.join("block-behaviours.json"))?,
+     ))?;
+@@ -14602,16 +14604,16 @@ fn load_resources(
+     };
+     let (facts, gameplay_projection) =
+         facts.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
++    progress.set(3);
+     let biomes = Arc::new(biomes.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?);
+     let environment = environment.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+     log::info!("load facts: {:.2}s", started.elapsed().as_secs_f32());
+-    progress.set(2);
+     log::info!("load biomes+env: {:.2}s", started.elapsed().as_secs_f32());
+-    progress.set(3);
++    progress.set(4);
+     let light = Arc::new(LightTables::load(&root, assets.registry, &facts)?);
+     let pack = PackResources::load(&root, assets.clone(), render, &facts, biomes.clone(), light)?;
+     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
+-    progress.set(4);
++    progress.set(5);
+     if !menu {
+         horizon_client::ui::load_metadata(&root);
+         horizon_client::lang::set(horizon_client::studio_art::language(
+@@ -14626,7 +14628,6 @@ fn load_resources(
+         "load collision+motion: {:.2}s",
+         started.elapsed().as_secs_f32()
+     );
+-    progress.set(5);
+     let resources = Resources {
+         core: WorldCore {
+             facts,
+@@ -14860,6 +14861,7 @@ fn loading_renderer(
+     window: Arc<Window>,
+     offscreen: bool,
+     gui: Option<&UiResources>,
++    boot: Option<&HudAtlas>,
+     previous: Option<&Renderer>,
+     api: horizon_client::graphics::GraphicsApi,
+ ) -> Result<Renderer> {
+@@ -14871,7 +14873,7 @@ fn loading_renderer(
+         pixels: [0u8; 4].repeat(6),
+     };
+     let panorama = gui.map_or(&empty_panorama, |gui| gui.panorama.as_ref());
+-    let atlas = gui.map(|gui| &gui.atlas);
++    let atlas = gui.map(|gui| &gui.atlas).or(boot);
+     let (pixels, width, height) = match atlas {
+         Some(atlas) => (atlas.pixels.as_slice(), atlas.width, atlas.height),
+         None => (EMPTY_HUD.as_slice(), 1, 1),
+@@ -15173,6 +15175,7 @@ struct Loading {
+     window: Option<Arc<Window>>,
+     renderer: Option<Renderer>,
+     gui: Option<UiResources>,
++    boot: Option<HudAtlas>,
+     settings: Settings,
+     fullscreen: horizon_client::window::FullscreenState,
+     options: Option<Options>,
+@@ -15216,10 +15219,15 @@ impl Loading {
+         };
+         horizon_client::telemetry::note_display(&window);
+         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
++        #[cfg(feature = "visual-client")]
++        if self.gui.is_none() {
++            self.boot = HudAtlas::visual_boot().ok();
++        }
+         match loading_renderer(
+             window.clone(),
+             offscreen,
+             self.gui.as_ref(),
++            self.boot.as_ref(),
+             None,
+             self.settings.horizon.api,
+         ) {
+@@ -15250,6 +15258,7 @@ impl Loading {
+             self.started.elapsed().as_millis()
+         );
+         self.menu.set_root(root, &self.settings);
++        self.boot = None;
+         self.gui = Some(gui);
+         horizon_client::ui_theme::reset_atlas();
+         self.apply_menu_settings();
+@@ -15264,6 +15273,7 @@ impl Loading {
+             window,
+             offscreen,
+             self.gui.as_ref(),
++            None,
+             self.renderer.as_ref(),
+             self.settings.horizon.api,
+         ) {
+@@ -15493,6 +15503,7 @@ fn run_loading(
+         window: None,
+         renderer: None,
+         gui: None,
++        boot: None,
+         settings,
+         fullscreen: horizon_client::window::FullscreenState::new(false),
+         options: Some(options),
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 3f453a7..6cb7d20 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -604,6 +604,44 @@ impl Game<'_> {
+                 }
+                 ok()
+             }
++            // An offscreen run normally skips startup. Render these short-lived
++            // frames on demand with the same atlas and GPU used by the game.
++            #[cfg(feature = "visual-client")]
++            "visual-loading" if self.options.offscreen => {
++                use horizon_client::{hud::HudBatch, visual_loading::{self, Page}};
++                let stage = arg(1)?;
++                let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
++                if self.pending_screenshot.is_some() || renderer.screenshot.is_some() {
++                    return Err("a screenshot is already pending".into());
++                }
++                let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
++                let atlas = &self.gui.atlas;
++                let lang = &self.settings.language;
++                if stage == "items" {
++                    let progress = super::Progress::new();
++                    progress.set(6);
++                    progress.draw(&mut hud, atlas, lang);
++                } else {
++                    let page = match stage {
++                        "boot" => Page::Boot,
++                        "open" => Page::Progress("Opening world", 0.),
++                        "save" => Page::Progress("Saving world...", 0.5),
++                        "join" => Page::Connection("Connecting to the server...", false),
++                        "terrain" => Page::Terrain(horizon_client::level_loading::Reason::Other, 0.82),
++                        _ => return Err("unknown Visual loading stage".into()),
++                    };
++                    if !visual_loading::draw(&mut hud, atlas, lang, page) {
++                        return Err("Visual loading atlas is missing".into());
++                    }
++                }
++                renderer.screenshot = Some(format!("loading-{stage}.png").into());
++                renderer.screenshot_result = None;
++                let rendered = renderer.render(&super::loading_frame(&hud));
++                renderer.screenshot = None;
++                rendered?;
++                let size = renderer.screenshot_result.take().ok_or("loading frame unavailable")??;
++                Ok(Some(json!({ "ok": true, "size": size, "language": lang })))
++            }
+             "screenshot" => {
+                 let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
+                 if self.pending_screenshot.is_some() {
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 709b20b..06021b8 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -5988,6 +5988,20 @@ impl Game<'_> {
+             return false;
+         }
+         let atlas = &self.gui.atlas;
++        #[cfg(feature = "visual-client")]
++        if horizon_client::visual_loading::draw(
++            batch,
++            atlas,
++            &self.settings.language,
++            if r.session.address == "local" {
++                let status = if r.joined { "Loading terrain" } else { "Opening world" };
++                horizon_client::visual_loading::Page::Progress(status, 0.0)
++            } else {
++                horizon_client::visual_loading::Page::Connection(&r.status, r.joined)
++            },
++        ) {
++            return true;
++        }
+         let (w, h) = (batch.width, batch.height);
+         batch.fill(atlas, 0.0, 0.0, w, h, rgba(20, 20, 20, 255));
+         let shown = horizon_client::net::shown_address(&r.session.address);
+diff --git a/crates/horizon-client/src/game/saving.rs b/crates/horizon-client/src/game/saving.rs
+index 1c66325..a4bfae5 100644
+--- a/crates/horizon-client/src/game/saving.rs
++++ b/crates/horizon-client/src/game/saving.rs
+@@ -243,6 +243,7 @@ impl Game<'_> {
+             &self.gui.atlas,
+             "Saving world...",
+             progress,
++            &self.settings.language,
+         );
+         renderer.render(&loading_frame(&hud))?;
+         Ok(())
+diff --git a/crates/horizon-client/src/game/startup_menu.rs b/crates/horizon-client/src/game/startup_menu.rs
+index e68583e..9ee8918 100644
+--- a/crates/horizon-client/src/game/startup_menu.rs
++++ b/crates/horizon-client/src/game/startup_menu.rs
+@@ -610,14 +610,19 @@ impl Loading {
+     }
+ 
+     pub(super) fn draw_menu(&mut self, batch: &mut HudBatch) {
+-        let Some(gui) = &self.gui else { return };
+-        if self.menu.pending.is_some() {
+-            horizon_client::level_loading::draw_progress(
++        #[cfg(feature = "visual-client")]
++        if let Some(atlas) = self.boot.as_ref() {
++            horizon_client::visual_loading::draw(
+                 batch,
+-                &gui.atlas,
+-                self.progress.line(),
+-                self.progress.fraction(),
++                atlas,
++                &self.settings.language,
++                horizon_client::visual_loading::Page::Boot,
+             );
++            return;
++        }
++        let Some(gui) = &self.gui else { return };
++        if self.menu.pending.is_some() {
++            self.progress.draw(batch, &gui.atlas, &self.settings.language);
+         } else if let Some((win, frame)) = &mut self.menu.win {
+             let now = Instant::now();
+             // 20 ticks a second: the startup menu runs no tick rate.
+@@ -698,6 +703,7 @@ mod tests {
+             window: None,
+             renderer: None,
+             gui: None,
++            boot: None,
+             settings: Settings::default(),
+             fullscreen: horizon_client::window::FullscreenState::new(false),
+             options: None,
+diff --git a/crates/horizon-client/src/hud.rs b/crates/horizon-client/src/hud.rs
+index 0fd635c..621da57 100644
+--- a/crates/horizon-client/src/hud.rs
++++ b/crates/horizon-client/src/hud.rs
+@@ -294,7 +294,6 @@ impl HudAtlas {
+         for (name,data) in [
+             ("visual/summit", include_bytes!(env!("VISUAL_SUMMIT")).as_slice()),
+             ("visual/modes", include_bytes!(env!("VISUAL_MODES")).as_slice()),
+-            ("visual/face", include_bytes!(concat!(env!("VISUAL_ART"),"/visual-face.png")).as_slice()),
+         ] {
+             if let Ok((w,h,pixels))=decode_bytes(data) {images.push((name.into(),w,h,pixels));}
+         }
+@@ -376,6 +375,13 @@ impl HudAtlas {
+         atlas.pixels = Vec::new();
+         Ok(atlas)
+     }
++    /// Just the two Visual images and white texel. This is independent of
++    /// the world, its texture packs and its fonts, even on the first frame.
++    #[cfg(feature = "visual-client")]
++    pub fn visual_boot() -> Result<Self> {
++        let empty = Path::new("");
++        Self::pack(empty, empty, &[], false)
++    }
+     /// Shelf placements of `images` (tallest first) in the narrowest atlas
+     /// width from 4096 up that keeps the atlas, glyph rows included, within
+     /// `max` texels a side; and the first row free for glyphs. High-resolution
+@@ -529,6 +535,17 @@ impl HudAtlas {
+             edition.3 = pixels;
+         }
+         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
++        let boot = cfg!(feature = "visual-client") && folders.is_empty();
++        #[cfg(feature = "visual-client")]
++        if boot || full {
++            for (name, data) in [
++                ("visual/loading", crate::visual_loading::ARTWORK),
++                ("visual/face", include_bytes!(concat!(env!("VISUAL_ART"), "/visual-face.png")).as_slice()),
++            ] {
++                let (w, h, rgba) = decode_bytes(data)?;
++                images.push((name.into(), w, h, rgba));
++            }
++        }
+         if full {
+             Self::slots(&mut images, crate::trims::slot_size(root));
+         }
+@@ -543,10 +560,11 @@ impl HudAtlas {
+             }
+         }
+         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+-        let (width, placements, glyph_region) = Self::layout(&images, MAX_ATLAS_SIZE)?;
++        let (width, placements, glyph_region) =
++            Self::layout(&images, if boot { 3072 } else { MAX_ATLAS_SIZE })?;
+         // A multiple of 1024 rather than a power of two: the default resources
+         // need 4096x5120 (8192 rows before), Faithful 32x 4096x12288 (16384).
+-        let height = (glyph_region + GLYPH_ROWS).next_multiple_of(1024);
++        let height = if boot { glyph_region } else { (glyph_region + GLYPH_ROWS).next_multiple_of(1024) };
+         let mut pixels = vec![0u8; (width * height * 4) as usize];
+         let mut sprites = HashMap::new();
+         let mut translucent = HashSet::new();
+@@ -607,8 +625,8 @@ impl HudAtlas {
+             sprite_animations.push((rect, animation));
+         }
+         let white = sprites["horizon/white"];
+-        let glint = Self::glint_texture(root, defaults, "enchanted_glint_item");
+-        let glint_armor = Self::glint_texture(root, defaults, "enchanted_glint_armor");
++        let glint = if boot { (vec![0; 4], 1, 1) } else { Self::glint_texture(root, defaults, "enchanted_glint_item") };
++        let glint_armor = if boot { (vec![0; 4], 1, 1) } else { Self::glint_texture(root, defaults, "enchanted_glint_armor") };
+         let font = crate::font::Font::load(
+             root,
+             &sprites,
+diff --git a/crates/horizon-client/src/level_loading.rs b/crates/horizon-client/src/level_loading.rs
+index 686938a..6780c81 100644
+--- a/crates/horizon-client/src/level_loading.rs
++++ b/crates/horizon-client/src/level_loading.rs
+@@ -117,7 +117,16 @@ pub fn draw(
+ 
+ /// The startup loading screen: the stage's line and a progress bar, centred
+ /// like `LevelLoadingScreen`'s text and bar.
+-pub fn draw_progress(batch: &mut HudBatch, atlas: &HudAtlas, line: &str, progress: f32) {
++pub fn draw_progress(batch: &mut HudBatch, atlas: &HudAtlas, line: &str, progress: f32, _language: &str) {
++    #[cfg(feature = "visual-client")]
++    if crate::visual_loading::draw(
++        batch,
++        atlas,
++        _language,
++        crate::visual_loading::Page::Progress(line, progress),
++    ) {
++        return;
++    }
+     let (x_center, y_center) = ((batch.width as i32) / 2, (batch.height as i32) / 2);
+     let text_top = y_center - 50;
+     let text = Text::literal(line);
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index e05a4bc..b2eb3f2 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -14,23 +14,31 @@ pub const PRODUCT_VERSION: &str = env!("VISUAL_CLIENT_VERSION");
+ pub fn visual_label(english: &str) -> &str {
+     #[cfg(feature = "visual-client")]
+     if let Some(language) = lang::current() {
+-        let column = match language.code.split('_').next() {
+-            Some("de") => 0,
+-            Some("ru") => 1,
+-            _ => return english,
+-        };
+-        use std::{collections::HashMap, sync::LazyLock};
+-        static LABELS: LazyLock<HashMap<String, [String; 2]>> = LazyLock::new(|| {
+-            serde_json::from_str(include_str!(env!("VISUAL_SETTINGS_LABELS")))
+-                .expect("validated Visual Client settings translations")
+-        });
+-        if let Some(labels) = LABELS.get(english) {
+-            return &labels[column];
+-        }
++        return visual_label_for(&language.code, english);
+     }
+     english
+ }
+ 
++#[cfg(feature = "visual-client")]
++pub fn visual_label_for<'a>(locale: &str, english: &'a str) -> &'a str {
++    let column = match locale.split('_').next() {
++        Some("de") => 0,
++        Some("ru") => 1,
++        _ => return english,
++    };
++    use std::{collections::HashMap, sync::LazyLock};
++    static LABELS: LazyLock<HashMap<String, [String; 2]>> = LazyLock::new(|| {
++        serde_json::from_str(include_str!(env!("VISUAL_SETTINGS_LABELS")))
++            .expect("validated Visual Client translations")
++    });
++    LABELS.get(english).map_or(english, |pair| pair[column].as_str())
++}
++
++#[cfg(feature = "visual-client")]
++pub mod visual_loading {
++    include!(env!("VISUAL_LOADING_SOURCE"));
++}
++
+ pub mod advancements;
+ pub mod ambience;
+ pub mod animate_tick;

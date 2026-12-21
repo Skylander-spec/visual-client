@@ -1,9 +1,27 @@
 // Release gate for every platform. Reads the packaged files without launching a game.
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const fs = require('node:fs')
 const crypto = require('node:crypto')
 const asar = require('@electron/asar')
+const AdmZip = require('adm-zip')
 const expectedVersion = require('../package.json').version
+const identity = require('../package.json').build
+
+function verifyRustWindowsImage(image, ico, name) {
+  for (const text of [identity.productName, expectedVersion, name + '.exe']) {
+    assert.ok(image.includes(Buffer.from(text, 'utf16le')), name + ' missing Windows property ' + text)
+  }
+  const count = ico.readUInt16LE(4)
+  assert.ok(count > 0)
+  for (let i = 0; i < count; i++) {
+    const entry = 6 + 16 * i
+    const start = ico.readUInt32LE(entry + 12)
+    const size = ico.readUInt32LE(entry + 8)
+    assert.ok(size && start + size <= ico.length && image.includes(ico.subarray(start, start + size)),
+      name + ' missing Visual icon size #' + (i + 1))
+  }
+}
 
 function verifyPackage(file, platform) {
   const read = item => asar.extractFile(file, path.join(...item.split('/')))
@@ -43,6 +61,27 @@ function verifyPackage(file, platform) {
     const binary = read('build/rust/visual-client' + (platform === 'win32-x64' ? '.exe' : ''))
     const manifest = JSON.parse(read('build/rust/build.json'))
     assert.equal(manifest.feature,'visual-client')
+    assert.equal(manifest.version, pkg.version)
+    assert.equal(manifest.appId, identity.appId)
+    assert.equal(manifest.productName, identity.productName)
+    assert.doesNotMatch(main, /github\.com\/horizon-rust\/horizon\/releases\/download/)
+    const helper = read('build/rust/visual-prepare' + (platform === 'win32-x64' ? '.exe' : ''))
+    const data = read('build/rust/visual-exporters.zip')
+    assert.equal(crypto.createHash('sha256').update(helper).digest('hex'), manifest.preparation.executable)
+    assert.equal(crypto.createHash('sha256').update(data).digest('hex'), manifest.preparation.exporters)
+    const exporters = new AdmZip(data)
+    const entries = exporters.getEntries().map(e => e.entryName)
+    assert.equal(entries.length, 382)
+    assert.ok(entries.includes('research-lock.json') && entries.includes('exporters/manifest.json'))
+    assert.equal(entries.filter(n => /^exporters\/(client|server)\/dev\/horizonlab\/parity\/[A-Za-z0-9_$]+\.class$/.test(n)).length, 72)
+    assert.equal(entries.filter(n => /^mods\/horizon\/src\/test\/java\/dev\/horizonlab\/parity\/[A-Za-z0-9_$]+\.java$/.test(n)).length, 308)
+    if (platform === 'win32-x64') {
+      const icon = read('build/visual.ico')
+      verifyRustWindowsImage(binary, icon, 'visual-client')
+      verifyRustWindowsImage(helper, icon, 'visual-prepare')
+      assert.ok(binary.includes(identity.appId) && binary.includes('Visual Client taskbar identity verified'))
+      assert.ok(main.includes(identity.appId))
+    }
     // Optimized string comparisons may be divided across machine words.
     // These runtime messages and storage names stay intact. The game smoke
     // test exercises visual-status and both shortcuts through the actual binary.
@@ -50,6 +89,16 @@ function verifyPackage(file, platform) {
       assert.ok(binary.includes(marker), 'Rust executable missing ' + marker)
     }
     assert.ok(binary.includes('VISUAL_LOCAL_SKIN'), 'Rust executable does not include visual-skin.patch')
+    const loading = fs.readFileSync(path.resolve(__dirname, '../../rust-engine/art/visual-loading.png'))
+    assert.ok(binary.includes(loading), 'Visual loading art missing from native client')
+    for (const stage of ['Gegenstände werden geladen', 'Загрузка предметов']) {
+      assert.ok(binary.includes(Buffer.from(stage)), 'Missing loading page translation: '+stage)
+    }
+    for (const file of ['VisualGoldenHour/sky.wgsl','VisualGoldenHour/post/glow.wgsl',
+      'VisualGoldenHour/post/grade.wgsl', 'VisualClearHorizon/clear.wgsl',
+      'VisualGoldenHour/horizon-shaders.toml', 'VisualClearHorizon/horizon-shaders.toml']) {
+      assert.ok(read('build/rust/shaderpacks/'+file).length, 'Missing bundled shader file: '+file)
+    }
     assert.equal(crypto.createHash('sha256').update(binary).digest('hex'),manifest.sha256)
     assert.ok(read('build/rust/UPSTREAM-LICENSE.txt').length)
     assert.equal(binary.readUInt16LE(0),platform === 'win32-x64' ? 0x5a4d : 0xfacf)

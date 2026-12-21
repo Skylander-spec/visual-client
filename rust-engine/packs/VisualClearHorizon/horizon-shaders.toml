@@ -1,6 +1,6 @@
 schema = 1
 id = "visual_clear_horizon"
-name = "Clear Horizon"
+name = "Visual Clarity"
 version = "1.0.0"
 api = "0.1"
 description = "Crisp terrain, richer colours and soft highlights for long views."

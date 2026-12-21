@@ -6,6 +6,7 @@ import os from 'node:os'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -60,6 +61,12 @@ async function start(name,args) {
   }
   assert.equal((await run('auth '+info.token)).ok,true)
   const status=await until(()=>run('status'),v=>v.screen==='playing'&&v.player&&(!v.server || v.server.loaded),name+' playable world')
+  const logText=fs.readFileSync(path.join(cwd,'engine.log'),'utf8')
+  assert.match(logText,/^Visual Client \d+\.\d+\.\d+/m)
+  if(process.platform==='win32') {
+    const pkg=JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname,'../package.json'),'utf8'))
+    assert.ok(logText.includes('Visual Client taskbar identity verified: '+pkg.build.appId))
+  }
   console.log(name,'in world',status.server?.joined,status.server?.name,status.server?.chunks)
   c.shot=async label=>{
     await run('screenshot '+path.join(cwd,label+'.png'))
@@ -71,6 +78,10 @@ async function start(name,args) {
 try {
   const host=await start('VisualHost',['--test-terrain','--world','MenuTest','--seed','128','--creative','--in-frame'])
   const h=host.run
+  await h('key f3 tap')
+  await delay(350)
+  await host.shot('debug')
+  await h('key f3 tap')
   await h('key rshift tap')
   assert.equal((await h('status')).screen,'visual')
   await h('key rshift repeat')
@@ -162,6 +173,31 @@ try {
   await delay(500)
   await guest.shot('title')
   console.log('Direct join, server limit, visited terrain and disconnect OK')
+  for (const client of [host,guest]) {
+    // Window requests are logical pixels. Compare against an ordinary shot
+    // from this renderer, including the OS display scale (e.g. 150% on Windows).
+    const reference = fs.readFileSync(path.join(client.cwd,client===host ? 'debug.png' : 'title.png'))
+    const viewport = [reference.readUInt32BE(16),reference.readUInt32BE(20)]
+    const pictures = new Set()
+    for (const stage of ['boot','items','open','save','join','terrain']) {
+      const capture = await client.run('visual-loading '+stage)
+      assert.equal(capture.ok, true)
+      assert.deepEqual(capture.size, viewport)
+      assert.equal(capture.language, client===host ? 'de_de' : 'ru_ru')
+      const png = fs.readFileSync(path.join(client.cwd,'loading-'+stage+'.png'))
+      assert.equal(png.subarray(1,4).toString('ascii'), 'PNG')
+      assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],capture.size)
+      assert.ok(png.length > 100_000, 'Loading artwork missing from '+stage)
+      pictures.add(createHash('sha256').update(png).digest('hex'))
+    }
+    assert.equal(pictures.size, 6, 'The loading frames must be distinct')
+    for (const page of ['main','horizon','extras','graphics','graphics-advanced','mods','shader-packs']) {
+      await client.run('options '+page)
+      await delay(175)
+      await client.shot('settings-'+(page==='horizon'?'visual':page))
+    }
+  }
+  console.log('12 loading frames, Visual settings, graphics, extras, mods and shaders captured for DE and RU')
 } finally {
   for (const c of clients) {
     if(c.child.exitCode===null){

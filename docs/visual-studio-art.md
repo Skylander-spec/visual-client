@@ -27,6 +27,19 @@ On the RIGHT at 70% x stands a beautiful Japanese red pagoda with layered upturn
 Leave the entire left 42 percent of the picture dark indigo with peaceful clean negative space for us to later place a title. On the far left edge hints of a dark silhouetted overhanging ancient pine tree on the near cliff. The sky on the left has a few tiny stars. Left side stays low contrast with NO focal subjects. Composition must be asymmetrical, skyline goes down in the middle. 
 A gorgeous high fidelity voxel world made from small stepped cuboids. Rich atmospheric perspective with clearly shaped blocky clouds. The feeling of a premium raytraced sandbox game with hand placed pixel detail and studio key art polish. Volumetric light, deep violet shadows, bright coral highlights, crisp with depth of field, quiet and sophisticated, never photographic. No characters or known game assets. Extremely readable amazing silhouette. No letters, no watermark.
 
+## Crystal dragon loading screen
+
+The original art in [visual-loading.png](../rust-engine/art/visual-loading.png)
+is a 1672 × 941 PNG made with the built-in Imagegen tool. The Rust client
+adds its own lettering, keyboard tips, lighting and animated progress display.
+The first frame uses a small atlas that also works before the game assets load.
+
+### Generation prompt
+
+Create one original full-bleed widescreen 16:9 digital key art backdrop for a voxel adventure game's loading screen. No typography or UI in the image. All artwork is original. The scene is a serene midnight-blue mountain pass in a vast world of beautifully crafted small cuboids, shimmering with luminous cyan crystals, indigo distant peaks, thin lavender mist layered over pine forests and a winding river reflecting the last streaks of an apricot and pink sunset. Crisp premium game illustration with richly varied hand-placed square pixel clusters, strong atmosphere and dramatic rim light, deep violet shadows, a few very subtle faraway stars.
+The hero is a charming original little crystal dragon resting atop a rocky cliff on the RIGHT third at x=72%, y=51%, its silhouette clear against the luminous warm horizon. It sits like a cat, with four small sturdy paws and a curled tail, two elegant folded crystalline wings, small angular ears, translucent blue crystal horns and spikes catching the light. The little dragon gazes to the left over the world in an expressive three-quarter profile with a single luminous warm eye visible. Its dark petrol-blue scales are made from stepped geometric facets with glowing turquoise edges. Adorable but majestic. Frame it with a few clusters of glowing, translucent stepped cyan crystal spires and a small amber lantern on the right, with a couple of distant warm windows in the valley. Keep the hero within the inner 80% of the image.
+Composition for a left-aligned menu overlay: entire LEFT 45% low contrast, very dark cool night blue negative space with subtle silhouettes of nearby overhanging fir branches and layers of hazy mountains, no bright light sources on that side. Keep the lower fifth especially dark. The luminous sky, detail and focal point belong to the right half. No people, no recognizable characters or existing game assets, no words, no logo, no overlay, no progress bar, no borders or watermark. One immersive environment, high polish, very sharp and detailed, no photographic textures.
+
 ## Shared menu graphics, motion and sound
 
 The UI atlas contains original vector pictograms, a blade illustration, masks and glyphs. It uses [Manrope](https://fonts.google.com/specimen/Manrope) under the SIL Open Font License. See `launcher/src/shared/art/Manrope-OFL.txt`. To regenerate it, use JDK 21, the [Manrope variable font](https://github.com/google/fonts/tree/main/ofl/manrope) and fontTools. From the launcher folder run

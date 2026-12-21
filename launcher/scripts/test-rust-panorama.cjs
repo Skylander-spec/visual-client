@@ -14,14 +14,81 @@ test('prepared Rust starts the engine directly without a launcher or account cal
   const graphics=path.join(root,'horizon/horizon-graphics.txt');assert.match(fs.readFileSync(graphics,'utf8'),/lodDistance:256/);assert.match(fs.readFileSync(graphics,'utf8'),/fog:false/);fs.writeFileSync(graphics,'lodDistance:64\nfarDetail:full\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:64\nfarDetail:full\n');fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));fs.writeFileSync(graphics,'lodDistance:96\nfog:true\n');fs.writeFileSync(path.join(root,'horizon/horizon.txt'),'lodDistance:512\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:96\nfog:false\n');fs.unlinkSync(graphics);fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:512\nfog:false\n')});
 test('modern asset index supplies HD panorama even without a client JAR',t=>{const root=temp(t);const objects={};for(let i=0;i<6;i++){const hash=String(i+1).padStart(40,'0');const b=Buffer.alloc(1200);Buffer.from('89504e470d0a1a0a','hex').copy(b);b.writeUInt32BE(1024,16);b.writeUInt32BE(1024,20);objects[`minecraft/textures/gui/title/background/panorama_${i}.png`]={hash,size:b.length};const dir=path.join(root,'assets/objects',hash.slice(0,2));fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,hash),b)}fs.mkdirSync(path.join(root,'assets/indexes'),{recursive:true});fs.writeFileSync(path.join(root,'assets/indexes/34.json'),JSON.stringify({objects}));const api=load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});const faces=api.panoramaFaces();assert.equal(faces.length,6);assert.equal(Buffer.from(faces[0].split(',')[1],'base64').readUInt32BE(16),1024)});
 
+test('packaged shader copies resume without native opendir or overwriting player files', async t => {
+  const root = temp(t)
+  const bundle = path.join(root, 'app.asar/build/rust')
+  const shared = path.join(root, 'runtimes/visual-assets-26.3-v0.2.97')
+  const target = path.join(root, 'horizon/shaderpacks')
+  fs.mkdirSync(shared, {recursive:true})
+  fs.writeFileSync(path.join(shared, 'horizon-resources.json'), '{}')
+  fs.mkdirSync(path.join(target, 'VisualGoldenHour'), {recursive:true})
+  fs.writeFileSync(path.join(target, 'VisualGoldenHour/sky.wgsl'), 'mine')
+  for (const name of ['VisualGoldenHour', 'VisualClearHorizon']) {
+    const dir = path.join(bundle, 'shaderpacks', name)
+    fs.mkdirSync(path.join(dir, 'post'), {recursive:true})
+    fs.writeFileSync(path.join(dir, 'sky.wgsl'), 'default')
+    fs.writeFileSync(path.join(dir, 'post/glow.wgsl'), 'post')
+    fs.writeFileSync(path.join(dir, 'horizon-shaders.toml'), name)
+  }
+  const binary = Buffer.from('visual fixture')
+  fs.writeFileSync(path.join(bundle,process.platform==='win32'?'visual-client.exe':'visual-client'),binary)
+  fs.writeFileSync(path.join(bundle,'build.json'),JSON.stringify({
+    sha256:require('crypto').createHash('sha256').update(binary).digest('hex')
+  }))
+  let launches = 0
+  const api = load('horizon.ts', {
+    fs: {...fs, cpSync:()=>{throw new Error('opendir not available in ASAR')}},
+    electron: {app:{getAppPath:()=>path.join(root,'app.asar')}},
+    child_process: {execFile:require('child_process').execFile, spawn:()=>{
+      launches++
+      const child = new EventEmitter()
+      queueMicrotask(()=>{child.emit('spawn');child.emit('close',0)})
+      return child
+    }},
+    './paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
+    './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'}),touchLastPlayed:()=>{}},
+    './errors':{VError:Error}, './modrinth':{downloadFile:()=>assert.fail('download')}
+  })
+  await api.playHorizon('test',()=>{})
+  const read = file=>fs.readFileSync(path.join(target,file),'utf8')
+  assert.equal(read('VisualGoldenHour/sky.wgsl'),'mine')
+  assert.equal(read('VisualGoldenHour/post/glow.wgsl'),'post')
+  assert.equal(read('VisualGoldenHour/horizon-shaders.toml'),'VisualGoldenHour')
+  assert.equal(read('VisualClearHorizon/sky.wgsl'),'default')
+  fs.unlinkSync(path.join(target,'VisualGoldenHour/post/glow.wgsl'))
+  fs.renameSync(path.join(target,'VisualClearHorizon'),path.join(target,'my-own-pack'))
+  fs.writeFileSync(path.join(target,'VisualClearHorizon'),'keep')
+  await api.playHorizon('test',()=>{})
+  assert.equal(launches,2)
+  assert.equal(read('VisualClearHorizon'),'keep')
+  assert.equal(fs.existsSync(path.join(target,'VisualGoldenHour/post/glow.wgsl')),false)
+  assert.match(fs.readFileSync(path.join(root,'rust-setup.log'),'utf8'), /Skipped bundled shader/)
+})
+
+function bundleForTest(root,pins,extra) {
+  const dir=path.join(root,'build/rust')
+  fs.mkdirSync(dir,{recursive:true})
+  const program=Buffer.from('fixture')
+  const archive=new Zip()
+  archive.addFile('research-lock.json',Buffer.from(JSON.stringify({minecraft:pins})))
+  if(extra)archive.addFile(extra,Buffer.from('fixture'))
+  const exporters=archive.toBuffer()
+  const sha=b=>require('crypto').createHash('sha256').update(b).digest('hex')
+  fs.writeFileSync(path.join(dir,process.platform==='win32'?'visual-prepare.exe':'visual-prepare'),program)
+  fs.writeFileSync(path.join(dir,'visual-exporters.zip'),exporters)
+  fs.writeFileSync(path.join(dir,'build.json'),JSON.stringify({
+    preparation:{executable:sha(program),exporters:sha(exporters)}
+  }))
+  return dir
+}
+
 test('fresh Visual profile prepares Minecraft resources without a Horizon installation', async t => {
-  const root = temp(t), dir = path.join(root, 'rust-engine/v0.2.97');
-  fs.mkdirSync(dir, {recursive:true}); fs.writeFileSync(path.join(dir,'.visual-ready'),'v0.2.97'); fs.writeFileSync(path.join(dir,process.platform==='win32'?'horizon-client.exe':'horizon-client'),'fixture');
+  const root=temp(t);
   const sha = b => require('crypto').createHash('sha1').update(b).digest('hex');
   const client=Buffer.from('client'), server=Buffer.from('server'), asset=Buffer.from('asset');
   const index=Buffer.from(JSON.stringify({objects:{sample:{hash:sha(asset)},sameBytes:{hash:sha(asset)}}}));
   const manifest=Buffer.from(JSON.stringify({libraries:[{downloads:{artifact:{path:'test/library.jar',url:'https://libraries.minecraft.net/library.jar',sha1:sha(asset)}}}],downloads:{client:{url:'https://piston-data.mojang.com/client'},server:{url:'https://piston-data.mojang.com/server'}},assetIndex:{id:'34',url:'https://piston-meta.mojang.com/index',sha1:sha(index)}}));
-  fs.writeFileSync(path.join(dir,'research-lock.json'),JSON.stringify({minecraft:{manifest_sha1:sha(manifest),client_sha1:sha(client),server_sha1:sha(server),java_major:25}}));
+  bundleForTest(root,{manifest_sha1:sha(manifest),client_sha1:sha(client),server_sha1:sha(server),java_major:25});
   const downloads=[]; let prepared=false;
   const api=load('horizon.ts',{
     electron:{app:{getAppPath:()=>root}},
@@ -30,16 +97,38 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
     './launch':{ensureJava:async()=> 'C:/java/bin/java.exe'},
     './errors':{VError:Error},
     './modrinth':{downloadFile:async(url,dest)=>{downloads.push(url); fs.writeFileSync(dest,url.includes('/packages/')?manifest:url.endsWith('/client')?client:url.endsWith('/server')?server:url.endsWith('/index')?index:asset)}},
-    child_process:{execFile:(exe,args,opts,callback)=>{
-      assert.match(exe,/horizon-prepare/); assert.equal(fs.existsSync(path.join(root,'horizon-launcher')),false);
+    child_process:{execFile:Object.assign(()=>assert.fail('expected promisified execFile'), {
+      [require('node:util').promisify.custom]:(exe,args,opts)=>{
+      assert.match(exe,/visual-prepare/);
+      const dir=opts.cwd
+      assert.equal(opts.windowsHide,true)
+      assert.equal(args[1],dir)
+      assert.ok(fs.existsSync(path.join(dir,'research-lock.json')))
+      assert.equal(fs.existsSync(path.join(root,'horizon-launcher')),false);
       assert.equal(fs.readFileSync(path.join(root,'minecraft/versions/26.3/26.3.jar'),'utf8'),'client');
       const resources=path.join(dir,'.local/horizon-client/26.3'); fs.mkdirSync(resources,{recursive:true});fs.writeFileSync(path.join(resources,'horizon-resources.json'),'{}');
-      assert.equal(fs.readFileSync(path.join(root,'minecraft/libraries/test/library.jar'),'utf8'),'asset');prepared=true;callback(null,'','');
-    }}
+      assert.equal(fs.readFileSync(path.join(root,'minecraft/libraries/test/library.jar'),'utf8'),'asset')
+      const stdout = new EventEmitter()
+      const result=new Promise(resolve=>process.nextTick(() => {
+        stdout.emit('data','Exporting block states (fixture)\n')
+        stdout.emit('data','Running vanilla data generator\n')
+        stdout.emit('data','Exporting entity models (fixture)\n')
+        prepared=true
+        resolve({stdout:'',stderr:''})
+      }))
+      return Object.assign(result,{child:{stdout}})
+    }})}
   });
   const statuses = [];
-  await api.setupHorizon('fresh', (key, vars) => statuses.push([key, vars?.pct]));
+  await Promise.all([
+    api.setupHorizon('fresh', (key, vars) => statuses.push([key, vars?.pct])),
+    api.setupHorizon('second')
+  ])
+  assert.equal(downloads.some(url=>url.includes('github.com')),false)
+  assert.ok(fs.existsSync(path.join(root,'runtimes/visual-assets-26.3-v0.2.97/horizon-resources.json')))
   assert.equal(prepared,true); assert.equal(downloads.length,6);
+  assert.deepEqual(statuses.filter(([key]) => key.startsWith('engine.export')).map(([key]) => key),
+    ['engine.exporting','engine.exportBlocks','engine.exportWorld','engine.exportModels'])
   assert.deepEqual(statuses.filter(([key]) => key === 'engine.assets'),
     [['engine.assets', 0], ['engine.assets', 100]]);
   assert.equal(fs.existsSync(path.join(root,'minecraft/assets/indexes/34.json')),true);
@@ -48,26 +137,51 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
   assert.match(log,/engine.exporting/);
   assert.match(log,/Rust resources ready/);
   await api.setupHorizon('fresh'); assert.equal(downloads.length,6);
+  assert.equal(fs.readFileSync(path.join(root,'rust-setup.log'),'utf8'),log)
 });
 
-test('original Windows archive installs from scratch with its nested directory', {skip:!process.env.VISUAL_TEST_ENGINE_ZIP}, async t => {
- const root=temp(t); let manifestRequested=false;
- const api=load('horizon.ts',{
-  electron:{app:{getAppPath:()=>root}},'./paths':{DATA_DIR:root,MC_ROOT:path.join(root,'minecraft'),instanceDir:()=>root},
-  './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'})},'./errors':{VError:Error},
-  './modrinth':{downloadFile:async(url,dest)=>{if(url.includes('github.com/'))fs.copyFileSync(process.env.VISUAL_TEST_ENGINE_ZIP,dest);else {manifestRequested=true;throw Error('fixture: stop before Minecraft download')}}}
- });
- await assert.rejects(api.setupHorizon('fresh'),/fixture: stop before Minecraft download/);
- assert.equal(manifestRequested,true);
- assert.equal(fs.existsSync(path.join(root,'horizon-launcher')),false);
- assert.equal(fs.existsSync(path.join(root,'rust-engine/v0.2.97/horizon-windows-x64/horizon-prepare.exe')),true);
- assert.equal(fs.existsSync(path.join(root,'rust-engine/v0.2.97/.visual-ready')),true);
-});
+test('legacy assets work without any old game or installer executable', async t => {
+  for (const folder of ['horizon-launcher/versions/v0.2.97', 'rust-engine/v0.2.97/horizon-windows-x64',
+    'rust-engine/v0.2.97/horizon-macos-arm64', 'rust-engine/v0.2.97']) {
+    const root=temp(t)
+    const assets=path.join(root,folder,'.local/horizon-client/26.3')
+    fs.mkdirSync(assets,{recursive:true})
+    fs.writeFileSync(path.join(assets,'horizon-resources.json'),'{}')
+    const api=load('horizon.ts',{
+      electron:{app:{getAppPath:()=>assert.fail('preparer requested')}},
+      './paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
+      './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'})},
+      './errors':{VError:Error},
+      './modrinth':{downloadFile:async()=>assert.fail('download requested')}
+    })
+    await api.setupHorizon('old')
+    assert.ok(fs.existsSync(path.join(assets,'horizon-resources.json')))
+  }
+})
+
+test('setup rejects altered helpers, damaged exporters and unexpected payloads before any downloads', async t => {
+  for (const part of ['helper','exporters','files']) {
+    const root=temp(t)
+    const dir=bundleForTest(root,{},part==='files'?'other/program.exe':null)
+    if(part!=='files') fs.appendFileSync(path.join(dir,part==='exporters'?'visual-exporters.zip':
+      process.platform==='win32'?'visual-prepare.exe':'visual-prepare'),'altered')
+    const api=load('horizon.ts',{
+      electron:{app:{getAppPath:()=>root}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
+      './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'})},'./errors':{VError:Error},
+      './modrinth':{downloadFile:async()=>assert.fail('download requested')}
+    })
+    await assert.rejects(api.setupHorizon('fresh'),part==='files'?/engine.archive/:/engine.checksum/)
+    assert.equal(fs.existsSync(path.join(root,'runtimes/visual-assets-26.3-v0.2.97')),false)
+    if (fs.existsSync(path.join(root,'runtimes')))
+      assert.ok(fs.readdirSync(path.join(root,'runtimes')).every(x=>!x.startsWith('.visual-prepare-')))
+  }
+})
 
 test('setup retains a diagnostic log and exposes unexpected failure details', async t => {
  const root=temp(t); class TestError extends Error {constructor(key,vars){super(key);this.key=key;this.vars=vars}}
+ bundleForTest(root,{manifest_sha1:'a'.repeat(40)})
  const api=load('horizon.ts',{
-  electron:{app:{}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
+  electron:{app:{getAppPath:()=>root}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
   './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'})},'./errors':{VError:TestError},
   './modrinth':{downloadFile:async()=>{throw Error('fixture connection closed')}}
  });

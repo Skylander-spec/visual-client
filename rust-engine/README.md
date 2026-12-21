@@ -18,6 +18,38 @@ Run `node scripts/build-visual-rust.mjs` from the launcher directory.
 Source checkout and Cargo output stay outside the synchronized project folder.
 No Minecraft assets or prepared resources belong in this directory.
 
+## Visual Client 1.10.6
+
+The launcher builds the native client from the revision above. The supported
+package targets are Windows x64 and macOS arm64. Three more patches follow
+the 1.10.5 studio patch in this order.
+
+1. `visual-brand.patch` sets the title, icon, product metadata and Windows
+   taskbar ID from the launcher. The game checks the ID after registration.
+   The license, protocol identifiers, existing profile paths and pack formats
+   retain their upstream names for attribution and compatibility.
+2. `visual-prepare.patch` builds the preparation helper. The build script
+   obtains the pinned exporter archive or reads `VISUAL_EXPORTER_ARCHIVE`
+   from disk. It verifies the SHA-256 digest and each exporter class.
+   Only the exporter inputs, locally built binaries and Visual resources are
+   packaged. The launcher checks for existing prepared resources before
+   using Java 25 for preparation. Gameplay runs in the native executable.
+3. `visual-loading.patch` wires [the loading renderer](src/visual_loading.rs)
+   into bootstrap, resource loads, world entry, server connections, dimension
+   changes and saves. A minimal atlas holds [the artwork](art/visual-loading.png)
+   and text until the full HUD is ready. Stage percentages follow the loader's
+   checkpoints. An animated segment indicates work without a measured total.
+   Labels are in `visual-settings.json` for German and Russian, with English
+   as the fallback. No extra mod or asset download is needed for this UI.
+
+From `launcher/`, run `npm run build:rust` before packaging. The build checks
+the patch sequence on a temporary copy. Use `VISUAL_RUST_SOURCE` to point to
+a separate checkout if an older development tree has diverged.
+The local integration command below captures six loading phases per language
+for the German and Russian test profiles using the offscreen GPU renderer.
+It writes PNGs into the printed temporary test directory. These tests use a
+local server and do not verify authentication on public servers.
+
 ## Integrated studio in 1.10.5
 
 The third patch, `visual-menu.patch`, implements the Visual title, widget theme,

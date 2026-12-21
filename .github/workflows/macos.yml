@@ -1,7 +1,7 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/visual-studio-1.10.5]
+    branches: [codex/visual-loading-1.10.6]
 permissions:
   contents: read
 jobs:
@@ -60,8 +60,11 @@ jobs:
         working-directory: launcher
         run: |
           test "$(uname -m)" = arm64
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           npm run build:rust
           file build/rust/visual-client | grep 'Mach-O.*arm64'
+          file build/rust/visual-prepare | grep 'Mach-O.*arm64'
+          test -s build/rust/visual-exporters.zip
           build/rust/visual-client --help >/dev/null
         env:
           CARGO_BUILD_JOBS: 2
@@ -117,7 +120,7 @@ jobs:
           name: visual-engine-apple
           path: launcher/build/rust
       - if: matrix.arch == 'arm64'
-        run: chmod +x build/rust/visual-client
+        run: chmod +x build/rust/visual-client build/rust/visual-prepare
       - run: npm run build
       - name: Package application and create disk image
         if: matrix.platform == 'darwin'

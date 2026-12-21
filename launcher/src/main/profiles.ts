@@ -85,7 +85,7 @@ export function saveProfile(profile: Partial<Profile> & { name: string; mcVersio
   // Ignore legacy auto-install flags even when an older profile is duplicated.
   existing.autoVisuals = false
   if (existing.engine === 'horizon') {
-    if (existing.mcVersion !== '26.3') throw new Error('Horizon currently supports Minecraft 26.3 only.')
+    if (existing.mcVersion !== '26.3') throw new Error('Visual Client Rust requires Minecraft 26.3.')
     existing.loader = 'vanilla'
     existing.mods = []
   }

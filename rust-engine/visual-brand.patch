@@ -1,0 +1,961 @@
+diff --git a/crates/horizon-client/build.rs b/crates/horizon-client/build.rs
+index d99b304..6565d72 100644
+--- a/crates/horizon-client/build.rs
++++ b/crates/horizon-client/build.rs
+@@ -1,12 +1,38 @@
+-//! Embeds Horizon's icon (`packaging/icons/horizon.ico`) in the Windows executables, as icon
+-//! resource 1: Explorer and the task bar show it, and the window takes it as its icon.
++//! Windows file properties and Explorer icon. The Visual build receives its
++//! identity from the same package manifest used to make the Start menu link.
+ fn main() {
+     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+-    let ico = format!("{dir}/../../packaging/icons/horizon.ico");
++    let visual = std::env::var_os("CARGO_FEATURE_VISUAL_CLIENT").is_some();
++    for key in ["VISUAL_ICON_ICO", "VISUAL_ICON_PNG", "VISUAL_APP_ID", "VISUAL_CLIENT_VERSION"] {
++        println!("cargo:rerun-if-env-changed={key}");
++    }
++    let ico = if visual {
++        let png = std::env::var("VISUAL_ICON_PNG").expect("build Visual via npm run build:rust");
++        println!("cargo:rerun-if-changed={png}");
++        std::env::var("VISUAL_ICON_ICO").expect("missing Visual .ico")
++    } else {
++        format!("{dir}/../../packaging/icons/horizon.ico")
++    };
+     println!("cargo:rerun-if-changed={ico}");
+     #[cfg(windows)]
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+         let mut resource = winresource::WindowsResource::new();
++        if visual {
++            use winresource::VersionInfo;
++            let version = std::env::var("VISUAL_CLIENT_VERSION").expect("missing Visual version");
++            let mut numbers = version.split('.').map(|s| s.parse::<u16>().expect("numeric version"));
++            let packed = (0..4).fold(0u64, |v, _| (v << 16) | u64::from(numbers.next().unwrap_or(0)));
++            resource
++                .set("FileDescription", "Visual Client")
++                .set("ProductName", "Visual Client")
++                .set("CompanyName", "Visual Client")
++                .set("InternalName", "Visual Client")
++                .set("OriginalFilename", "visual-client.exe")
++                .set("FileVersion", &version)
++                .set("ProductVersion", &version)
++                .set_version_info(VersionInfo::FILEVERSION, packed)
++                .set_version_info(VersionInfo::PRODUCTVERSION, packed);
++        }
+         resource.set_icon(&ico);
+         if let Err(e) = resource.compile() {
+             panic!("embedding {ico}: {e}");
+diff --git a/crates/horizon-client/src/assets.rs b/crates/horizon-client/src/assets.rs
+index 63c237c..bd13c9c 100644
+--- a/crates/horizon-client/src/assets.rs
++++ b/crates/horizon-client/src/assets.rs
+@@ -106,7 +106,7 @@ impl Assets {
+             root.join("horizon-resources.json"),
+         )?))?;
+         if manifest["data_version"].as_i64() != Some(i64::from(DATA_VERSION)) {
+-            return Err(invalid("resources do not match Horizon's pinned data version").into());
++            return Err(invalid("resources do not match the pinned Minecraft data version").into());
+         }
+         let (registry, flags) =
+             BlockRegistry::from_facts_json_with_flags(File::open(root.join("facts.json"))?)?;
+diff --git a/crates/horizon-client/src/crash.rs b/crates/horizon-client/src/crash.rs
+index 5490808..7f2fd45 100644
+--- a/crates/horizon-client/src/crash.rs
++++ b/crates/horizon-client/src/crash.rs
+@@ -68,7 +68,7 @@ impl Report {
+     pub fn text(&self) -> String {
+         let comment = COMMENTS[self.time.timestamp().rem_euclid(COMMENTS.len() as i64) as usize];
+         let mut out = String::new();
+-        let _ = writeln!(out, "---- Horizon Crash Report ----");
++        let _ = writeln!(out, "---- {} Crash Report ----", crate::PRODUCT_NAME);
+         let _ = writeln!(out, "// {comment}\n");
+         let _ = writeln!(out, "Time: {}", self.time.format("%Y-%m-%d %H:%M:%S"));
+         let _ = writeln!(out, "Description: {}\n", self.description);
+@@ -108,6 +108,12 @@ impl Report {
+ /// The release this binary is (`v0.2.3`); a nightly's label (`Nightly 2026-10-28 · 0c02067`); for a
+ /// release from before 0.2, its tag and the client's crate version; for a build from source, that
+ /// version alone.
++#[cfg(feature = "visual-client")]
++pub fn version() -> String {
++    crate::PRODUCT_VERSION.to_owned()
++}
++
++#[cfg(not(feature = "visual-client"))]
+ pub fn version() -> String {
+     if let Some(label) = horizon_core::release::nightly_label() {
+         return label;
+@@ -253,7 +259,7 @@ fn memory() -> String {
+ /// The report's details: Horizon's and the machine's, then what the game set as it ran.
+ pub fn system_details() -> Vec<(String, String)> {
+     let mut out = vec![
+-        ("Horizon Version".to_owned(), version()),
++        (format!("{} Version", crate::PRODUCT_NAME), version()),
+         (
+             "Minecraft Version".to_owned(),
+             horizon_core::VANILLA_VERSION.to_owned(),
+@@ -283,7 +289,8 @@ fn deliver(home: &Path, report: Report) -> Option<PathBuf> {
+     crate::logging::write_only(
+         log::Level::Error,
+         &format!(
+-            "Horizon crashed: {}\n{}",
++            "{} crashed: {}\n{}",
++            crate::PRODUCT_NAME,
+             report.error,
+             report
+                 .stack
+@@ -297,11 +304,11 @@ fn deliver(home: &Path, report: Report) -> Option<PathBuf> {
+     crate::telemetry::keep_crash(home, &report);
+     match report.save(home) {
+         Ok(path) => {
+-            eprintln!("Horizon: crash report saved to {}", path.display());
++            eprintln!("{}: crash report saved to {}", crate::PRODUCT_NAME, path.display());
+             Some(path)
+         }
+         Err(e) => {
+-            eprintln!("Horizon: could not save a crash report: {e}");
++            eprintln!("{}: could not save a crash report: {e}", crate::PRODUCT_NAME);
+             eprintln!("{}", report.text());
+             None
+         }
+@@ -326,16 +333,16 @@ fn panic_message(info: &std::panic::PanicHookInfo) -> String {
+ /// frames go. Paths inside the workspace lose the build machine's prefix.
+ pub fn stack_lines(backtrace: &str, from_panic: bool) -> String {
+     // The workspace as it was on the machine that built this binary (it need not exist here).
+-    let manifest = env!("CARGO_MANIFEST_DIR");
++    let manifest = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+     let root = manifest
+         .strip_suffix("crates/horizon-client")
+-        .unwrap_or(manifest);
++        .unwrap_or(&manifest);
+     let mut frames: Vec<(String, Option<String>)> = Vec::new();
+     for line in backtrace.lines() {
+         let line = line.trim();
+         if let Some(at) = line.strip_prefix("at ") {
+             if let Some(frame) = frames.last_mut() {
+-                frame.1 = Some(short_path(at, root).to_owned());
++                frame.1 = Some(short_path(&at.replace('\\', "/"), root).to_owned());
+             }
+         } else if let Some((n, name)) = line.split_once(": ")
+             && n.chars().all(|c| c.is_ascii_digit())
+@@ -396,16 +403,29 @@ fn short_path<'a>(path: &'a str, root: &str) -> &'a str {
+     path
+ }
+ 
++/// Optimised Windows builds ship without the developer's PDB. Keep the
++/// actual source location supplied by Rust when the top frame has no line.
++fn capture_stack(from_panic: bool, at: Option<&std::panic::Location<'_>>) -> String {
++    let mut stack = stack_lines(
++        &std::backtrace::Backtrace::force_capture().to_string(),
++        from_panic,
++    );
++    if let Some(at) = at
++        && !stack.lines().next().is_some_and(|frame| frame.contains(".rs:"))
++    {
++        let label = if from_panic { "panic" } else { "debug crash" };
++        stack.insert_str(0, &format!("{label} ({at})\n"));
++    }
++    stack
++}
++
+ /// A report for a panic, with the stack captured now (RUST_BACKTRACE or not).
+ pub fn panic_report(info: &std::panic::PanicHookInfo, side: &'static str) -> Report {
+     Report {
+         time: Local::now(),
+         description: "Unexpected error".into(),
+         error: panic_message(info),
+-        stack: stack_lines(
+-            &std::backtrace::Backtrace::force_capture().to_string(),
+-            true,
+-        ),
++        stack: capture_stack(true, info.location()),
+         thread: thread_name(),
+         side,
+         details: system_details(),
+@@ -445,10 +465,7 @@ impl DebugCrash {
+     #[allow(clippy::new_without_default)]
+     pub fn new() -> Self {
+         Self {
+-            stack: stack_lines(
+-                &std::backtrace::Backtrace::force_capture().to_string(),
+-                false,
+-            ),
++            stack: capture_stack(false, Some(std::panic::Location::caller())),
+         }
+     }
+ }
+@@ -531,6 +548,13 @@ mod tests {
+     use super::*;
+ 
+     #[test]
++    #[cfg(feature = "visual-client")]
++    fn visual_reports_the_launcher_version() {
++        assert_eq!(super::version(), env!("VISUAL_CLIENT_VERSION"));
++    }
++
++    #[test]
++    #[cfg(not(feature = "visual-client"))]
+     fn a_release_reports_its_built_in_version() {
+         // release.yml builds with HORIZON_VERSION (docs/versioning.md): `v0.2.3`, wherever it is installed.
+         if let Some(label) = horizon_core::release::nightly_label() {
+@@ -576,7 +600,7 @@ mod tests {
+     fn the_report_reads_like_vanillas() {
+         let text = report().text();
+         let lines: Vec<&str> = text.lines().collect();
+-        assert_eq!(lines[0], "---- Horizon Crash Report ----");
++        assert_eq!(lines[0], format!("---- {} Crash Report ----", crate::PRODUCT_NAME));
+         assert!(lines[1].starts_with("// "));
+         assert_eq!(lines[3], "Time: 2026-10-14 09:05:07");
+         assert_eq!(lines[4], "Description: Unexpected error");
+@@ -607,6 +631,18 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn windows_report_drops_the_build_and_cargo_directories() {
++        let raw = format!(
++            "0: user_code\n   at {}\\src\\game.rs:10:4\n1: dep\n   at C:\\dev\\.cargo\\registry\\src\\abc\\dep-1.0\\src\\lib.rs:42:1\n",
++            env!("CARGO_MANIFEST_DIR").replace('/', "\\")
++        );
++        assert_eq!(
++            stack_lines(&raw, false),
++            "user_code (crates/horizon-client/src/game.rs:10:4)\ndep (dep-1.0/src/lib.rs:42:1)\n"
++        );
++    }
++
+     #[test]
+     fn the_debug_crash_is_reported_as_vanillas() {
+         let error: Box<dyn std::error::Error> = DebugCrash::new().into();
+diff --git a/crates/horizon-client/src/extras.rs b/crates/horizon-client/src/extras.rs
+index c8150f5..9d6dc91 100644
+--- a/crates/horizon-client/src/extras.rs
++++ b/crates/horizon-client/src/extras.rs
+@@ -484,13 +484,13 @@ impl Item {
+                 "Sorts the part under the cursor. Click, then press a key; Escape unbinds it."
+             }
+             Item::NoAi => {
+-                "Hides and turns off every AI feature: agent control, horizon-ctl and the MCP servers. The launcher's switch too."
++                "Disable local agent control and hide its settings."
+             }
+             Item::DiscordPresence => {
+                 "Shows Playing Horizon on your Discord profile while Discord runs: menus, single player or multiplayer, the dimension and the time played. Never a world's name or a server's address."
+             }
+             Item::AgentControl => {
+-                "Your own AI agent can play this game through horizon-ctl or an MCP client, on this computer only."
++                "Allow local control by an AI agent on this computer."
+             }
+         }
+     }
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index f2578b6..9f68f5c 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -394,6 +394,15 @@ impl Options {
+         while let Some(arg) = args.next() {
+             match arg.as_str() {
+                 "--help" | "-h" => {
++                    #[cfg(feature = "visual-client")]
++                    {
++                        println!(
++                            "Visual Client {} · Minecraft {} · Rust\n  --resources PATH\n  --world NAME\n  --server HOST[:PORT]\n  --name NAME\n  --render-distance N\n  Right Shift: Visual menu    Esc: Back",
++                            horizon_client::PRODUCT_VERSION,
++                            horizon_core::VANILLA_VERSION
++                        );
++                    }
++                    #[cfg(not(feature = "visual-client"))]
+                     println!(
+                         "Horizon — Minecraft Java Edition {} in Rust\n\n  --resources PATH        Prepared resources (horizon-prepare)\n  --render-distance N     Chunks, 2..64 (default 12)\n  --world NAME            World folder under saves/ (default \"New World\")\n  --seed N                World seed for new worlds (default 0)\n  --width N, --height N   Window size (default 1280 x 720)\n  --creative              Creative mode (default survival)\n  --test-terrain          Simple test terrain instead of vanilla generation\n  --frames N              Exit after N frames (testing)\n  --world-frames N        Exit after N frames drawn in the world (testing)\n  --smoke-report PATH     Write a JSON report on exit\n  --benchmark SCENARIO    Run a benchmark (standard, village, forest, ocean, mountain), write its report to benchmarks/ and quit\n  --control               Accept horizon-ctl commands on a local socket\n  --control-socket PATH   Control socket path (default $XDG_RUNTIME_DIR/horizon-control.sock)\n  --server HOST[:PORT]    Join a multiplayer server (offline mode) at start\n  --quickPlaySingleplayer WORLD  Open this world of saves/ at start, only if it exists (vanilla's)\n  --quickPlayMultiplayer HOST[:PORT]  The same as --server (vanilla's name)\n  --name NAME             Player name for multiplayer (default: generated once, kept in horizon-player.txt)\n  --session-file PATH     Signed-in account from the launcher (read once, then deleted)\n  --dev-mod PATH          A Horizon mod (.hmod or folder) to develop: always on, reloaded when rebuilt\n  --in-frame              Run single player's world in the frame, not on its server thread\n  --pregen                Add Horizon's /pregen command (docs/pregeneration.md)\n\nControls: mouse look, WASD move, Space jump, Left Shift sneak, Left Ctrl sprint,\nleft click break, right click place/use, 1-9/scroll hotbar, E inventory,\nQ drop, F3 debug, Esc pause.",
+                         horizon_core::VANILLA_VERSION
+@@ -12704,14 +12713,7 @@ impl ApplicationHandler for Game<'_> {
+         let fullscreen = self.settings.fullscreen;
+         let size = self.options.window_size.map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+-        let attributes = Window::default_attributes()
+-            .with_title(if cfg!(feature = "visual-client") { "Visual Client | Rust Beta" } else { "Horizon" })
+-            .with_window_icon(visual_window_icon());
+-        // Wayland names the window by its app id, which the horizon.desktop entry matches.
+-        #[cfg(target_os = "linux")]
+-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+-            attributes, "horizon", "horizon",
+-        );
++        let attributes = game_window_attributes();
+         let window = match event_loop.create_window(
+             attributes
+                 .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+@@ -13528,7 +13530,9 @@ impl ApplicationHandler for Game<'_> {
+                     self.track_toggle_screens();
+                     // For the "I'm playing" ping: an atomic, sent on when it changes.
+                     horizon_client::heartbeat::set_lan(self.is_published());
+-                    self.update_discord_presence();
++                    if !cfg!(feature = "visual-client") {
++                        self.update_discord_presence();
++                    }
+                     let steps = self.clock.advance(elapsed);
+                     // The world ticking in the frame: once its ticks took a
+                     // tick's length, the rest are dropped (`FixedStep::tick_fits`).
+@@ -14543,6 +14547,9 @@ fn load_resources(
+             (assets, render)
+         }
+         Err(e) => {
++            if cfg!(feature = "visual-client") {
++                return Err(format!("{e}\nPrepare Minecraft resources in Visual Client.").into());
++            }
+             return Err(format!(
+                 "{e}\nPrepare resources with the launcher, or: horizon-prepare --prepare"
+             )
+@@ -15036,7 +15043,7 @@ fn start_game<'a>(
+                 scenario,
+                 started,
+                 app: horizon_bench::App {
+-                    name: "horizon-client".into(),
++                    name: if cfg!(feature = "visual-client") { "visual-client" } else { "horizon-client" }.into(),
+                     version: horizon_client::crash::version(),
+                     commit: option_env!("HORIZON_COMMIT").map(str::to_owned),
+                     mods: Vec::new(),
+@@ -15194,14 +15201,7 @@ impl Loading {
+             .map_or([1280, 720], |o| o.window_size)
+             .map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+-        let attributes = Window::default_attributes()
+-            .with_title(if cfg!(feature = "visual-client") { "Visual Client | Rust Beta" } else { "Horizon" })
+-            .with_window_icon(visual_window_icon());
+-        // Wayland names the window by its app id, which the horizon.desktop entry matches.
+-        #[cfg(target_os = "linux")]
+-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+-            attributes, "horizon", "horizon",
+-        );
++        let attributes = game_window_attributes();
+         let window = match event_loop.create_window(
+             attributes
+                 .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+@@ -15554,7 +15554,8 @@ pub fn run() -> Result<()> {
+     }
+     // Someone is playing: the anonymous ping behind the launcher's "N playing now". Not for a
+     // server, a benchmark or a run that quits by itself.
+-    if options.execution_role.is_client()
++    if !cfg!(feature = "visual-client")
++        && options.execution_role.is_client()
+         && options.benchmark.is_none()
+         && !options.offscreen
+         && options.frames.is_none()
+@@ -15570,7 +15571,9 @@ pub fn run() -> Result<()> {
+     let vanilla_root = options.resources.clone();
+     let early_settings = Settings::load(&std::env::current_dir()?.join("options.txt"));
+     // "Playing Horizon" on Discord: never for a server; an automated run only talks to a test's fake Discord.
+-    if options.dedicated.is_none() {
++    // Visual Client already advertises the active profile using the launcher's
++    // app ID, in accordance with the player's launcher privacy preference.
++    if !cfg!(feature = "visual-client") && options.dedicated.is_none() {
+         let automated = options.benchmark.is_some()
+             || options.offscreen
+             || options.frames.is_some()
+@@ -15874,17 +15877,45 @@ mod tests {
+     }
+ }
+ 
+-// Visual fork: an original cyan V icon, independent of upstream branding.
++// Keep the initial loading window and the play window in the same shell group.
++fn game_window_attributes() -> winit::window::WindowAttributes {
++    use winit::window::Window;
++    let icon = visual_window_icon();
++    let attributes = Window::default_attributes()
++        .with_title(horizon_client::PRODUCT_NAME)
++        .with_window_icon(icon.clone());
++    #[cfg(all(windows, feature = "visual-client"))]
++    let attributes = {
++        use winit::platform::windows::WindowAttributesExtWindows;
++        attributes.with_class_name("VisualClientGame").with_taskbar_icon(icon)
++    };
++    #[cfg(target_os = "linux")]
++    let attributes = {
++        let name = if cfg!(feature = "visual-client") { "visual-client" } else { "horizon" };
++        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
++            attributes, name, name,
++        );
++        winit::platform::x11::WindowAttributesExtX11::with_name(attributes, name, name)
++    };
++    attributes
++}
++
++#[cfg(not(feature = "visual-client"))]
+ fn visual_window_icon() -> Option<winit::window::Icon> {
+-    if !cfg!(feature = "visual-client") { return horizon_client::window::icon(); }
+-    let mut pixels = vec![0u8; 32 * 32 * 4];
+-    for y in 0..32usize {
+-        for x in 0..32usize {
+-            let arm = 6.0 + (y as f32 - 6.0) * 0.45;
+-            let mark = (6..26).contains(&y) && ((x as f32 - arm).abs() < 2.0 || (x as f32 - (31.0 - arm)).abs() < 2.0);
+-            let color = if mark { [75, 220, 240, 255] } else { [12, 20, 36, 255] };
+-            pixels[(y * 32 + x) * 4..(y * 32 + x + 1) * 4].copy_from_slice(&color);
+-        }
+-    }
+-    winit::window::Icon::from_rgba(pixels, 32, 32).ok()
++    horizon_client::window::icon()
++}
++
++#[cfg(feature = "visual-client")]
++fn visual_window_icon() -> Option<winit::window::Icon> {
++    let source = include_bytes!(env!("VISUAL_ICON_PNG"));
++    let mut decoder = png::Decoder::new(std::io::Cursor::new(source.as_slice()));
++    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
++    let mut reader = decoder.read_info().ok()?;
++    let mut pixels = vec![0; reader.output_buffer_size()?];
++    let info = reader.next_frame(&mut pixels).ok()?;
++    if info.color_type != png::ColorType::Rgba {
++        return None;
++    }
++    pixels.truncate(info.buffer_size());
++    winit::window::Icon::from_rgba(pixels, info.width, info.height).ok()
+ }
+diff --git a/crates/horizon-client/src/game/agent_settings.rs b/crates/horizon-client/src/game/agent_settings.rs
+index 5045f1c..2d35d5a 100644
+--- a/crates/horizon-client/src/game/agent_settings.rs
++++ b/crates/horizon-client/src/game/agent_settings.rs
+@@ -130,7 +130,8 @@ impl Game<'_> {
+         let config = serde_json::json!({ "mcpServers": { "horizon-game": {
+             "command": ctl, "args": ["--socket", socket, "mcp"] } } });
+         format!(
+-            "Horizon agent control (this computer only)\nSocket: {}\nTry it: \"{}\" --socket \"{}\" state\nMCP config:\n{}\n",
++            "{} agent control (this computer only)\nSocket: {}\nTry it: \"{}\" --socket \"{}\" state\nMCP config:\n{}\n",
++            horizon_client::PRODUCT_NAME,
+             socket.display(),
+             ctl.display(),
+             socket.display(),
+diff --git a/crates/horizon-client/src/game/debug_keys.rs b/crates/horizon-client/src/game/debug_keys.rs
+index 1b82243..99d9b0c 100644
+--- a/crates/horizon-client/src/game/debug_keys.rs
++++ b/crates/horizon-client/src/game/debug_keys.rs
+@@ -316,7 +316,11 @@ impl Game<'_> {
+             },
+         ));
+         // game_version: DebugEntryVersion (the launched version and brand).
+-        d.priority(format!("Minecraft {VERSION_NAME} ({VERSION_NAME}/horizon)"));
++        if cfg!(feature = "visual-client") {
++            d.priority(format!("Minecraft {VERSION_NAME} / Visual Client · Rust"));
++        } else {
++            d.priority(format!("Minecraft {VERSION_NAME} ({VERSION_NAME}/horizon)"));
++        }
+         // player_position, player_section_position.
+         if let Some(p) = self.player.as_ref() {
+             let mut lines = debug_overlay::position(
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index ce4d379..709b20b 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -345,7 +345,9 @@ impl Game<'_> {
+         let root = self.options.resources.clone();
+         let builtin = Builtin::find(&root)
+             .and_then(|p| Builtin::load(&p).ok())
+-            .ok_or("Resources are incomplete: registries.json is missing or invalid. Click \"Prepare again\" in the launcher (or run horizon-prepare), then try again.")?;
++            .ok_or_else(|| horizon_client::visual_label(
++                "The game data is incomplete. Prepare Minecraft 26.3 again in Visual Client.",
++            ))?;
+         let lang = Arc::new(horizon_client::net::load_language(&root));
+         let view = client_view_distance(self.settings.render_distance);
+         if local.is_none() {
+@@ -5886,7 +5888,7 @@ impl Game<'_> {
+                 }));
+                 self.chat_line(
+                     horizon_client::text::Text::literal(format!(
+-                        "(Horizon cannot show {menu} screens yet)"
++                        "({} cannot show {menu} screens yet)", horizon_client::PRODUCT_NAME
+                     )),
+                     horizon_client::chat::ChatSource::Client,
+                 );
+diff --git a/crates/horizon-client/src/graphics_style.rs b/crates/horizon-client/src/graphics_style.rs
+index 6297990..9cfa982 100644
+--- a/crates/horizon-client/src/graphics_style.rs
++++ b/crates/horizon-client/src/graphics_style.rs
+@@ -143,10 +143,10 @@ impl Style {
+         cost: Cost,
+         text: &str,
+     ) {
+-        let tag = Text::literal(cost.label());
++        let tag = Text::literal(crate::visual_label(cost.label()));
+         batch.text_styled(atlas, &tag, x, y, self.cost_colors[cost as usize], true);
+         let indent = atlas.font.width_text(&tag) + 4.0;
+-        let lines = wrap(atlas, text, self.text_width(batch.width), indent);
++        let lines = wrap(atlas, crate::visual_label(text), self.text_width(batch.width), indent);
+         for (i, line) in lines.iter().take(2).enumerate() {
+             let lx = if i == 0 { x + indent } else { x };
+             batch.text_styled(
+diff --git a/crates/horizon-client/src/graphics_ui.rs b/crates/horizon-client/src/graphics_ui.rs
+index 9db7b62..c36143f 100644
+--- a/crates/horizon-client/src/graphics_ui.rs
++++ b/crates/horizon-client/src/graphics_ui.rs
+@@ -320,11 +320,13 @@ fn extra_rows(level: Level) -> Vec<Row> {
+     rows
+ }
+ 
++use crate::visual_label as visual;
++
+ fn on_off(on: bool) -> &'static str {
+     if on { "On" } else { "Off" }
+ }
+ fn labelled(caption: &str, value: impl std::fmt::Display) -> Text {
+-    Text::literal(format!("{caption}: {value}"))
++    Text::literal(format!("{}: {}", visual(caption), visual(&value.to_string())))
+ }
+ 
+ impl H {
+@@ -352,20 +354,20 @@ impl H {
+             H::Preset => labelled("Preset", g.preset.label()),
+             H::LodDistance => match g.lod_distance {
+                 0 => labelled("LOD Distance", "Off"),
+-                n if cfg!(feature = "visual-client") && n == crate::graphics::MAX_LOD_DISTANCE => labelled("LOD Distance", "Unendlich (Weltgrenze)"),
+-                n => labelled("LOD Distance", format!("{n} chunks")),
++                n if cfg!(feature = "visual-client") && n == crate::graphics::MAX_LOD_DISTANCE => labelled("LOD Distance", "World limit"),
++                n => labelled("LOD Distance", format!("{n} {}", visual("chunks"))),
+             },
+             H::FarDetail => labelled("Far Detail", g.far_detail.label()),
+             H::CaveCulling => labelled("Cave Culling", on_off(g.cave_culling)),
+             H::EntityCulling => labelled("Entity Culling", on_off(g.entity_culling)),
+             H::ChunkUpdates => match g.chunk_updates {
+                 0 => labelled("Chunk Updates", "Unlimited"),
+-                n => labelled("Chunk Updates", format!("{n} per frame")),
++                n => labelled("Chunk Updates", format!("{n} {}", visual("per frame"))),
+             },
+             H::UploadBudget => match g.upload_budget_kib {
+                 0 => labelled("Upload Budget", "Unlimited"),
+-                k if k >= 1024 => labelled("Upload Budget", format!("{} MiB/frame", k / 1024)),
+-                k => labelled("Upload Budget", format!("{k} KiB/frame")),
++                k if k >= 1024 => labelled("Upload Budget", format!("{} MiB/{}", k / 1024, visual("frame"))),
++                k => labelled("Upload Budget", format!("{k} KiB/{}", visual("frame"))),
+             },
+             H::Sky => labelled("Sky", on_off(g.sky)),
+             H::Fog => labelled("Fog", on_off(g.fog)),
+@@ -507,7 +509,7 @@ impl Item {
+         match self {
+             Item::Vanilla(Opt::RenderDistance) if s.horizon.lod_distance > 0 => labelled(
+                 "Full Detail Distance",
+-                format!("{} chunks", s.render_distance),
++                format!("{} {}", s.render_distance, visual("chunks")),
+             ),
+             Item::Vanilla(o) => o.label(s),
+             Item::Horizon(h) => h.label(s),
+@@ -688,7 +690,7 @@ impl GraphicsUi {
+         let x = STYLE.row_x(w);
+         for (y, name) in headers {
+             if shown(y, STYLE.header_height) {
+-                STYLE.header(batch, atlas, &Text::literal(name), x, y);
++                STYLE.header(batch, atlas, &Text::literal(visual(name)), x, y);
+             }
+         }
+         let descriptions: Vec<(Cost, &'static str)> = extra_rows(level)
+@@ -714,7 +716,7 @@ impl GraphicsUi {
+                     let live = item.available();
+                     if hover && !live {
+                         tooltip = Some(atlas.font.split(
+-                            &Text::literal("This feature is not yet available in Visual."),
++                            &Text::literal(visual("This feature is not yet available in Visual.")),
+                             170.0,
+                         ));
+                     }
+@@ -755,7 +757,7 @@ impl GraphicsUi {
+                         batch,
+                         atlas,
+                         (wd.x, wd.y, wd.w),
+-                        &Text::literal(label),
++                        &Text::literal(visual(label)),
+                         hover,
+                         true,
+                     );
+@@ -776,7 +778,7 @@ impl GraphicsUi {
+             Level::Simple => "Graphics",
+             Level::Advanced => "Graphics: Advanced",
+         };
+-        STYLE.title(batch, atlas, &Text::literal(title));
++        STYLE.title(batch, atlas, &Text::literal(visual(title)));
+         if let Some(lines) = tooltip {
+             ui::tooltip(batch, atlas, &lines, cursor);
+         }
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index 7d588d4..e05a4bc 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -1,6 +1,36 @@
+ //! Horizon native client: resources, world streaming, rendering and the
+ //! bindings between the validated simulation pieces and the game loop.
+ #![forbid(unsafe_code)]
++#[cfg(feature = "visual-client")]
++pub const PRODUCT_NAME: &str = "Visual Client";
++#[cfg(not(feature = "visual-client"))]
++pub const PRODUCT_NAME: &str = "Horizon";
++
++#[cfg(feature = "visual-client")]
++pub const PRODUCT_VERSION: &str = env!("VISUAL_CLIENT_VERSION");
++
++/// Translate Visual's own fixed labels only. Vanilla translations, player
++/// names, file names and server text remain under their original owners.
++pub fn visual_label(english: &str) -> &str {
++    #[cfg(feature = "visual-client")]
++    if let Some(language) = lang::current() {
++        let column = match language.code.split('_').next() {
++            Some("de") => 0,
++            Some("ru") => 1,
++            _ => return english,
++        };
++        use std::{collections::HashMap, sync::LazyLock};
++        static LABELS: LazyLock<HashMap<String, [String; 2]>> = LazyLock::new(|| {
++            serde_json::from_str(include_str!(env!("VISUAL_SETTINGS_LABELS")))
++                .expect("validated Visual Client settings translations")
++        });
++        if let Some(labels) = LABELS.get(english) {
++            return &labels[column];
++        }
++    }
++    english
++}
++
+ pub mod advancements;
+ pub mod ambience;
+ pub mod animate_tick;
+diff --git a/crates/horizon-client/src/logging.rs b/crates/horizon-client/src/logging.rs
+index 282831f..80a8735 100644
+--- a/crates/horizon-client/src/logging.rs
++++ b/crates/horizon-client/src/logging.rs
+@@ -291,6 +291,15 @@ impl log::Log for Logger {
+             return;
+         }
+         let message = record.args().to_string();
++        // Keep chat, paths and third-party diagnostics intact.
++        #[cfg(feature = "visual-client")]
++        let message = if ours(record.target())
++            && (message.starts_with("Horizon:") || message.starts_with("Horizon renderer:"))
++        {
++            message.replacen("Horizon", crate::PRODUCT_NAME, 1)
++        } else {
++            message
++        };
+         let current = std::thread::current();
+         let thread = match current.name() {
+             Some("main") => self.main_thread,
+diff --git a/crates/horizon-client/src/main.rs b/crates/horizon-client/src/main.rs
+index 8d03455..75111e2 100644
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -10,6 +10,8 @@ use horizon_client::{crash, logging};
+ static MOD_API_LEVEL: [u8; 27] = horizon_mods::api_level::MARK;
+ 
+ fn main() {
++    #[cfg(all(windows, feature = "visual-client"))]
++    let taskbar_ready = horizon_threads::set_taskbar_identity(env!("VISUAL_APP_ID"));
+     std::hint::black_box(&MOD_API_LEVEL);
+     horizon_client::telemetry::mark_start();
+     let args: Vec<String> = std::env::args().skip(1).collect();
+@@ -24,11 +26,17 @@ fn main() {
+     if !help {
+         logging::init(&home, thread);
+         // The log's first line names the build, so a bug report that carries the log says which one it was.
+-        log::info!("Horizon {}", crash::version());
++        #[cfg(all(windows, feature = "visual-client"))]
++        if taskbar_ready {
++            log::info!("Visual Client taskbar identity verified: {}", env!("VISUAL_APP_ID"));
++        } else {
++            log::warn!("Visual Client taskbar identity unavailable");
++        }
++        log::info!("{} {}", horizon_client::PRODUCT_NAME, crash::version());
+         crash::install(home.clone(), side);
+     }
+     if let Err(error) = game::run() {
+-        log::error!("Horizon: {error}");
++        log::error!("{}: {error}", horizon_client::PRODUCT_NAME);
+         if !help {
+             crash::report_error(&home, side, &*error);
+         }
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index 93364ed..8f1fdf8 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -344,6 +344,9 @@ fn status(send: &Sender<Event>, text: &str) {
+ }
+ 
+ /// Shown when an online-mode server asks a client without an account to authenticate.
++#[cfg(feature = "visual-client")]
++pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in Visual Client to join it.";
++#[cfg(not(feature = "visual-client"))]
+ pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in the Horizon launcher to join it.";
+ 
+ /// A translation, or the key itself (Language.getOrDefault).
+@@ -436,7 +439,7 @@ fn run(
+                     .map_err(|err| format!("Protocol error: {err}"))?;
+                 let secret = generate_secret().map_err(e)?;
+                 if hello.should_authenticate {
+-                    let account = auth.ok_or_else(|| NOT_SIGNED_IN.to_owned())?;
++                    let account = auth.ok_or_else(|| crate::visual_label(NOT_SIGNED_IN).to_owned())?;
+                     let hash = server_hash(&hello.server_id, &secret, &hello.public_key);
+                     if let Err(err) = crate::auth::join_server(account, &hash) {
+                         let reason = match err.reason() {
+diff --git a/crates/horizon-client/src/options_ui.rs b/crates/horizon-client/src/options_ui.rs
+index ff94de2..cdebce8 100644
+--- a/crates/horizon-client/src/options_ui.rs
++++ b/crates/horizon-client/src/options_ui.rs
+@@ -16,8 +16,11 @@ use crate::{
+     ui,
+ };
+ 
++use crate::visual_label as visual;
++
+ fn tr(key: &str) -> Text {
+-    Text::translate(key, &[])
++    let own_label = key.as_bytes().first().is_some_and(u8::is_ascii_uppercase);
++    Text::translate(if own_label { visual(key) } else { key }, &[])
+ }
+ fn generic(caption: &str, value: Text) -> Text {
+     Text::translate("options.generic_value", &[tr(caption), value])
+@@ -1063,7 +1066,7 @@ fn option_widget(s: &Settings, opt: Opt, x: f32, y: f32, w: f32) -> Widget {
+ /// What a button opening one of Horizon's pages says on hover.
+ fn horizon_page_tooltip(page: Page) -> Option<&'static str> {
+     Some(match page {
+-        Page::Horizon => "Visual's own settings: graphics, controllers, extras and mods.",
++        Page::Horizon => "Visual Client graphics, controllers, extras and mods.",
+         Page::Graphics => "Graphics, simply: each setting says what it costs.",
+         Page::GraphicsAdvanced => {
+             "Every graphics setting, Visual's included, with what each costs."
+@@ -1072,12 +1075,12 @@ fn horizon_page_tooltip(page: Page) -> Option<&'static str> {
+         Page::Extras => {
+             "Optional additions, all off by default: the game stays vanilla until you turn one on."
+         }
+-        Page::Agent => "Let your own AI agent play: horizon-ctl and MCP clients on this computer.",
++        Page::Agent => "Let a local AI agent control the game on this computer.",
+         Page::ShaderPacks => {
+-            "Shader packs from the shaderpacks folder: Visual's own and those in the shaders/ format. One runs at a time."
++            "Choose one shader pack from the shader folder."
+         }
+         Page::Mods => {
+-            "Mods made for Visual, from the horizon-mods folder. Each runs in a sandbox and stays off until you turn it on."
++            "Turn installed Rust mods on or off. Each runs in a sandbox."
+         }
+         _ => return None,
+     })
+@@ -1099,7 +1102,7 @@ fn pairs(opts: &[Opt]) -> Vec<Row> {
+ impl OptionsUi {
+     /// A switch of `horizon-extras.txt` as the Extras page draws it: "Caption: On".
+     fn extra_button(&self, s: &Settings, item: crate::extras::Item) -> Widget {
+-        let label = format!("{}: {}", item.caption(), item.value(&s.extras));
++        let label = format!("{}: {}", visual(item.caption()), visual(&item.value(&s.extras)));
+         button(0.0, 0.0, 150.0, Text::literal(label), Act::Extra(item))
+     }
+     fn settings_search_active(&self) -> bool {
+@@ -1231,7 +1234,7 @@ impl OptionsUi {
+                 // Each section's switches two to a row, as vanilla's
+                 // OptionsList.addSmall lays out an options screen.
+                 let extra = |item: crate::extras::Item| {
+-                    let value = format!("{}: {}", item.caption(), item.value(&s.extras));
++                    let value = format!("{}: {}", visual(item.caption()), visual(&item.value(&s.extras)));
+                     let label = if item.key_name().is_some() && self.selected_key == item.key_name()
+                     {
+                         Text::literal(format!("> {value} <")).with_color(text::YELLOW)
+@@ -1276,7 +1279,7 @@ impl OptionsUi {
+                 // Two to a row, as vanilla's OptionsList.addSmall lays out
+                 // buttons; each opens a page built from vanilla's widgets.
+                 let open = |label: &str, page: Page| {
+-                    button(0.0, 0.0, 150.0, Text::literal(label), Act::Push(page))
++                    button(0.0, 0.0, 150.0, Text::literal(visual(label)), Act::Push(page))
+                 };
+                 vec![
+                     Row::Buttons(
+@@ -1292,14 +1295,22 @@ impl OptionsUi {
+                         Some(open("Mods...", Page::Mods)),
+                     ),
+                     // No AI hides the AI Agent page and everything AI.
+-                    Row::Buttons(
+-                        self.extra_button(s, crate::extras::Item::DiscordPresence),
+-                        Some(if s.extras.no_ai {
++                    {
++                        let agent = if s.extras.no_ai {
+                             self.extra_button(s, crate::extras::Item::NoAi)
+                         } else {
+                             open("AI Agent...", Page::Agent)
+-                        }),
+-                    ),
++                        };
++                        if cfg!(feature = "visual-client") {
++                            // Rich Presence is controlled centrally in the launcher.
++                            Row::Buttons(agent, None)
++                        } else {
++                            Row::Buttons(
++                                self.extra_button(s, crate::extras::Item::DiscordPresence),
++                                Some(agent),
++                            )
++                        }
++                    },
+                 ]
+                 .into_iter()
+                 .chain(
+@@ -1316,7 +1327,7 @@ impl OptionsUi {
+                         0.0,
+                         0.0,
+                         150.0,
+-                        Text::literal("Copy Connection Details"),
++                        Text::literal(visual("Copy Connection Details")),
+                         Act::CopyAgentDetails,
+                     )),
+                 )];
+@@ -1330,14 +1341,14 @@ impl OptionsUi {
+                         0.0,
+                         0.0,
+                         150.0,
+-                        Text::literal("Visual Graphics..."),
++                        Text::literal(visual("Visual Graphics...")),
+                         Act::Push(Page::Graphics),
+                     ),
+                     Some(button(
+                         0.0,
+                         0.0,
+                         150.0,
+-                        Text::literal("Advanced Graphics..."),
++                        Text::literal(visual("Advanced Graphics...")),
+                         Act::Push(Page::GraphicsAdvanced),
+                     )),
+                 )];
+@@ -1416,7 +1427,7 @@ impl OptionsUi {
+                         0.0,
+                         0.0,
+                         310.0,
+-                        Text::literal("Controller Settings..."),
++                        Text::literal(visual("Controller Settings...")),
+                         Act::Push(Page::Controller),
+                     ),
+                     None,
+@@ -1429,7 +1440,7 @@ impl OptionsUi {
+                         0.0,
+                         0.0,
+                         310.0,
+-                        Text::literal("Controller Binds..."),
++                        Text::literal(visual("Controller Binds...")),
+                         Act::Push(Page::PadBinds),
+                     ),
+                     None,
+@@ -1488,7 +1499,7 @@ impl OptionsUi {
+             Page::Mods => {
+                 if s.mods.installed.is_empty() {
+                     return vec![Row::Header(
+-                        "No mods: put .hmod files in the horizon-mods folder",
++                        "No mods installed. Add .hmod files in Visual Client.",
+                     )];
+                 }
+                 s.mods
+@@ -1512,7 +1523,7 @@ impl OptionsUi {
+                                 0.0,
+                                 0.0,
+                                 150.0,
+-                                Text::literal("Settings"),
++                                Text::literal(visual("Settings")),
+                                 Act::ModSettings(i),
+                             );
+                             Row::Buttons(
+@@ -1529,7 +1540,7 @@ impl OptionsUi {
+             Page::ShaderPacks => {
+                 if s.shader_packs.is_empty() {
+                     return vec![Row::Header(
+-                        "No shader packs: put them in the shaderpacks folder",
++                        "No shader packs installed. Open the shader folder to add one.",
+                     )];
+                 }
+                 s.shader_packs
+@@ -2041,7 +2052,7 @@ impl OptionsUi {
+                         cx - 154.0,
+                         h - 27.0,
+                         150.0,
+-                        Text::literal(label),
++                        Text::literal(visual(label)),
+                         act,
+                     ));
+                     out.push(button(cx + 4.0, h - 27.0, 150.0, tr("gui.done"), Act::Done));
+@@ -2147,7 +2158,7 @@ impl OptionsUi {
+                     ..
+                 } = &wd.kind
+                 {
+-                    tooltip = Some(atlas.font.split(&Text::literal(item.description()), 170.0));
++                    tooltip = Some(atlas.font.split(&Text::literal(visual(item.description())), 170.0));
+                 }
+                 if let WKind::Button {
+                     act: Act::Push(page),
+@@ -2155,7 +2166,7 @@ impl OptionsUi {
+                 } = &wd.kind
+                     && let Some(text) = horizon_page_tooltip(*page)
+                 {
+-                    tooltip = Some(atlas.font.split(&Text::literal(text), 170.0));
++                    tooltip = Some(atlas.font.split(&Text::literal(visual(text)), 170.0));
+                 }
+                 let key = match &wd.kind {
+                     WKind::Button {
+@@ -2326,7 +2337,7 @@ impl OptionsUi {
+             if search.value.is_empty() && !search.focused {
+                 batch.text_styled(
+                     atlas,
+-                    &Text::literal("Search settings...")
++                    &Text::literal(visual("Search settings..."))
+                         .with_color(text::GRAY)
+                         .italic(),
+                     search.text_x(),
+diff --git a/crates/horizon-client/src/shader_pack_list.rs b/crates/horizon-client/src/shader_pack_list.rs
+index c9a8f33..d5ef5e6 100644
+--- a/crates/horizon-client/src/shader_pack_list.rs
++++ b/crates/horizon-client/src/shader_pack_list.rs
+@@ -54,6 +54,13 @@ fn entry(path: &Path) -> Option<Entry> {
+                 .map(|p| p.manifest)
+         };
+         let title = manifest.map_or_else(|| file.clone(), |m| m.name);
++        // Keep the installed folder and saved shader selection compatible.
++        #[cfg(feature = "visual-client")]
++        let title = if file == "VisualClearHorizon" && title == "Clear Horizon" {
++            "Visual Clarity".to_owned()
++        } else {
++            title
++        };
+         return Some(Entry {
+             file,
+             title,
+diff --git a/crates/horizon-threads/Cargo.toml b/crates/horizon-threads/Cargo.toml
+index 67b3c20..5f94bfc 100644
+--- a/crates/horizon-threads/Cargo.toml
++++ b/crates/horizon-threads/Cargo.toml
+@@ -10,7 +10,7 @@ description = "Scheduling hints for the game's threads: the OS calls the crates
+ libc = "0.2"
+ 
+ [target.'cfg(windows)'.dependencies]
+-windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"] }
++windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_System_Com"] }
+ 
+ [lints]
+ workspace = true
+diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
+index 01e815e..e370eea 100644
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -3,6 +3,35 @@
+ 
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
++/// Share the installed launcher's taskbar button and its pinned shortcut.
++/// Call on the startup thread before creating a window, including splash windows.
++#[cfg(windows)]
++pub fn set_taskbar_identity(id: &str) -> bool {
++    use windows_sys::Win32::{
++        System::Com::CoTaskMemFree,
++        UI::Shell::{GetCurrentProcessExplicitAppUserModelID, SetCurrentProcessExplicitAppUserModelID},
++    };
++    if id.is_empty() || id.contains('\0') || id.encode_utf16().count() > 128 {
++        return false;
++    }
++    let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
++    // SAFETY: the terminated UTF-16 buffer lives through the synchronous call.
++    if unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) } < 0 {
++        return false;
++    }
++    let mut actual = std::ptr::null_mut();
++    // SAFETY: the OS writes a CoTaskMem-allocated, terminated string on success.
++    if unsafe { GetCurrentProcessExplicitAppUserModelID(&mut actual) } < 0 || actual.is_null() {
++        return false;
++    }
++    // SAFETY: stop on the first mismatch or the matching NUL, so even a
++    // shorter value returned by the shell cannot be read past its end.
++    let matched = wide.iter().enumerate().all(|(i, &unit)| unsafe { *actual.add(i) == unit });
++    // SAFETY: the successful call transfers this allocation to us exactly once.
++    unsafe { CoTaskMemFree(actual.cast()) };
++    matched
++}
++
+ /// Ask the OS to run the calling thread ahead of the process's other
+ /// threads, as vanilla's `MinecraftServer.spin` does for its server thread
+ /// (`Thread.setPriority(8)` when there are more than four processors), so

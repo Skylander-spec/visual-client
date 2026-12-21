@@ -8,6 +8,7 @@ HUD/Effekte/Cosmetics und ein passendes Resource Pack. Das Spielfenster heißt �
 ```
 visual client/
 ├── launcher/       Electron + React + TypeScript Desktop-App (der eigentliche Client)
+├── rust-engine/    Patches, Ladebildschirm und Shader für den nativen Rust-Modus
 ├── fabricmod/      Fabric-Mod für 1.21.2 – 1.21.11 (HUD, Cosmetics, eigene Menüs)
 ├── fabricmod189/   eigener Fabric-Mod für 1.8.9 (Legacy Fabric, Java 8)
 ├── brandingmod/    setzt den Fenstertitel auf „Visual Client"
@@ -15,6 +16,20 @@ visual client/
 ├── resourcepack/   "Visual Pack" — Texturen, GUI, Sounds (+ Generator-Pipeline)
 └── docs/           Offene Punkte, Referenzen
 ```
+
+## Rust für Minecraft 26.3
+
+Im Launcher unter **Profile → Erstellen → Rust (Beta)** auswählen. Der native
+Spielprozess startet direkt aus Visual Client. Ab dem lokalen Build 1.10.6
+enthält das Paket auch die Werkzeuge, die beim ersten Start mit Java 25 die
+Minecraft-Ressourcen aufbereiten. Bereits vorbereitete Ressourcen und bestehende
+Spielstände bleiben verwendbar. Für Server mit offizieller Anmeldung ist ein
+gültiges Minecraft-Konto erforderlich.
+
+Die Rust-Ausgabe basiert auf dem MIT-lizenzierten Projekt Horizon. Details zur
+[Engine und zum lokalen Test](rust-engine/README.md) und zum
+[Ladebildschirm](docs/visual-studio-art.md#crystal-dragon-loading-screen)
+stehen in der Projektdokumentation.
 
 ## Updates veröffentlichen
 
