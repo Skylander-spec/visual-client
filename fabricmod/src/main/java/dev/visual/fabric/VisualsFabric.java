@@ -13,23 +13,40 @@ import net.minecraft.text.Text;
 import net.minecraft.client.gui.screen.GameMenuScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.option.KeyBinding;
+import dev.visual.fabric.ui.VisualQuickMenu;
 
 public class VisualsFabric implements ClientModInitializer {
     public static KeyBinding MENU_KEY;
-    private boolean menuKeyDown = false;
+
 
     @Override
     public void onInitializeClient() {
         VConfig.load();
         // Registrierung liegt in Compat — die KeyBinding-Kategorie unterscheidet
         // sich zwischen 1.21.4 (String) und 1.21.9+ (KeyBinding.Category).
-        // Sie dient nur der Anzeige in den Steuerungs-Einstellungen; abgefragt
-        // wird die Taste direkt (s. u.).
         MENU_KEY = Compat.registerMenuKey();
+        dev.visual.fabric.ui.StudioNavigation.register();
+        // Begleiter auch in der Ich-Perspektive
+        try {
+            Compat.ersteSichtAnmelden();
+        } catch (Throwable fehler) {
+            System.err.println("[visualsfabric] Ich-Perspektive ohne Begleiter: " + fehler);
+        }
 
-        // Wenn OneConfig im Profil liegt, erscheinen unsere Module in
-        // seinem Menue - gezeichnet von seinem Code, nicht nachgebaut.
-        OneConfigBruecke.anmelden();
+        // Eigene Themes daneben legen und einschalten, damit im Menue
+        // unser Name und Logo steht statt ihres Standards.
+        //
+        // Der Fang liegt bewusst hier und nicht nur in anmelden(): die
+        // Klasse ist in Kotlin geschrieben, und fehlt im Profil die
+        // Kotlin-Bibliothek, wirft schon das Laden der Klasse einen
+        // NoClassDefFoundError - noch bevor irgendein Fang darin greifen
+        // koennte. Unbehandelt reisst das den Mod-Start mit, und Minecraft
+        // startet gar nicht erst.
+        try {
+            dev.visual.fabric.ui.VisualTheme.anmelden();
+        } catch (Throwable fehler) {
+            System.err.println("[Visual] Theme uebersprungen: " + fehler);
+        }
 
         // Hitmarker: Fabric-Event statt Mixin — feuert clientseitig beim Angriff.
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
@@ -37,7 +54,6 @@ public class VisualsFabric implements ClientModInitializer {
             if (player == mc.player) {
                 CombatOverlay.onAttack(mc);
                 CombatTimer.treffer();
-                VisualsExtras.hitParticles(mc, entity);
             }
             return ActionResult.PASS;
         });
@@ -46,7 +62,7 @@ public class VisualsFabric implements ClientModInitializer {
         // Rechts-Shift abgeschaltet ist. Über das Fabric-Screen-Event, damit
         // kein weiterer Mixin nötig ist.
         ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> {
-            if (!(screen instanceof GameMenuScreen)) return;
+            if (!(screen instanceof GameMenuScreen pause) || !pause.shouldShowMenu()) return;
             var knoepfe = Screens.getButtons(screen);
             // Unter allem einsortieren, was schon da ist. Eine feste Höhe lag
             // genau auf „Speichern und Titelbildschirm" — und wer andere Mods
@@ -55,46 +71,85 @@ public class VisualsFabric implements ClientModInitializer {
                     .mapToInt(k -> k.getY() + k.getHeight())
                     .max().orElse(h / 4 + 120);
             int y = Math.min(unten + 6, h - 28);
-            knoepfe.add(ButtonWidget
+            ButtonWidget quickButton=ButtonWidget
                     .builder(Text.literal("✦ Visual Client"), b ->
-                            client.setScreen(new dev.visual.fabric.ui.VisualHomeScreen()))
+                            client.setScreen(new VisualQuickMenu(screen)))
                     .dimensions(w / 2 - 102, y, 204, 20)
-                    .build());
+                    .build();
+            knoepfe.add(quickButton);
+            dev.visual.fabric.ui.StudioPause.register(quickButton);
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            handleMenuKey(client);
+            dev.visual.fabric.ui.WelcomeScreen.tick(client);
+            // Keyboard events are handled immediately. Keep custom mouse bindings working.
+            while (MENU_KEY.wasPressed()) {
+                if (KeyBindingHelper.getBoundKeyOf(MENU_KEY).getCategory()
+                        == net.minecraft.client.util.InputUtil.Type.MOUSE) toggleMenu(client);
+            }
             FakePlayerManager.tick(client);
+            CosmeticsSync.tick(client);
             MiniMe.tick(client);
             CombatTimer.tick(client);
-            ClickTracker.tick(client);
             VisualsExtras.tick(client);
+            dev.visual.fabric.ui.StudioNavigation.tick(client);
+            StudioEffects.tick(client);
             applyFullbright(client);
         });
     }
 
+    /** Handle the physical shortcut on press, even when a short tap falls between two ticks. */
+    public static boolean onMenuKey(long window, int key, int scan, int action) {
+        if (MENU_KEY == null || action != org.lwjgl.glfw.GLFW.GLFW_PRESS) return false;
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client == null || client.getWindow() == null || window != client.getWindow().getHandle()) return false;
+        if (client.currentScreen instanceof dev.visual.fabric.ui.WelcomeScreen intro) return intro.hotkey(key);
+        if (client.currentScreen instanceof dev.visual.fabric.ui.VisualTitleScreen main && main.hotkey(key)) return true;
+        var bound = KeyBindingHelper.getBoundKeyOf(MENU_KEY);
+        boolean mapped = bound.getCode() >= 0 && switch (bound.getCategory()) {
+            case KEYSYM -> key == bound.getCode();
+            case SCANCODE -> scan == bound.getCode();
+            default -> false;
+        };
+        // Old profiles may have a conflicting or unbound key. Keep the preferred shortcut.
+        if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT || mapped) return toggleMenu(client);
+        return client.currentScreen instanceof VisualQuickMenu quick && quick.hotkey(key);
+    }
+
+    private static boolean toggleMenu(MinecraftClient client) {
+        if (!client.isWindowFocused() || client.getOverlay() != null || !VConfig.get().menuKey) return false;
+        if (client.currentScreen instanceof VisualQuickMenu quickMenu) {
+            quickMenu.close();
+        } else if (client.currentScreen instanceof dev.visual.fabric.ui.VisualHomeScreen
+                || (client.currentScreen != null && client.currentScreen.getClass().getName()
+                    .equals("dev.visual.fabric.ui.VModulesScreen"))) {
+            client.currentScreen.close();
+        } else if (client.world != null && (client.currentScreen == null
+                || client.currentScreen instanceof GameMenuScreen)) {
+            client.setScreen(new VisualQuickMenu(client.currentScreen));
+        } else if (client.currentScreen instanceof TitleScreen
+                || client.currentScreen instanceof GameMenuScreen
+                || istUnserTitel(client.currentScreen)) {
+            client.setScreen(new VisualQuickMenu(client.currentScreen));
+        } else return false;
+        return true;
+    }
+
     /**
-     * Taste direkt über GLFW abfragen statt über KeyBinding.wasPressed():
-     * so stört eine doppelte Belegung durch andere Mods nicht, und das Menü
-     * lässt sich auch im Titelbildschirm und im Pause-Menü öffnen (dort
-     * liefert das KeyBinding-System gar keine Ereignisse).
+     * Ist das einer unserer Startbildschirme?
+     *
+     * Ueber den Klassennamen statt instanceof: VTitleScreen erbt von
+     * OneConfig und ist ohne OneConfig gar nicht ladbar - ein
+     * instanceof darauf wuerde schon beim Pruefen dieser Methode
+     * scheitern. Vorher stand hier nur VisualTitleScreen, und mit dem
+     * von OneConfig gezeichneten Bildschirm ging Rechts-Shift deshalb
+     * ins Leere.
      */
-    private void handleMenuKey(MinecraftClient client) {
-        if (client.getWindow() == null) return;
-        int key = KeyBindingHelper.getBoundKeyOf(MENU_KEY).getCode();
-        if (key < 0) return; // nicht belegt
-        boolean down = Compat.isKeyDown(client, key);
-        boolean pressed = down && !menuKeyDown;
-        menuKeyDown = down;
-        if (!pressed || !VConfig.get().menuKey) return;
-        if (client.currentScreen instanceof dev.visual.fabric.ui.VisualHomeScreen) {
-            client.setScreen(null);
-        } else if (client.currentScreen == null
-                || client.currentScreen instanceof TitleScreen
-                || client.currentScreen instanceof dev.visual.fabric.ui.VisualTitleScreen
-                || client.currentScreen instanceof GameMenuScreen) {
-            client.setScreen(new dev.visual.fabric.ui.VisualHomeScreen());
-        }
+    private static boolean istUnserTitel(net.minecraft.client.gui.screen.Screen s) {
+        if (s == null) return false;
+        String k = s.getClass().getName();
+        return k.equals("dev.visual.fabric.ui.VisualTitleScreen")
+                || k.equals("dev.visual.fabric.ui.VTitleScreen");
     }
 
     private double savedGamma = -1;

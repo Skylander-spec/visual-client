@@ -15,6 +15,8 @@ export interface Account {
 
 interface MinecraftToken {
   mclc: () => unknown
+  validate?: () => boolean
+  xuid?: string
   profile?: { name?: string; id?: string }
   mcToken?: string
 }
@@ -145,7 +147,9 @@ export function loginOffline(name: string): Account {
 
 /** MS-Session eines Accounts aus gespeichertem Refresh-Token herstellen. */
 async function ensureMsSession(id: string): Promise<boolean> {
-  if (msTokens.has(id)) return true
+  const cached = msTokens.get(id)
+  if (cached && (!cached.validate || cached.validate())) return true
+  if (cached) msTokens.delete(id)
   const acc = read().accounts.find((a) => a.id === id)
   if (acc?.type !== 'microsoft' || !acc.saved) return false
   const raw = decrypt(acc.saved)
@@ -172,6 +176,18 @@ async function ensureMsSession(id: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** Snapshot by id, so switching accounts during resource preparation cannot mix credentials. */
+export async function rustSession(account: Account) {
+  if (account.type !== 'microsoft' || !(await ensureMsSession(account.id))) return
+  const token = msTokens.get(account.id)
+  const uuid = token?.profile?.id?.replace(/-/g, '')
+  const name = token?.profile?.name
+  if (!token?.mcToken || !name || !uuid || !/^[a-f0-9]{32}$/i.test(uuid) ||
+      !/^[a-z0-9_]{1,16}$/i.test(name) ||
+      (account.uuid && uuid.toLowerCase() !== account.uuid.replace(/-/g, '').toLowerCase())) return
+  return { name, uuid, access_token: token.mcToken, user_type: 'msa' as const, xuid: token.xuid }
 }
 
 /** Mojang-API-Access-Token des aktiven Accounts (Skin-Upload). */

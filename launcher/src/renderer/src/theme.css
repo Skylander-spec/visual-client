@@ -152,7 +152,7 @@ button.danger:hover:not(:disabled), .actions-menu button.danger:hover:not(:disab
 .account-trigger > span:nth-child(2) { white-space: nowrap; max-width: 12vw; overflow: hidden; text-overflow: ellipsis }
 .account-trigger > svg { color: var(--text-faint) }
 .account-image { display: grid; place-items: center; width: 27px; height: 27px; background: var(--accent-bg); color: var(--accent-2); overflow: hidden; border-radius: 7px; flex-shrink: 0 }
-.account-image img { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated }
+.account-image :is(img,canvas) { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated }
 .popover { position: absolute; background: #21212e; border: 1px solid var(--border-hi); border-radius: 15px; padding: 7px; box-shadow: 0 16px 70px #0009; animation: appear .16s ease }
 .account-menu { right: 0; top: calc(100% + 10px); width: 312px; padding: 16px; max-height: calc(100vh - 76px); overflow: auto }
 .account-menu h3 { margin-bottom: 12px }

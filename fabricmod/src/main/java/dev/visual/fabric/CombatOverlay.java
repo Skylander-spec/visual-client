@@ -2,7 +2,6 @@ package dev.visual.fabric;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Identifier;
 
 /** Kampf-Feedback: Hitmarker am Fadenkreuz und roter Schaden-Rand. */
@@ -24,9 +23,7 @@ public final class CombatOverlay {
         VConfig c = VConfig.get();
         if (!c.hitmarker) return;
         lastHit = System.currentTimeMillis();
-        if (c.hitSound && mc.player != null) {
-            mc.player.playSound(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.35f, 1.7f);
-        }
+        if (c.hitSound && c.studioHitSound==0 && mc.player!=null) StudioEffects.sound(3);
     }
 
     public static void render(DrawContext ctx, MinecraftClient mc) {
@@ -42,7 +39,7 @@ public final class CombatOverlay {
                     (alpha << 24) | 0x00FFFFFF);
         }
 
-        if (c.hitmarker) {
+        if (c.hitmarker && c.studioMarker==0) {
             long dt = System.currentTimeMillis() - lastHit;
             if (dt < HIT_MS) {
                 float t = 1f - dt / (float) HIT_MS;

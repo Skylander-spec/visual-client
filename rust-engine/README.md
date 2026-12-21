@@ -7,11 +7,40 @@ visual-client.patch introduces a separate Cargo feature `visual-client`: Visual
 window title, custom title screen layout and main-menu surfaces. It does not
 rename upstream crate APIs or alter gameplay/world formats.
 
-Build from the launcher: `node scripts/build-visual-rust.mjs`.
+The launcher build applies `visual-skin.patch` after the UI patch. It optionally
+passes a 64×64 PNG for the active offline account to the child process through
+`VISUAL_LOCAL_SKIN`, using the format `classic:<base64 PNG>` or `slim:<base64 PNG>`.
+The renderer loads it once per launch for the local player. The game keeps its
+normal fallback when the image is absent or invalid. The smoke report field
+`visual_local_skin` checks the player model and its texture in the atlas.
+
+Run `node scripts/build-visual-rust.mjs` from the launcher directory.
 Source checkout and Cargo output stay outside the synchronized project folder.
 No Minecraft assets or prepared resources belong in this directory.
 
-This is an initial Visual UI fork, not a full port of Java cosmetics/mods.
+## Integrated studio in 1.10.5
+
+The third patch, `visual-menu.patch`, implements the Visual title, widget theme,
+six-page quick window, mouse gain, local waypoint storage, optional zone outlines,
+first-person transforms, custom animation clips, sound triggers, server launch and
+a bounded cache for already received terrain. No Horizon app or account is
+required. Upstream game code is included under the license above. Java mods do
+not run in the native renderer. Standard online servers still verify game ownership.
+
+Run the game through Visual on Windows x64 or Apple Silicon. Use Right Shift
+in a world, Tab or Q to switch pages, E or Escape to close, and 1–6 to change
+a row. Set a point with B and cycle with left Alt + B. Marked boundaries are
+guides only. The client never sends region queries. On recognized ReallyWorld
+hosts it accepts explicit labeled block coordinates in a system response to
+the player's own region information command for 15 seconds. The indication
+is horizontal only and expires after two minutes or a world switch.
+
+For an isolated loopback integration test from the launcher directory run
+`node scripts/test-visual-play.mjs <prepared-resources>`. The test needs two
+local game processes. Use a disposable project clone and the separate game
+source checkout expected by the build script. Do not copy game resources
+or player profiles into this repository.
+
 
 ## 2026-11-04 Windows validation
 

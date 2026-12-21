@@ -12,6 +12,7 @@ import { listShaderZips, copyShaderZip } from './shaders'
 import { listRustCatalog, downloadRustCatalogEntry } from './rust-catalog'
 import { panoramaFaces } from './panorama'
 import { clientPreferences, saveClientPreferences } from './client-preferences'
+import { gameTools, saveGameTools } from './game-tools'
 import * as cosmetics from './cosmetics'
 import { getSettings, saveSettings } from './settings'
 import {
@@ -178,6 +179,14 @@ function registerIpc(): void {
   })
   ipcMain.handle('panorama:faces', () => panoramaFaces())
   ipcMain.handle('client-preferences:get', () => clientPreferences())
+  ipcMain.handle('game-tools:get', (_e, id: string) => gameTools(id))
+  const requireIdle = () => {
+    if (launch.runningInstances() > 0) throw new Error('engine.toolsBusy')
+  }
+  ipcMain.handle('game-tools:save', (_e, id: string, input: unknown) => {
+    requireIdle()
+    return saveGameTools(id, input)
+  })
   ipcMain.handle('client-preferences:save', (_e, input) => { if (launch.runningInstances() > 0) throw new Error('Bitte zuerst laufende Spiele schließen.'); return saveClientPreferences(input) })
   ipcMain.handle('horizon:setup', (event, id: string) => setupHorizon(id, (key, vars) => {
     if (!event.sender.isDestroyed()) event.sender.send('horizon:setup-status', id, key, vars)
@@ -314,8 +323,20 @@ function registerIpc(): void {
   ipcMain.handle('skins:list', () => cosmetics.listSkins())
   ipcMain.handle('skins:add', (_e, titel: string) => cosmetics.addSkin(win!, titel))
   ipcMain.handle('skins:remove', (_e, name: string) => cosmetics.removeSkin(name))
-  ipcMain.handle('skins:apply', (_e, name: string, variant: 'classic' | 'slim') =>
-    cosmetics.applySkin(name, variant)
+  ipcMain.handle('skins:local', (_e, id: string) =>
+    cosmetics.currentSkin(auth.listAccounts().find(a => a.id === id) ?? null)
+  )
+  ipcMain.handle('skins:select', (_e, id: string, name: string | null, variant: 'classic' | 'slim') =>
+    cosmetics.selectSkin(id, name, variant)
+  )
+  ipcMain.handle('skins:save', (_e, name: string, data: string, variant: 'classic' | 'slim') =>
+    cosmetics.saveSkin(name, data, variant)
+  )
+  ipcMain.handle('skins:export', (_e, name: string, data: string) =>
+    cosmetics.exportSkin(win!, name, data)
+  )
+  ipcMain.handle('skins:apply', (_e, id: string, name: string, variant: 'classic' | 'slim') =>
+    cosmetics.applySkin(id, name, variant)
   )
   ipcMain.handle('skins:rename', (_e, oldName: string, newName: string) =>
     cosmetics.renameSkin(oldName, newName)
@@ -336,22 +357,22 @@ function registerIpc(): void {
   ipcMain.handle('capes:active', () => cosmetics.activeCape())
   ipcMain.handle('skins:textures', () => {
     const acc = auth.getActiveAccount()
-    return cosmetics.profileTextures(acc?.type === 'microsoft' ? acc.uuid : undefined)
+    return cosmetics.profileTextures(acc)
   })
 
-  ipcMain.handle('launch:start', (_e, profileId: string, lang?: string, worldId?: string) =>
-    launchProfileSafe(profileId, lang, worldId)
+  ipcMain.handle('launch:start', (_e, profileId: string, lang?: string, worldId?: string, server?: string) =>
+    launchProfileSafe(profileId, lang, worldId, server)
   )
   ipcMain.handle('launch:instances', () => launch.runningInstances())
 }
 
-async function launchProfileSafe(profileId: string, lang?: string, worldId?: string): Promise<{
+async function launchProfileSafe(profileId: string, lang?: string, worldId?: string, server?: string): Promise<{
   ok: boolean
   errorKey?: string
   errorVars?: Record<string, string | number>
 }> {
   try {
-    await launch.launchProfile(win!, profileId, lang, worldId)
+    await launch.launchProfile(win!, profileId, lang, worldId, server)
     return { ok: true }
   } catch (err) {
     // Nur Schlüssel + Werte über die Grenze — übersetzt wird im Fenster.

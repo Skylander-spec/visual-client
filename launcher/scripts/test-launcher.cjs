@@ -114,7 +114,11 @@ test('skin and cape imports never overwrite names or lose the active cape on a f
   fs.writeFileSync(source,'initial')
   const api = moduleFor('main/cosmetics', {
     electron:{dialog:{showOpenDialog:async()=>({filePaths:[source]})}},
-    './paths':{DATA_DIR:dir,COSMETICS_DIR:dir}, './auth':{}, './errors':moduleFor('main/errors')
+    './paths':{DATA_DIR:dir,COSMETICS_DIR:dir}, './auth':{}, './errors':moduleFor('main/errors'),
+    '../shared/skin-layout':moduleFor('shared/skin-layout'),
+    // This test deals with file naming only. test-local-skin.cjs covers the real PNG decoder.
+    './local-skin':{SKINS_DIR:path.join(dir,'skins'), models:()=>({}), moveSelections(){},
+      readSkin:fs.readFileSync, fileIn:(root,name)=>path.join(root,name+'.png')}
   })
   const a = await api.addSkin(null,'test')
   fs.writeFileSync(source,'next')

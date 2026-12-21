@@ -10,6 +10,8 @@ import { getProfile, touchLastPlayed } from './profiles'
 import { downloadFile } from './modrinth'
 import { VError } from './errors'
 import type { StatusFn } from './launch'
+import type { rustSession } from './auth'
+import { serverAddress } from '../shared/server-address'
 
 const GAME = 'v0.2.97'
 const exec = promisify(execFile)
@@ -66,13 +68,15 @@ function visualExecutable(): string {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target + '.tmp', binary, { mode: 0o755 })
     fs.renameSync(target + '.tmp', target)
+  } else if (crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex') !== info.sha256) {
+    throw new VError('engine.checksum')
   }
   return target
 }
 
 function profileRoot(id: string): string {
   const profile = getProfile(id)
-  if (!profile || profile.engine !== 'horizon' || profile.mcVersion !== '26.3') throw new VError('engine.invalid')
+  if (!profile || profile.engine !== 'horizon' || profile.mcVersion !== '26.3' || !/^[a-zA-Z0-9-]+$/.test(id)) throw new VError('engine.invalid')
   return instanceDir(id)
 }
 
@@ -238,12 +242,21 @@ export async function setupHorizon(id: string, status: StatusFn = () => {}): Pro
   finally { busy.delete(id) }
 }
 
-export async function playHorizon(id: string, status: StatusFn, onStarted: () => void = () => {}, language = 'en'): Promise<void> {
+interface RustLaunch {
+  server?: string
+  name?: string
+  session?: () => ReturnType<typeof rustSession>
+}
+
+export async function playHorizon(id: string, status: StatusFn, onStarted: () => void = () => {}, language = 'en', localSkin?: string, player: RustLaunch = {}): Promise<void> {
+  const server = serverAddress(player.server)
+  if (player.server !== undefined && !server) throw new VError('engine.invalidServer')
+  if (player.name !== undefined && !/^[a-zA-Z0-9_]{1,16}$/.test(player.name)) throw new VError('engine.invalidName')
   if (busy.has(id)) throw new VError('engine.busy')
   busy.add(id)
   try {
+    const { resources, home } = await prepare(id, status)
     const executable = visualExecutable()
-    const { dir, resources, home } = await prepare(id, status)
     for (const pack of ['VisualGoldenHour', 'VisualClearHorizon']) {
       const bundledShader = path.join(app.getAppPath(), 'build', 'rust', 'shaderpacks', pack)
       const profileShader = path.join(home, 'shaderpacks', pack)
@@ -268,13 +281,30 @@ export async function playHorizon(id: string, status: StatusFn, onStarted: () =>
     const locale = ({ de: 'de_de', en: 'en_us', ru: 'ru_ru' } as Record<string, string>)[language] || 'en_us'
     const lines = (fs.existsSync(options) ? fs.readFileSync(options, 'utf8') : '').split(/\r?\n/).filter(line => line && !line.startsWith('lang:'))
     fs.writeFileSync(options, [...lines, `lang:${locale}`, ''].join('\n'))
+    const args = ['--resources', resources]
+    if (server) args.push('--server', server)
+    const session = await player.session?.().catch(() => undefined)
+    if (player.session && !session) throw new VError('engine.sessionExpired')
+    if (session) args.push('--visual-session-stdin')
+    else if (player.name) args.push('--name', player.name)
+    const env: NodeJS.ProcessEnv = { ...process.env, HORIZON_HOME: home, VISUAL_LOCAL_SKIN: localSkin }
+    delete env.HORIZON_SESSION_FILE
+    delete env.HORIZON_PLAYER_NAME
     status('engine.starting')
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(executable, ['--resources', resources], {
-        cwd: home, env: { ...process.env, HORIZON_HOME: home }, windowsHide: true, shell: false, stdio: 'ignore'
+      const child = spawn(executable, args, {
+        cwd: home, env, windowsHide: true, shell: false,
+        stdio: [session ? 'pipe' : 'ignore', 'ignore', 'ignore']
       })
       child.once('error', reject)
-      child.once('spawn', () => { touchLastPlayed(id); onStarted() })
+      // Only a private pipe to the verified process carries the Minecraft session.
+      // No token in arguments, environment, renderer, profiles, or temporary files.
+      child.stdin?.on('error', () => { /* An early child exit is reported by close. */ })
+      child.once('spawn', () => {
+        if (session) child.stdin!.end(JSON.stringify(session))
+        touchLastPlayed(id)
+        onStarted()
+      })
       child.once('close', code => code === 0 ? resolve() : reject(new VError('engine.playFailed')))
     })
   } catch (err) { throw preparationError(err, id) }

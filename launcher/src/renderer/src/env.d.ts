@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { SkinModel } from '../../shared/skin-layout'
 import type { LauncherUpdateState, UpdateProgress } from '../../shared/launcher-update'
 
 export interface Account {
@@ -32,7 +33,9 @@ export interface InstalledItem {
 export interface CosmeticFile {
   name: string
   dataUrl: string
+  variant?: SkinModel
 }
+export type LocalSkin = CosmeticFile & { variant: SkinModel }
 
 export type Loader = 'forge' | 'fabric' | 'neoforge' | 'quilt' | 'vanilla'
 
@@ -95,6 +98,10 @@ declare global {
       listWorlds(id: string): Promise<{ supported: boolean; worlds: import('../../main/worlds').LocalWorld[] }>
       clientPreferences: { get(): Promise<import('../../shared/client-preferences').ClientPreferences>; save(input: import('../../shared/client-preferences').ClientPreferences): Promise<import('../../shared/client-preferences').ClientPreferences> }
       panorama(): Promise<string[] | null>
+      gameTools: {
+        get(id:string): Promise<import('../../shared/game-tools').ToolsPanel>
+        save(id:string,input:import('../../shared/game-tools').GameTools): Promise<import('../../shared/game-tools').GameTools>
+      }
       horizon: {
         setup(id: string, onStatus?: (key: string, vars?: Record<string, string | number>) => void): Promise<void>
         mods(id: string): Promise<string[]>
@@ -137,7 +144,11 @@ declare global {
         list(): Promise<CosmeticFile[]>
         add(dialogTitel: string): Promise<CosmeticFile | null>
         remove(name: string): Promise<void>
-        apply(name: string, variant: 'classic' | 'slim'): Promise<string>
+        local(id: string): Promise<LocalSkin | null>
+        select(id: string, name: string | null, variant: SkinModel): Promise<LocalSkin | null>
+        save(name: string, data: string, variant: SkinModel): Promise<CosmeticFile>
+        export(name: string, data: string): Promise<boolean>
+        apply(id: string, name: string, variant: SkinModel): Promise<string>
         rename(oldName: string, newName: string): Promise<string>
         textures(): Promise<{ skin: string | null; cape: string | null; slim: boolean }>
       }
@@ -167,7 +178,7 @@ declare global {
         active(): Promise<string | null>
       }
       launch: {
-        start(profileId: string, lang: string, worldId?: string): Promise<{
+        start(profileId: string, lang: string, worldId?: string, server?: string): Promise<{
           ok: boolean
           errorKey?: string
           errorVars?: Record<string, string | number>

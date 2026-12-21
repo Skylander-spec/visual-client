@@ -2,11 +2,15 @@
 node_modules/
 launcher/out/
 launcher/dist/
+launcher/build/rust/
+launcher/build/java-runtime/
 fabricmod/build/
+fabricmod/run/
 fabricmod189/build/
 brandingmod/build/
 mod/build/
 .gradle/
+.kotlin/
 *.log
 
 # launcher/build/ bleibt bewusst drin: dort liegen die fertigen Mod-Jars,

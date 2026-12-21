@@ -36,6 +36,9 @@ public final class ModuleRegistry {
         VConfig c = VConfig.get();
         List<VModule> list = new ArrayList<>();
 
+        list.add(new VModule("welcome", "V", VText.t("welcome.reopen"), VText.t("welcome.reopenHint"), null, null)
+                .onOpen(() -> MinecraftClient.getInstance().setScreen(new WelcomeScreen(parent))));
+
         list.add(new VModule("crosshair", "✛", VText.t("mod.crosshair"),
                 VText.t("mod.crosshair.d"),
                 () -> c.crosshair, v -> set(() -> c.crosshair = v))
@@ -213,6 +216,12 @@ public final class ModuleRegistry {
         list.add(new VModule("minime", "☗", VText.t("mod.minime"),
                 VText.t("mod.minime.d"),
                 () -> c.miniMe, v -> set(() -> c.miniMe = v))
+                .add(new VSetting.Action(VText.t("set.companion"),
+                        () -> MinecraftClient.getInstance().setScreen(CompanionPicker.open()), () -> 0xFFA6C8FF))
+                .add(new VSetting.Stepper(VText.t("pet.travel"),
+                        () -> VText.t(new String[]{"pet.auto", "pet.walk", "pet.fly"}[Math.floorMod(c.miniMeFlight, 3)]),
+                        () -> set(() -> c.miniMeFlight = Math.floorMod(c.miniMeFlight - 1, 3)),
+                        () -> set(() -> c.miniMeFlight = (c.miniMeFlight + 1) % 3)))
                 .add(new VSetting.Stepper(VText.t("set.seat"),
                         () -> VText.t(MINI_POS[c.miniMePos]),
                         () -> set(() -> c.miniMePos =
@@ -230,6 +239,16 @@ public final class ModuleRegistry {
                                         % MiniMe.HUT_NAMEN.length),
                         () -> set(() -> c.miniMeHut =
                                 (c.miniMeHut + 1) % MiniMe.HUT_NAMEN.length)))
+                .add(new VSetting.Stepper(VText.t("pet.scarf"),
+                        () -> VText.t(new String[]{"val.nohat", "pet.pink", "pet.blue", "pet.mint"}[Math.floorMod(c.miniMeScarf,4)]),
+                        () -> set(() -> c.miniMeScarf = Math.floorMod(c.miniMeScarf-1,4)),
+                        () -> set(() -> c.miniMeScarf = (c.miniMeScarf+1)%4)))
+                .add(new VSetting.Stepper(VText.t("pet.shoes"),
+                        () -> VText.t(new String[]{"val.nohat", "pet.pink", "pet.blue", "pet.bunnyslippers"}[Math.floorMod(c.miniMeShoes,4)]),
+                        () -> set(() -> c.miniMeShoes = Math.floorMod(c.miniMeShoes-1,4)),
+                        () -> set(() -> c.miniMeShoes = (c.miniMeShoes+1)%4)))
+                .add(new VSetting.Action(VText.t("pet.importskin"), dev.visual.fabric.MiniSkin::importFile, () -> 0xFFA6C8FF))
+                .add(new VSetting.Info(VText.t("pet.importstatus"), dev.visual.fabric.MiniSkin::importStatus))
                 .add(new VSetting.Toggle(VText.t("set.wings"), () -> c.miniMeFluegel,
                         v -> set(() -> c.miniMeFluegel = v)))
                 .add(new VSetting.Stepper(VText.t("set.ownskin"),
@@ -258,6 +277,13 @@ public final class ModuleRegistry {
                 VText.t("mod.clock.d"),
                 () -> c.clock, v -> set(() -> c.clock = v)));
 
+        list.add(new VModule("compass", "N", VText.t("mod.compass"), VText.t("mod.compass.d"),
+                () -> c.compass, v -> set(() -> c.compass = v))
+                .add(new VSetting.Toggle(VText.t("set.compass.intercardinal"),
+                        () -> c.compassIntercardinal, v -> set(() -> c.compassIntercardinal = v)))
+                .add(new VSetting.Toggle(VText.t("set.compass.degrees"),
+                        () -> c.compassDegrees, v -> set(() -> c.compassDegrees = v))));
+
         list.add(new VModule("target", "◉", VText.t("mod.target"),
                 VText.t("mod.target.d"),
                 () -> c.targetHud, v -> set(() -> c.targetHud = v)));
@@ -276,7 +302,7 @@ public final class ModuleRegistry {
                 VText.t("mod.cosmetics.d"),
                 null, null)
                 .onOpen(() -> MinecraftClient.getInstance()
-                        .setScreen(new VisualCosmeticsScreen())));
+                        .setScreen(VisualCosmeticsScreen.oeffnen())));
 
         list.add(new VModule("packs", "◫", VText.t("mod.packs"),
                 VText.t("mod.packs.d"),

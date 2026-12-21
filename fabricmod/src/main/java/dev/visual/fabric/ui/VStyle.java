@@ -3,30 +3,23 @@ package dev.visual.fabric.ui;
 import net.minecraft.client.gui.DrawContext;
 
 /**
- * Gestaltung der In-Game-Oberfläche — Vorbild ist Polyfrosts OneClient.
- *
- * Die Werte (Farben, Radien, Abstände) stammen aus dessen offener
- * Gestaltungsdefinition. Übernommen sind nur diese Zahlen, kein Quelltext:
- * OneLauncher steht unter GPL-3.0, und kopierter Code würde diese Lizenz auf
- * den Mod übertragen. Die Umsetzung hier ist eigenständig geschrieben.
- *
- * Kennzeichen des Stils: blaustichiges Dunkel statt neutralem Grau, ein
- * kräftiges Blau als Marke, Text nicht reinweiß sondern leicht blau, und
- * Ränder als sehr schwaches Weiß statt sichtbarer Linien.
+ * Farben des Visual-Studios auch für ältere Detailseiten und Dialoge.
+ * Größen und Abstände der ursprünglichen Oberfläche nach OneLauncher
+ * (GPL-3.0, siehe assets/visualsfabric/ico/ATTRIBUTION.md).
  */
 public final class VStyle {
     // ── Flächen ──────────────────────────────────────────────────────────
     /** Abdunklung hinter einem Panel (page_overlay). */
-    public static final int BG = 0xC411171C;
+    public static final int BG = 0xC414131D;
     /** Grundfläche der Seite. */
-    public static final int PAGE = 0xFF11171C;
+    public static final int PAGE = 0xFF14131D;
     /** Angehobene Fläche, z. B. Seitenleiste (page_elevated). */
-    public static final int PANEL = 0xFF151C22;
+    public static final int PANEL = 0xFF1B1A26;
     /** Bauteil-Hintergrund (component_bg). */
-    public static final int CARD = 0xFF1A2229;
-    public static final int CARD_HOVER = 0xFF1D242B;
-    public static final int CARD_PRESSED = 0xFF222C35;
-    public static final int CARD_DISABLED = 0xFF10181F;
+    public static final int CARD = 0xFF252431;
+    public static final int CARD_HOVER = 0xFF332E3C;
+    public static final int CARD_PRESSED = 0xFF44343C;
+    public static final int CARD_DISABLED = 0xFF15141C;
 
     // ── Ränder: sehr schwaches Weiß, keine gezeichneten Linien ───────────
     public static final int BORDER = 0x0CFFFFFF;
@@ -34,19 +27,40 @@ public final class VStyle {
     public static final int BORDER_PRESSED = 0x26FFFFFF;
 
     // ── Schrift ──────────────────────────────────────────────────────────
-    public static final int TEXT = 0xFFD5DBFF;
-    public static final int TEXT_DIM = 0xFF757883;
-    public static final int TEXT_FAINT = 0xFF4B5460;
+    public static final int TEXT = 0xFFFFF6F4;
+    public static final int TEXT_DIM = 0xFFB6B2C4;
+    public static final int TEXT_FAINT = 0xFF858298;
+
+    // ── Knopfmasse, aus button.rs size_layout() ──────────────────
+    /** Klein: Polster 4/8, Radius 6, Schrift 12. */
+    public static final int R_KLEIN = 6;
+    public static final int P_KLEIN_Y = 4, P_KLEIN_X = 8, S_KLEIN = 12;
+    /** Mittel — das Standardmass der Knoepfe: Polster 6/12, Radius 8, Schrift 14. */
+    public static final int R_MITTEL = 8;
+    public static final int P_MITTEL_Y = 6, P_MITTEL_X = 12, S_MITTEL = 14;
+    /** Gross: Polster 8/32, Radius 10, Schrift 18. */
+    public static final int R_GROSS = 10;
+    public static final int P_GROSS_Y = 8, P_GROSS_X = 32, S_GROSS = 18;
+    /** Reiner Symbolknopf: 32x32, Polster 6, Radius 8. */
+    public static final int ICON_KANTE = 32, R_ICON = 8, P_ICON = 6;
+    /** Rahmenbreite: bei ihnen durchgehend 1. */
+    public static final int RAHMEN = 1;
+
+    // ── Seitenmasse, aus theme/mod.rs ────────────────────────────
+    /** NAVBAR_HEIGHT_PX — Hoehe der Kopfleiste. */
+    public static final int KOPFLEISTE = 80;
+    /** HOME_PADDING_PX — Polster der Startseite. */
+    public static final int SEITENPOLSTER = 48;
 
     // ── Marke und Zustände ───────────────────────────────────────────────
-    public static final int ACCENT = 0xFF2B4BFF;
-    public static final int ACCENT_HOVER = 0xFF2843DD;
-    public static final int ACCENT_PRESSED = 0xFF3957FF;
-    public static final int ACCENT_DIM = 0xFF1F2F81;
-    public static final int ACCENT_BG = 0x332B4BFF;
-    public static final int DANGER = 0xFFFF4444;
-    public static final int DANGER_HOVER = 0xFFD63434;
-    public static final int OK = 0xFF239A60;
+    public static final int ACCENT = 0xFFFF936B;
+    public static final int ACCENT_HOVER = 0xFFFFB18A;
+    public static final int ACCENT_PRESSED = 0xFFE6785A;
+    public static final int ACCENT_DIM = 0xFF693C38;
+    public static final int ACCENT_BG = 0x33FF936B;
+    public static final int DANGER = 0xFFFF817C;
+    public static final int DANGER_HOVER = 0xFFFA6365;
+    public static final int OK = 0xFF49CBA4;
     /** Kaum sichtbarer Schleier für Hover-Zustände (ghost_overlay). */
     public static final int GHOST = 0x0CFFFFFF;
     public static final int GHOST_HOVER = 0x1AFFFFFF;
@@ -155,7 +169,7 @@ public final class VStyle {
     public static void knopf(DrawContext ctx, int x, int y, int w, int h,
                              boolean hover, boolean aktiv) {
         int rand = !aktiv ? BORDER : hover ? BORDER_HI : BORDER;
-        int fuellung = !aktiv ? 0x66141A20 : hover ? 0xB3222C35 : 0x991A2229;
+        int fuellung = !aktiv ? 0x66141A20 : hover ? 0xB344343C : 0x991A2229;
         roundOutline(ctx, x, y, w, h, R_SMALL, rand);
         roundRect(ctx, x, y, w, h, R_SMALL, fuellung);
         if (aktiv && hover) {

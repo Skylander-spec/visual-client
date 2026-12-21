@@ -5,8 +5,11 @@ import { BrowserWindow, dialog, app } from 'electron'
 import { DATA_DIR, COSMETICS_DIR } from './paths'
 import { getActiveAccount, getMsAccessToken } from './auth'
 import { VError } from './errors'
+import { SKINS_DIR, currentSkin, fileIn, models, moveSelections, readSkin, rememberModel, skinBytes } from './local-skin'
+import { isModel, type SkinModel } from '../shared/skin-layout'
 
-const SKINS_DIR = path.join(DATA_DIR, 'skins')
+export { currentSkin, selectSkin } from './local-skin'
+
 const CAPES_DIR = path.join(DATA_DIR, 'capes')
 
 function ensure(): void {
@@ -17,13 +20,18 @@ function ensure(): void {
 export interface CosmeticFile {
   name: string
   dataUrl: string
+  variant?: SkinModel
 }
 
 function listPngs(dir: string): CosmeticFile[] {
   ensure()
   return fs
     .readdirSync(dir)
-    .filter((f) => f.toLowerCase().endsWith('.png'))
+    .filter((f) => {
+      if (!f.toLowerCase().endsWith('.png')) return false
+      const info = fs.lstatSync(path.join(dir,f))
+      return info.isFile() && info.size <= (dir === SKINS_DIR ? 1 : 8) * 1024 * 1024
+    })
     .map((f) => ({
       name: f.replace(/\.png$/i, ''),
       dataUrl: 'data:image/png;base64,' + fs.readFileSync(path.join(dir, f)).toString('base64')
@@ -41,13 +49,42 @@ async function addViaDialog(win: BrowserWindow, dir: string, title: string): Pro
   const src = res.filePaths[0]
   const name = unusedName(dir, path.parse(src).name)
   const dest = path.join(dir, name + '.png')
-  fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL)
+  if (dir === SKINS_DIR) fs.writeFileSync(dest, readSkin(src), { flag:'wx' })
+  else fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL)
   return { name, dataUrl: 'data:image/png;base64,' + fs.readFileSync(dest).toString('base64') }
 }
 
 /* ---------------- Skins ---------------- */
 
-export const listSkins = (): CosmeticFile[] => listPngs(SKINS_DIR)
+export function listSkins(): CosmeticFile[] {
+  const variants = models()
+  return listPngs(SKINS_DIR).map(item => ({...item,variant:variants[item.name]}))
+}
+
+/** The studio always creates a copy. Existing imports are never overwritten. */
+export function saveSkin(name: string, dataUrl: string, variant: SkinModel): CosmeticFile {
+  if (!isModel(variant)) throw new VError('error.invalidSkin')
+  const bytes = skinBytes(dataUrl)
+  if (bytes.readUInt32BE(20) !== 64) throw new VError('error.invalidSkin')
+  ensure()
+  const clean = unusedName(SKINS_DIR,name)
+  const file = fileIn(SKINS_DIR,clean)
+  fs.writeFileSync(file,bytes,{flag:'wx'})
+  try { rememberModel(clean,variant) }
+  catch (error) { fs.unlinkSync(file); throw error }
+  return { name:clean,dataUrl,variant }
+}
+
+export async function exportSkin(win: BrowserWindow, name: string, dataUrl: string): Promise<boolean> {
+  const bytes = skinBytes(dataUrl)
+  const result = await dialog.showSaveDialog(win, {
+    defaultPath: cleanName(name) + '.png', filters: [{name:'PNG',extensions:['png']}]
+  })
+  if (result.canceled || !result.filePath) return false
+  if (path.extname(result.filePath).toLowerCase() !== '.png') throw new VError('error.invalidSkin')
+  fs.writeFileSync(result.filePath,bytes)
+  return true
+}
 
 /* Der Dateidialog gehoert dem Hauptprozess, die Sprache steht aber im
    Renderer (localStorage). Deshalb reicht der Renderer den fertigen
@@ -56,8 +93,14 @@ export const addSkin = (win: BrowserWindow, titel: string): Promise<CosmeticFile
   addViaDialog(win, SKINS_DIR, titel)
 
 export function removeSkin(name: string): void {
-  const f = path.join(SKINS_DIR, name + '.png')
-  if (fs.existsSync(f)) fs.unlinkSync(f)
+  const f = fileIn(SKINS_DIR,name)
+  if (!fs.existsSync(f)) { moveSelections(name,null); return }
+  // Restore the file if the selection index cannot be updated.
+  const temp = f + '.' + crypto.randomUUID() + '.tmp'
+  fs.renameSync(f,temp)
+  try { moveSelections(name,null) }
+  catch (error) { fs.renameSync(temp,f); throw error }
+  fs.unlinkSync(temp)
 }
 
 function cleanName(name: string): string {
@@ -68,7 +111,7 @@ function cleanName(name: string): string {
 function unusedName(dir: string, preferred: string): string {
   const base = cleanName(preferred)
   let name = base
-  for (let i = 2; fs.existsSync(path.join(dir, name + '.png')); i++) {
+  for (let i = 2; fs.existsSync(fileIn(dir,name)); i++) {
     name = base + ' (' + i + ')'
   }
   return name
@@ -77,11 +120,13 @@ function unusedName(dir: string, preferred: string): string {
 /** Skin-Datei umbenennen. Gibt den (bereinigten) neuen Namen zurück. */
 export function renameSkin(oldName: string, newName: string): string {
   const clean = cleanName(newName)
-  const src = path.join(SKINS_DIR, oldName + '.png')
-  const dest = path.join(SKINS_DIR, clean + '.png')
+  const src = fileIn(SKINS_DIR,oldName)
+  const dest = fileIn(SKINS_DIR,clean)
   if (src !== dest) {
     if (fs.existsSync(dest)) throw new VError('error.nameTaken')
     fs.renameSync(src, dest)
+    try { moveSelections(oldName,clean) }
+    catch (error) { fs.renameSync(dest,src); throw error }
   }
   return clean
 }
@@ -91,7 +136,11 @@ export function renameSkin(oldName: string, newName: string): string {
  * Offline-Accounts haben serverseitig keinen Skin — dafür kommt eine
  * verständliche Fehlermeldung zurück.
  */
-export async function applySkin(name: string, variant: 'classic' | 'slim'): Promise<string> {
+export async function applySkin(id: string, name: string, variant: SkinModel): Promise<string> {
+  const account = getActiveAccount()
+  if (account?.type !== 'microsoft' || account.id !== id) throw new VError('error.accountChanged')
+  if (!isModel(variant)) throw new VError('error.invalidSkin')
+  const bytes = readSkin(fileIn(SKINS_DIR, name))
   const token = await getMsAccessToken()
   if (!token) {
     const acc = getActiveAccount()
@@ -99,12 +148,11 @@ export async function applySkin(name: string, variant: 'classic' | 'slim'): Prom
       acc?.type === 'microsoft' ? 'error.sessionExpired' : 'error.needMicrosoft'
     )
   }
-  const file = path.join(SKINS_DIR, name + '.png')
-  if (!fs.existsSync(file)) throw new VError('error.skinMissing')
+  if (getActiveAccount()?.id !== id) throw new VError('error.accountChanged')
 
   const form = new FormData()
   form.append('variant', variant)
-  form.append('file', new Blob([fs.readFileSync(file)], { type: 'image/png' }), 'skin.png')
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), 'skin.png')
   const res = await fetch('https://api.minecraftservices.com/minecraft/profile/skins', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -133,7 +181,7 @@ export function saveCapePreset(name: string, dataUrl: string): string {
 }
 
 export function removeCape(name: string): void {
-  const f = path.join(CAPES_DIR, name + '.png')
+  const f = fileIn(CAPES_DIR,name)
   if (fs.existsSync(f)) fs.unlinkSync(f)
   const active = activeCape()
   if (active === name) setActiveCape(null)
@@ -142,8 +190,8 @@ export function removeCape(name: string): void {
 /** Cape-Datei umbenennen; aktiven-Marker mitziehen. Gibt neuen Namen zurück. */
 export function renameCape(oldName: string, newName: string): string {
   const clean = cleanName(newName)
-  const src = path.join(CAPES_DIR, oldName + '.png')
-  const dest = path.join(CAPES_DIR, clean + '.png')
+  const src = fileIn(CAPES_DIR,oldName)
+  const dest = fileIn(CAPES_DIR,clean)
   if (src !== dest) {
     if (fs.existsSync(dest)) throw new VError('error.nameTaken')
     fs.renameSync(src, dest)
@@ -156,6 +204,7 @@ export function renameCape(oldName: string, newName: string): string {
 
 /** Cape aktivieren = nach cosmetics/cape.png kopieren (liest VisualsMod). */
 export function setActiveCape(name: string | null): void {
+  fs.mkdirSync(COSMETICS_DIR,{recursive:true})
   const target = path.join(COSMETICS_DIR, 'cape.png')
   const marker = path.join(COSMETICS_DIR, 'cape.name')
   if (!name) {
@@ -163,7 +212,7 @@ export function setActiveCape(name: string | null): void {
     if (fs.existsSync(marker)) fs.unlinkSync(marker)
     return
   }
-  fs.copyFileSync(path.join(CAPES_DIR, name + '.png'), target)
+  fs.copyFileSync(fileIn(CAPES_DIR,name), target)
   fs.writeFileSync(marker, name)
 }
 
@@ -172,10 +221,12 @@ export function setActiveCape(name: string | null): void {
  * zeigt Skin-Wechsel sofort) + aktives lokales Cape als Data-URLs.
  */
 export async function profileTextures(
-  uuid?: string
+  account: ReturnType<typeof getActiveAccount>
 ): Promise<{ skin: string | null; cape: string | null; slim: boolean }> {
-  let skin: string | null = null
-  let slim = false
+  const local = currentSkin(account)
+  const uuid = account?.type === 'microsoft' ? account.uuid : undefined
+  let skin: string | null = local?.dataUrl ?? null
+  let slim = local?.variant === 'slim'
   if (uuid) {
     try {
       const res = await fetch(

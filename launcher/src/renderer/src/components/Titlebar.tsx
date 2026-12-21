@@ -1,15 +1,25 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { Account } from '../env'
 import { useT } from '../lib/i18n'
 import { avatarUrl } from '../lib/loaders'
 import Icon from './LauncherIcon'
+import { Portrait } from './SkinArt'
 import Logo from './Logo'
 import { Confirm, useDismiss } from './Controls'
 
 function Avatar({ account }: { account: Account }) {
   const [unavailable, setUnavailable] = useState(false)
+  const [data,setData] = useState<string>()
+  useEffect(()=>{
+    if (account.type !== 'offline') return
+    let live=true
+    const refresh=()=>{ void window.visual.skins.local(account.id).then(s=>{ if(live) setData(s?.dataUrl) }).catch(()=>{}) }
+    refresh()
+    window.addEventListener('visual-skin-changed',refresh)
+    return ()=>{live=false; window.removeEventListener('visual-skin-changed',refresh)}
+  },[account.id,account.type])
   return <span className="account-image">
-    {unavailable || account.type === 'offline' ? <Icon name="account" size={18} />
+    {data ? <Portrait data={data}/> : unavailable || account.type === 'offline' ? <Icon name="account" size={18} />
       : <img alt="" src={avatarUrl(account.name, 32)} onError={() => setUnavailable(true)} />}
   </span>
 }

@@ -8,6 +8,9 @@ import type { Start } from '../lib/useGameStart'
 import Icon from '../components/LauncherIcon'
 import { ProfileArt, profileDetails, LastPlayed } from '../components/ProfileArt'
 import Worlds from '../components/Worlds'
+import JoinServer from '../components/JoinServer'
+import GameTools from '../components/GameTools'
+import '../game-tools.css'
 
 const SkinView = lazy(() => import('../components/SkinView'))
 const Panorama = lazy(() => import('../components/Panorama'))
@@ -33,6 +36,8 @@ export default function Home({
   const t = useT()
   const lang = useLang()
   const [worlds, setWorlds] = useState(false)
+  const [panel, setPanel] = useState<'tools'|'server'|null>(null)
+  useEffect(() => setPanel(null), [active?.id])
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [hidden, setHidden] = useState(document.hidden)
   const [panoramaError, setPanoramaError] = useState(false)
@@ -76,7 +81,7 @@ export default function Home({
 
   const ordered = selectLibraryProfiles(profiles, { query:'', favorites, sort:'favorites', loader:'all', favoritesOnly:false })
   const scene = scenes.find(s => s.id === appearance.scene) ?? scenes[0]
-  const paused = pause || worlds || hidden
+  const paused = pause || worlds || !!panel || hidden
   const moving = appearance.motion && !paused && !reduced
   const rust = active?.engine === 'horizon'
   const memory = active ? (active.ramMb ? active.ramMb / 1024 : active.ramGb) : 0
@@ -90,6 +95,11 @@ export default function Home({
         {Array.from({ length: 10 }, (_, n) => <i key={n} style={{left: (6 + n * 37 % 86) + '%', top: (35 + n * 43 % 56) + '%',
           animationDelay: '-' + (n * 1.78) + 's', animationDuration: (6 + n % 6) + 's'}}/>)}
       </div>}
+      {active && <button className="glass-control tools-open" onClick={()=>setPanel('tools')} disabled={busy}
+        aria-label={t('tools.more')} title={t('tools.more')}>
+        <Icon name="keyboard" size={18}/>{t('tools.title')}
+        {rust && <kbd>{t('tools.key')}</kbd>}
+      </button>}
       <div className="scene-tools">
         <button className="glass-control" onClick={onAppearance} title={t('ui.background')} aria-label={t('ui.background')}>
           <Icon name="landscape" size={17}/>{t(panoramaError ? 'ui.sakura' : scene.label)}<Icon name="down" size={14}/>
@@ -128,8 +138,8 @@ export default function Home({
             {t(busy ? 'play.starting' : active ? 'play.launch' : 'ui.create')}
           </button>
           {active && <>
-            <button className="glass-control" disabled={busy} onClick={() => rust ? start(active, undefined, true) : setWorlds(true)}>
-              <Icon name={rust ? 'download' : 'globe'} size={19}/>{t(rust ? 'engine.setup' : 'ui.worlds')}
+            <button className="glass-control" disabled={busy} onClick={() => rust ? setPanel('server') : setWorlds(true)}>
+              <Icon name="globe" size={19}/>{t(rust ? 'join.short' : 'ui.worlds')}
             </button>
             <button className="glass-control icon-only" title={t('profiles.edit')} disabled={busy} onClick={() => onEdit(active)}>
               <Icon name="tweaks" size={20}/>
@@ -162,6 +172,10 @@ export default function Home({
         <button className="dock-new" title={t('ui.create')} onClick={onCreate}><Icon name="plus" size={21}/>{profiles.length <= 2 && t('ui.create')}</button>
       </div>
     </section>}
+    {panel==='tools' && active && <GameTools profile={active} onClose={()=>setPanel(null)}/>}
+    {panel==='server' && active && rust && <JoinServer profile={active} account={account} onClose={()=>setPanel(null)}
+      busy={busy} onJoin={address=>{ setPanel(null); start(active,undefined,false,address) }}
+      onPrepare={()=>{ setPanel(null); start(active,undefined,true) }}/>}
     {worlds && active && !rust && <Worlds busy={busy} profile={active} onClose={() => setWorlds(false)}
       onStart={id => { setWorlds(false); start(active, id) }}/>}
   </section>

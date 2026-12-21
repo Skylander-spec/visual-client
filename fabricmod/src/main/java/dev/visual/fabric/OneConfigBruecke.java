@@ -10,33 +10,44 @@ import net.fabricmc.loader.api.FabricLoader;
  * das Laden von {@link VisualOneConfig} wuerde sonst mit
  * NoClassDefFoundError abbrechen, weil die Oberklasse fehlt.
  *
- * Deshalb steht der Verweis ausschliesslich in {@link #anmelden()} hinter
- * der Pruefung - der Klassenlader fasst die Klasse erst an, wenn die
- * Methode wirklich laeuft.
+ * Deshalb stehen die Verweise nur hinter der Pruefung - der Klassenlader
+ * fasst die Klassen erst an, wenn die Methode wirklich laeuft.
  */
 public final class OneConfigBruecke {
-    private static Object seite;
-
     private OneConfigBruecke() {
     }
 
     public static boolean vorhanden() {
         try {
-            return FabricLoader.getInstance().isModLoaded("oneconfig");
+            return FabricLoader.getInstance().isModLoaded("oneconfig")
+                    || FabricLoader.getInstance().isModLoaded("oneconfigv1");
         } catch (Throwable t) {
             return false;
         }
     }
 
-    /** Meldet unsere Seite bei OneConfig an, wenn es da ist. */
-    public static void anmelden() {
-        if (!vorhanden() || seite != null) return;
+    public static net.minecraft.client.gui.screen.Screen bildschirm() {
+        if (!vorhanden()) return null;
         try {
-            seite = new VisualOneConfig();
-            System.out.println("[visualsfabric] Seite bei OneConfig angemeldet");
-        } catch (Throwable t) {
-            // Andere Fassung, andere API - dann bleibt unser eigenes Menue
-            System.err.println("[visualsfabric] OneConfig gefunden, aber nicht nutzbar: " + t);
+            Compat.prepareMenuSkin();
+            try {
+                dev.visual.fabric.ui.ModulKarten.anmelden();
+            } catch (Throwable t) {
+                System.err.println("[visualsfabric] Modulkarten nicht angemeldet: " + t);
+            }
+            Object screen;
+            try {
+                screen = Class.forName("org.polyfrost.oneconfig.api.ui.v1.OneConfigUI")
+                        .getMethod("createScreen").invoke(null);
+            } catch (ClassNotFoundException | NoSuchMethodException olderOneConfig) {
+                // The launcher's 1.0.x bundle predates the public factory; its original screen is public too.
+                screen = Class.forName("org.polyfrost.oneconfig.internal.ui.compose.impls.OneConfigUIScreen")
+                        .getDeclaredConstructor().newInstance();
+            }
+            return screen instanceof net.minecraft.client.gui.screen.Screen s ? s : null;
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            System.err.println("[Sky] Original OneConfig menu unavailable: " + unavailable.getClass().getSimpleName());
+            return null;
         }
     }
 }

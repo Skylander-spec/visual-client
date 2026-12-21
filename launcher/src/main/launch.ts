@@ -5,8 +5,11 @@ import { BrowserWindow } from 'electron'
 import { Client } from 'minecraft-launcher-core'
 import { DATA_DIR, MC_ROOT, instanceDir } from './paths'
 import { getProfile, touchLastPlayed } from './profiles'
-import { mclcAuth } from './auth'
+import { getActiveAccount, mclcAuth, rustSession } from './auth'
+import { currentSkin, skinForModel } from './local-skin'
+import { prepareJavaSkin } from './skin-pack'
 import { downloadFile } from './modrinth'
+import { visualRuntimeArgs } from './visual-runtime'
 import { ensureFabric, ensureQuilt } from './fabric'
 import { ensureNeoForge, neoforgeJvmArgs } from './neoforge'
 import { VError } from './errors'
@@ -327,15 +330,19 @@ export async function launchProfile(
   win: BrowserWindow,
   profileId: string,
   lang = 'en',
-  worldId?: string
+  worldId?: string,
+  server?: string
 ): Promise<void> {
   // Mehrere Instanzen sind erlaubt — kein globaler Block.
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
+  if (server !== undefined && profile.engine !== 'horizon') throw new VError('engine.invalidServer')
   if (worldId !== undefined) {
     if (profile.engine === 'horizon' || !/^[a-zA-Z0-9-]+$/.test(profile.id)) throw new VError('error.profileMissing')
     quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId)
   }
+  const account = getActiveAccount()
+  const skin = currentSkin(account)
   if (profile.engine === 'horizon') {
     let started = false
     try {
@@ -347,7 +354,11 @@ export async function launchProfile(
         send(win, 'launch:instances', { count: runningCount })
         send(win, 'launch:status', { key: 'launch.started', progress: 100 })
         onInstanceChange?.(runningCount, { version: profile.mcVersion, profile: profile.name })
-      }, lang)
+      }, lang, skin ? skin.variant + ':' + skinForModel(skin, skin.variant).toString('base64') : undefined, {
+        server,
+        name: account?.type === 'offline' ? account.name : undefined,
+        session: account?.type === 'microsoft' ? () => rustSession(account) : undefined
+      })
     } finally {
       if (started) {
         runningCount = Math.max(0, runningCount - 1)
@@ -369,7 +380,8 @@ export async function launchProfile(
 
   const launcher = new Client()
   try {
-    const loader = profile.loader ?? 'forge'
+    const visualArgs = visualRuntimeArgs(profile)
+    const loader = visualArgs.length && profile.loader === 'vanilla' ? 'fabric' : profile.loader ?? 'forge'
     // Abgebrochene Downloads aus frueheren Versuchen aussortieren - sie
     // werden sonst ewig weiterverwendet und reissen Fabric ab.
     send(win, 'launch:status', { key: 'launch.verify', progress: 0 })
@@ -394,7 +406,7 @@ export async function launchProfile(
     console.log('Gefundenes Java:', javaPath)
     let forgeInstaller: string | undefined
     let customVersion: string | undefined
-    let extraJvmArgs: string[] = []
+    let extraJvmArgs: string[] = visualArgs
     if (loader === 'fabric') {
       send(win, 'launch:status', { key: 'launch.fabric', progress: 0 })
       customVersion = await ensureFabric(profile.mcVersion)
@@ -497,6 +509,7 @@ export async function launchProfile(
       gameArgs.push(...quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId))
     }
 
+    prepareJavaSkin(instanceDir(profile.id),profile.mcVersion,(auth as {uuid:string}).uuid,skin)
     const game = await launcher.launch({
       authorization: auth as never,
       root: MC_ROOT,

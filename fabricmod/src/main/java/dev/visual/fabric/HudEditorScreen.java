@@ -175,6 +175,7 @@ public class HudEditorScreen extends VMouseScreen {
             case "scoreboard" -> c.scoreboardClean;
             case "watermark" -> c.watermark;
             case "clock" -> c.clock;
+            case "compass" -> c.compass;
             case "target" -> c.targetHud;
             case "items" -> c.itemCounter;
             case "vanilla_hotbar", "vanilla_status" -> c.vanillaHudMove;

@@ -3,33 +3,34 @@ package dev.visual.fabric;
 import net.minecraft.client.MinecraftClient;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
-
-/**
- * CPS-Zähler: pollt die Maustasten jeden Client-Tick per GLFW und zählt
- * Klick-Flanken der letzten Sekunde. Mixin-frei.
- */
+/** Count real presses only. Two fixed rings cover more than one second of human clicks. */
 public final class ClickTracker {
-    private static final Deque<Long> LEFT = new ArrayDeque<>();
-    private static boolean wasDown = false;
+    private static final long[][] HISTORY = new long[2][128];
+    private static final int[] NEXT = new int[2];
+    private static final int[] COUNT = new int[2];
 
-    private ClickTracker() {
+    private ClickTracker() {}
+
+    public static void click(long window, int button, int action) {
+        if (button < 0 || button > 1 || action != GLFW.GLFW_PRESS || !VConfig.get().cps) return;
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client == null || client.player == null || client.currentScreen != null || !client.isWindowFocused()
+                || client.getWindow() == null || client.getWindow().getHandle() != window) return;
+        HISTORY[button][NEXT[button]] = System.nanoTime();
+        NEXT[button] = (NEXT[button] + 1) & 127;
+        COUNT[button] = Math.min(128, COUNT[button] + 1);
     }
 
-    public static void tick(MinecraftClient client) {
-        if (client.getWindow() == null) return;
-        long handle = client.getWindow().getHandle();
-        boolean down = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
-        if (down && !wasDown) {
-            LEFT.addLast(System.currentTimeMillis());
+    private static int perSecond(int button) {
+        long now = System.nanoTime();
+        while (COUNT[button] > 0) {
+            int oldest = (NEXT[button] - COUNT[button]) & 127;
+            if (now - HISTORY[button][oldest] < 1_000_000_000L) break;
+            COUNT[button]--;
         }
-        wasDown = down;
+        return COUNT[button];
     }
 
-    public static int left() {
-        long cutoff = System.currentTimeMillis() - 1000;
-        while (!LEFT.isEmpty() && LEFT.peekFirst() < cutoff) LEFT.pollFirst();
-        return LEFT.size();
-    }
+    public static int left() { return perSecond(0); }
+    public static int right() { return perSecond(1); }
 }

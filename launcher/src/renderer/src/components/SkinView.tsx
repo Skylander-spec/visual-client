@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { SkinViewer, IdleAnimation } from 'skinview3d'
+import type { SkinModel } from '../../../shared/skin-layout'
+import { decodeImage, tile } from '../lib/skinArt'
+import { SkinArt } from './SkinArt'
 
 // A local mannequin for the launcher preview. Never uploaded or applied to an account.
 function mannequin(): HTMLCanvasElement {
@@ -41,86 +44,94 @@ function mannequin(): HTMLCanvasElement {
   return tile
 }
 
-export default function SkinView({ name, animate, offline = false, paused = false, preview, variant }: {
-  name: string; animate: boolean; offline?: boolean; paused?: boolean; preview?: string; variant?: 'classic'|'slim'
+let fallback: string | undefined
+export function mannequinUrl(): string { return fallback ??= mannequin().toDataURL() }
+
+export default function SkinView({ name, animate, offline=false, paused=false, preview, variant, cape, back=false }: {
+  name:string; animate:boolean; offline?:boolean; paused?:boolean; preview?:string; variant?:SkinModel
+  cape?:string|null; back?:boolean
 }): JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null)
   const viewer = useRef<SkinViewer | null>(null)
   const [unavailable, setUnavailable] = useState(false)
-  const [texture, setTexture] = useState(() => mannequin())
+  const [current, setCurrent] = useState<{skin:string;variant:SkinModel;cape:string|null}>()
+  // Keep the camera and WebGL context alive between outfit changes and brush strokes.
   useEffect(() => {
     if (!canvas.current) return
-    let disposed = false
-    const base = mannequin()
     let player: SkinViewer | null = null
     try {
-      player = new SkinViewer({ canvas: canvas.current, width: 360, height: 470, pixelRatio: Math.min(1.75, window.devicePixelRatio || 1), renderPaused: true })
-      player.controls.enableZoom = false
-      player.controls.enablePan = false
-      player.controls.enableDamping = false
-      player.camera.position.set(17, 7, 42)
-      player.zoom = .87
-      player.controls.update()
-      player.loadSkin(base, {model:'default'})
-      player.render()
-      viewer.current = player
-      player.controls.addEventListener('change', () => { if (!disposed && player?.renderPaused) player.render() })
+      player = new SkinViewer({ canvas:canvas.current, width:360, height:470,
+        pixelRatio:Math.min(1.75,window.devicePixelRatio || 1), renderPaused:true })
+      player.controls.enableZoom=false
+      player.controls.enablePan=false
+      player.controls.enableDamping=false
+      player.zoom=.87
+      player.loadSkin(mannequin(),{model:'default'})
+      viewer.current=player
+      player.controls.addEventListener('change',()=>{ if (viewer.current === player && player?.renderPaused) player.render() })
     } catch { setUnavailable(true) }
-    const show = async () => {
-      const tex = preview ? { skin: preview, cape: null, slim: false } : await window.visual.skins.textures()
-      if (disposed) return
-      const skin = tex.skin || (!offline ? 'https://mc-heads.net/skin/' + encodeURIComponent(name) : '')
-      if (skin) {
-        const image = new Image()
-        image.crossOrigin = 'anonymous'
-        image.src = skin
-        try {
-          await image.decode()
-          if (disposed) return
-          player?.loadSkin(image, { model: preview ? variant === 'slim' ? 'slim' : variant === 'classic' ? 'default' : 'auto-detect' : tex.slim ? 'slim' : 'default' })
-          const copy = document.createElement('canvas')
-          copy.width = copy.height = 64
-          copy.getContext('2d')?.drawImage(image, 0, 0, 64, image.height === image.width ? 64 : 32)
-          setTexture(copy)
-        } catch { /* Offline mannequin remains visible. */ }
-      }
-      if (!disposed && player) {
-        player.render()
-        if (tex.cape) {
-          const image = new Image()
-          image.src = tex.cape
-          await image.decode()
-          if (!disposed) { player.loadCape(image); player.render() }
-        }
-      }
+    return ()=>{ viewer.current=null; player?.dispose() }
+  },[])
+  useEffect(()=>{
+    const p = viewer.current
+    if (!p) return
+    const radius=p.camera.position.length()
+    p.camera.position.set(back?-17:17,7,back?-42:42).setLength(radius)
+    p.controls.update()
+    p.render()
+  },[back])
+  useEffect(()=>{
+    let live=true
+    if (preview === undefined) {
+      void window.visual.skins.textures().then(tex=>{
+        if (!live) return
+        setCurrent({skin:tex.skin || (offline ? mannequinUrl() : 'https://mc-heads.net/skin/'+encodeURIComponent(name)),
+          variant:tex.slim ? 'slim':'classic',cape:tex.cape})
+      }).catch(()=>{})
     }
-    void show().catch(() => {})
-    return () => { disposed = true; player?.dispose(); viewer.current = null }
-  }, [name, offline, preview, variant])
+    return ()=>{live=false}
+  },[name,offline,preview===undefined])
 
-  useEffect(() => {
-    const player = viewer.current
-    if (!player) return
-    player.animation = animate ? new IdleAnimation() : null
-    player.renderPaused = paused || !animate
-    player.render()
-  }, [animate, paused, name, offline, preview, variant])
+  const skin=preview ?? current?.skin ?? mannequinUrl()
+  const model=variant ?? current?.variant ?? 'classic'
+  const worn=cape === undefined ? current?.cape : cape
+  useEffect(()=>{
+    const p=viewer.current
+    if (!p) return
+    let live=true
+    void decodeImage(skin).then(img=>{
+      if (!live) return
+      p.loadSkin(img,{model:model==='slim'?'slim':'default'})
+      p.render()
+    }).catch(()=>{ if(live){p.loadSkin(mannequin(),{model:'default'});p.render()} })
+    return ()=>{live=false}
+  },[skin,model])
+  useEffect(()=>{
+    const p=viewer.current
+    if (!p) return
+    let live=true
+    p.loadCape(null)
+    p.render()
+    if (worn) void decodeImage(worn).then(img=>{
+      if (!live) return
+      // Animated local capes contain vertically stacked frames.
+      if (img.height > img.width/2 && img.height % (img.width/2) === 0) {
+        const first=tile(img.width,img.width/2)
+        first.getContext('2d')!.drawImage(img,0,0)
+        p.loadCape(first)
+      } else p.loadCape(img)
+      p.render()
+    }).catch(()=>{})
+    return ()=>{live=false}
+  },[worn])
+  useEffect(()=>{
+    const p=viewer.current
+    if (!p) return
+    p.animation=animate ? new IdleAnimation() : null
+    p.renderPaused=paused || !animate
+    p.render()
+  },[animate,paused])
 
-  return unavailable ? <FlatPreview texture={texture}/> : <canvas ref={canvas} aria-label={name}/>
-}
-
-function FlatPreview({ texture }: { texture: HTMLCanvasElement }) {
-  const canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    const ctx = canvas.current?.getContext('2d')
-    if (!ctx) return
-    ctx.clearRect(0, 0, 24, 34)
-    ctx.imageSmoothingEnabled = false
-    const draw = (sx:number, sy:number, w:number, h:number, x:number, y:number) =>
-      ctx.drawImage(texture,sx,sy,w,h,x,y,w,h)
-    draw(8,8,8,8,8,1); draw(40,8,8,8,8,1)
-    draw(20,20,8,12,8,9); draw(44,20,4,12,4,9); draw(36,52,4,12,16,9)
-    draw(4,20,4,12,8,21); draw(20,52,4,12,12,21)
-  }, [texture])
-  return <canvas className="flat-preview" ref={canvas} width="24" height="34"/>
+  return unavailable ? <SkinArt data={skin} model={model} back={back} cape={worn}/>
+    : <canvas ref={canvas} aria-label={name}/>
 }

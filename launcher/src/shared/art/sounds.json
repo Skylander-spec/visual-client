@@ -1,0 +1,26 @@
+{
+  "studio.crystal": {
+    "replace": true,
+    "sounds": [
+      "visualsfabric:crystal"
+    ]
+  },
+  "studio.bell": {
+    "replace": true,
+    "sounds": [
+      "visualsfabric:bell"
+    ]
+  },
+  "studio.chime": {
+    "replace": true,
+    "sounds": [
+      "visualsfabric:chime"
+    ]
+  },
+  "studio.click": {
+    "replace": true,
+    "sounds": [
+      "visualsfabric:click"
+    ]
+  }
+}

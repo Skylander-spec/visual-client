@@ -1,10 +1,17 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const os=require('node:os');const vm=require('node:vm');const ts=require('typescript');const Zip=require('adm-zip');const {EventEmitter}=require('node:events');
-function load(file,imports,globals={}){const m={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/main',file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,{module:m,exports:m.exports,process,URL,Buffer,console,...globals,require:id=>id in imports?imports[id]:require(id)});return m.exports;}
+function load(file,imports,globals={}){
+  if (file === 'horizon.ts') imports['../shared/server-address'] = load('../shared/server-address.ts',{})
+  const m={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/main',file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,{module:m,exports:m.exports,process,URL,Buffer,console,...globals,require:id=>id in imports?imports[id]:require(id)});return m.exports;}
 function temp(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'visual-engine-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
 function panorama(root,version,size){const zip=new Zip();for(let i=0;i<6;i++){const b=Buffer.alloc(1200);Buffer.from('89504e470d0a1a0a','hex').copy(b);b.writeUInt32BE(size,16);b.writeUInt32BE(size,20);zip.addFile(`assets/minecraft/textures/gui/title/background/panorama_${i}.png`,b)}const dir=path.join(root,'versions',version);fs.mkdirSync(dir,{recursive:true});zip.writeZip(path.join(dir,`${version}.jar`));}
 test('panorama accepts classic 256px faces and prefers higher resolution',t=>{const root=temp(t);panorama(root,'1.8.9',256);const api=()=>load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});assert.equal(api().panoramaFaces().length,6);panorama(root,'1.21.11',1024);assert.equal(Buffer.from(api().panoramaFaces()[0].split(',')[1],'base64').readUInt32BE(16),1024)});
 test('missing panorama is retried after assets become available',t=>{const root=temp(t);const api=load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});assert.equal(api.panoramaFaces(),null);panorama(root,'1.8.9',256);assert.equal(api.panoramaFaces().length,6)});
-test('prepared Rust starts the engine directly without a launcher or account call',async t=>{const root=temp(t);const bundled=path.join(root,'build/rust');fs.mkdirSync(bundled,{recursive:true});const binary=Buffer.from('visual fixture');fs.writeFileSync(path.join(bundled,process.platform==='win32'?'visual-client.exe':'visual-client'),binary);fs.writeFileSync(path.join(bundled,'build.json'),JSON.stringify({sha256:require('crypto').createHash('sha256').update(binary).digest('hex')}));const dir=path.join(root,'horizon-launcher/versions/v0.2.97');fs.mkdirSync(path.join(dir,'.local/horizon-client/26.3'),{recursive:true});fs.writeFileSync(path.join(dir,process.platform==='win32'?'horizon-client.exe':'horizon-client'),'fixture');fs.writeFileSync(path.join(dir,'.local/horizon-client/26.3/horizon-resources.json'),'{}');const calls=[];let played=false;const api=load('horizon.ts',{'electron':{app:{getAppPath:()=>root}},'child_process':{execFile:require('child_process').execFile,spawn:(exe,args,opts)=>{calls.push({exe,args,opts});const p=new EventEmitter();queueMicrotask(()=>{p.emit('spawn');p.emit('close',0)});return p}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},'./profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'}),touchLastPlayed:()=>{played=true}},'./modrinth':{downloadFile:()=>{throw Error('unexpected download')}},'./errors':{VError:Error}});await api.playHorizon('test',()=>{});assert.equal(calls.length,1);assert.match(calls[0].exe,/visual-client(?:\.exe)?$/);assert.deepEqual(Array.from(calls[0].args),['--resources',path.join(dir,'.local/horizon-client/26.3')]);assert.equal(played,true);assert.match(fs.readFileSync(path.join(root,'horizon/options.txt'),'utf8'),/lang:en_us/);assert.equal(calls[0].opts.cwd,path.join(root,'horizon'));assert.equal(calls[0].opts.env.HORIZON_HOME,path.join(root,'horizon'));const graphics=path.join(root,'horizon/horizon-graphics.txt');assert.match(fs.readFileSync(graphics,'utf8'),/lodDistance:256/);assert.match(fs.readFileSync(graphics,'utf8'),/fog:false/);fs.writeFileSync(graphics,'lodDistance:64\nfarDetail:full\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:64\nfarDetail:full\n');fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));fs.writeFileSync(graphics,'lodDistance:96\nfog:true\n');fs.writeFileSync(path.join(root,'horizon/horizon.txt'),'lodDistance:512\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:96\nfog:false\n');fs.unlinkSync(graphics);fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:512\nfog:false\n')});
+test('prepared Rust starts the engine directly without a launcher or account call',async t=>{const root=temp(t);const bundled=path.join(root,'build/rust');fs.mkdirSync(bundled,{recursive:true});const binary=Buffer.from('visual fixture');fs.writeFileSync(path.join(bundled,process.platform==='win32'?'visual-client.exe':'visual-client'),binary);fs.writeFileSync(path.join(bundled,'build.json'),JSON.stringify({sha256:require('crypto').createHash('sha256').update(binary).digest('hex')}));const dir=path.join(root,'horizon-launcher/versions/v0.2.97');fs.mkdirSync(path.join(dir,'.local/horizon-client/26.3'),{recursive:true});fs.writeFileSync(path.join(dir,process.platform==='win32'?'horizon-client.exe':'horizon-client'),'fixture');fs.writeFileSync(path.join(dir,'.local/horizon-client/26.3/horizon-resources.json'),'{}');const calls=[];let played=false;const api=load('horizon.ts',{'electron':{app:{getAppPath:()=>root}},'child_process':{execFile:require('child_process').execFile,spawn:(exe,args,opts)=>{calls.push({exe,args,opts});const p=new EventEmitter();queueMicrotask(()=>{p.emit('spawn');p.emit('close',0)});return p}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},'./profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'}),touchLastPlayed:()=>{played=true}},'./modrinth':{downloadFile:()=>{throw Error('unexpected download')}},'./errors':{VError:Error}});await api.playHorizon('test',()=>{});assert.equal(calls.length,1);assert.match(calls[0].exe,/visual-client(?:\.exe)?$/);assert.deepEqual(Array.from(calls[0].args),['--resources',path.join(dir,'.local/horizon-client/26.3')]);assert.equal(played,true);assert.match(fs.readFileSync(path.join(root,'horizon/options.txt'),'utf8'),/lang:en_us/);assert.equal(calls[0].opts.cwd,path.join(root,'horizon'));assert.equal(calls[0].opts.env.HORIZON_HOME,path.join(root,'horizon'));
+  assert.equal(calls[0].opts.env.VISUAL_LOCAL_SKIN,undefined)
+  await api.playHorizon('test',()=>{},()=>{},'en','slim:Zml4dHVyZQ==')
+  assert.equal(calls[1].opts.env.VISUAL_LOCAL_SKIN,'slim:Zml4dHVyZQ==')
+  assert.deepEqual([...calls[1].args],[...calls[0].args])
+  const graphics=path.join(root,'horizon/horizon-graphics.txt');assert.match(fs.readFileSync(graphics,'utf8'),/lodDistance:256/);assert.match(fs.readFileSync(graphics,'utf8'),/fog:false/);fs.writeFileSync(graphics,'lodDistance:64\nfarDetail:full\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:64\nfarDetail:full\n');fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));fs.writeFileSync(graphics,'lodDistance:96\nfog:true\n');fs.writeFileSync(path.join(root,'horizon/horizon.txt'),'lodDistance:512\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:96\nfog:false\n');fs.unlinkSync(graphics);fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:512\nfog:false\n')});
 test('modern asset index supplies HD panorama even without a client JAR',t=>{const root=temp(t);const objects={};for(let i=0;i<6;i++){const hash=String(i+1).padStart(40,'0');const b=Buffer.alloc(1200);Buffer.from('89504e470d0a1a0a','hex').copy(b);b.writeUInt32BE(1024,16);b.writeUInt32BE(1024,20);objects[`minecraft/textures/gui/title/background/panorama_${i}.png`]={hash,size:b.length};const dir=path.join(root,'assets/objects',hash.slice(0,2));fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,hash),b)}fs.mkdirSync(path.join(root,'assets/indexes'),{recursive:true});fs.writeFileSync(path.join(root,'assets/indexes/34.json'),JSON.stringify({objects}));const api=load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});const faces=api.panoramaFaces();assert.equal(faces.length,6);assert.equal(Buffer.from(faces[0].split(',')[1],'base64').readUInt32BE(16),1024)});
 
 test('fresh Visual profile prepares Minecraft resources without a Horizon installation', async t => {
@@ -79,6 +86,8 @@ test('Windows Java runtime is only installed after the archive is extracted', { 
   archive.addFile('jre-25.0.1/lib/modules', Buffer.from('modules fixture'));
   const statuses = [];
   const api = load('launch.ts', {
+    './visual-runtime': { visualRuntimeArgs: () => [] },
+    './skin-pack': { prepareJavaSkin() {} }, './local-skin': { currentSkin: () => null },
     fs: fakeFs, electron: {}, './paths': { DATA_DIR: root },
     './auth': {}, './profiles': {}, './fabric': {}, './neoforge': {}, './worlds': {},
     './repair': {}, './horizon': {}, './errors': { VError: Error },
@@ -125,16 +134,16 @@ test('launcher ready never provisions profiles and retains only manual download 
     electron: { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (name, fn) => handlers.set(name, fn) } },
     './paths': { ensureDirs() {} }, './profiles': {}, './modrinth': {}, './auth': {},
     './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {},
-    './launch': { setInstanceListener() {} }, './client-preferences': {},
+    './launch': { setInstanceListener() {} }, './client-preferences': {}, './game-tools': {},
     './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
     './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}), setUpdateProgressListener() {} },
     './discord': { initDiscord() {} }
   }, { __dirname })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(requests, [])
-  for (const id of ['mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check']) assert.ok(handlers.has(id), id)
-  for (const id of ['pack:install', 'visuals:install', 'perf:apply']) assert.ok(!handlers.has(id), id)
-  assert.ok(!require('../package.json').build.files.some(pattern => pattern.endsWith('.jar')))
+  for (const id of ['mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check', 'game-tools:get', 'game-tools:save']) assert.ok(handlers.has(id), id)
+  for (const id of ['game-tools:pick', 'pack:install', 'visuals:install', 'perf:apply']) assert.ok(!handlers.has(id), id)
+  assert.deepEqual(require('../package.json').build.files.filter(pattern => pattern.endsWith('.jar')), ['build/java-runtime/1.21.*.jar'])
 })
 
 test('five Java loaders leave empty, existing and disabled mod files alone even with old auto flags', async t => {
@@ -150,9 +159,11 @@ test('five Java loaders leave empty, existing and disabled mod files alone even 
   fs.writeFileSync(path.join(root, 'forge-installers', 'forge-1.21.11-42-installer.jar'), 'fixture')
   const profile = { id: 'old', name: 'World', autoVisuals: true, ramGb: 4, javaPath: process.execPath, forgeVersion: '42', mcVersion: version, mods: [] }
   const api = load('launch.ts', {
+    './visual-runtime': { visualRuntimeArgs: () => [] },
+    './skin-pack': { prepareJavaSkin() {} }, './local-skin': { currentSkin: () => null },
     'minecraft-launcher-core': { Client }, './paths': { DATA_DIR: root, MC_ROOT: root, instanceDir: () => path.join(root, profile.loader) },
     './profiles': { getProfile: () => profile, touchLastPlayed() {} },
-    './auth': { mclcAuth: async () => ({}) }, './modrinth': { downloadFile: fail, installMod: fail },
+    './auth': { getActiveAccount: () => null, mclcAuth: async () => ({}) }, './modrinth': { downloadFile: fail, installMod: fail },
     './fabric': { ensureFabric: async () => 'fabric', ensureQuilt: async () => 'quilt' },
     './neoforge': { ensureNeoForge: async () => 'neoforge', neoforgeJvmArgs: () => [] },
     './errors': { VError: Error }, './horizon': {}, './repair': { entferneKaputteJars: () => [] },
@@ -173,6 +184,50 @@ test('five Java loaders leave empty, existing and disabled mod files alone even 
   }
   assert.equal(launches.length, 10)
   assert.deepEqual(requests, [])
+})
+
+test('Launch uses the chosen outfit for offline Java and Rust only, with the original login UUID', async t => {
+  const root = temp(t)
+  const version = '1.21.11'
+  const dir = path.join(root,'versions',version)
+  fs.mkdirSync(dir,{recursive:true})
+  fs.writeFileSync(path.join(dir,version+'.json'),JSON.stringify({javaVersion:{majorVersion:21}}))
+  const profile = { id:'test', loader:'vanilla', engine:'java', mcVersion:version, ramGb:4, javaPath:process.execPath, mods:[] }
+  const offline = { id:'one', type:'offline' }
+  const login = { uuid:'00000000-0000-0000-0000-00000000000f' }
+  const skin = {name:'Selected', variant:'slim'}
+  let account = offline
+  const java = [], rust = [], launches = []
+  class Client extends EventEmitter { async launch(args) { launches.push(args); return {} } }
+  const api = load('launch.ts', {
+    './visual-runtime': { visualRuntimeArgs: () => [] },
+    './skin-pack': {prepareJavaSkin(...args) {java.push(args)}},
+    './local-skin': {currentSkin:a=>a===offline?skin:null, skinForModel:(f,model)=>{
+      assert.equal(f,skin)
+      assert.equal(model,'slim')
+      return Buffer.from('fixture')
+    }},
+    './paths': {DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
+    './profiles': {getProfile:()=>profile,touchLastPlayed(){}},
+    './auth': {getActiveAccount:()=>account,mclcAuth:async()=>login},
+    './horizon': {playHorizon:async(id,status,onStarted,lang,data)=>{rust.push(data);onStarted()}},
+    './repair': {entferneKaputteJars:()=>[]},
+    './errors': {VError:Error},'./fabric':{},'./neoforge':{},'./modrinth':{},'./worlds':{},
+    'minecraft-launcher-core': { Client }
+  })
+  const win = {isDestroyed:()=>false,webContents:{send(){}}}
+  for (const a of [offline,{type:'microsoft',id:'two'}]) {
+    account = a
+    for (const engine of ['java','horizon']) {
+      profile.engine = engine
+      await api.launchProfile(win,profile.id,'de')
+    }
+  }
+  assert.deepEqual(java,[[root,version,login.uuid,skin],[root,version,login.uuid,null]])
+  assert.deepEqual(rust,['slim:Zml4dHVyZQ==',undefined])
+  assert.equal(launches.length,2)
+  for(const args of launches) assert.equal(args.authorization,login)
+  assert.equal(fs.existsSync(path.join(root,'mods')),false)
 })
 
 test('explicit installation retrieves only selected file and reports other requirements', async t => {

@@ -1,0 +1,504 @@
+[
+  {
+    "title": ["HUD", "HUD", "HUD"],
+    "description": ["Anzeigen, Zoom und Fadenkreuz", "Displays, zoom and crosshair", "Индикаторы, зум и прицел"],
+    "items": [],
+    "presets": []
+  },
+  {
+    "title": ["Stil", "Style", "Стиль"],
+    "description": ["Mit F5 siehst du deinen Hut und deine Spur in der Außenansicht.", "Press F5 to see your hat and trail in third person.", "Нажми F5, чтобы увидеть шляпу и след от третьего лица."],
+    "items": [
+      {
+        "key": "studioHat",
+        "name": ["Hut", "Hat", "Шляпа"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kegelhut", "Conical", "Конус"],
+          ["Nacht", "Night", "Ночь"],
+          ["Sakura", "Sakura", "Сакура"]
+        ]
+      },
+      {
+        "key": "studioTrail",
+        "name": ["Spur", "Trail", "След"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Sternenstaub", "Stardust", "Звёзды"],
+          ["Seelenfeuer", "Soul fire", "Огонь душ"],
+          ["Blüten", "Blossom", "Лепестки"],
+          ["Funken", "Sparks", "Искры"]
+        ]
+      },
+      {
+        "key": "studioColor",
+        "name": ["Farbe", "Tint", "Цвет"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Minze", "Mint", "Мята"],
+          ["Gold", "Gold", "Золото"],
+          ["Flieder", "Violet", "Сирень"],
+          ["Koralle", "Coral", "Коралл"],
+          ["Eis", "Ice", "Лёд"]
+        ]
+      },
+      {
+        "key": "studioTrailSize",
+        "name": ["Dichte", "Density", "Густота"],
+        "min": 1,
+        "max": 3,
+        "step": 1,
+        "initial": 2,
+        "unit": "",
+        "labels": [
+          ["Fein", "Light", "Лёгкая"],
+          ["Normal", "Normal", "Средняя"],
+          ["Dicht", "Dense", "Густая"]
+        ]
+      },
+      {
+        "key": "studioOrbit",
+        "name": ["Aura", "Aura", "Аура"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Orbit", "Orbit", "Орбита"],
+          ["Herzen", "Hearts", "Сердца"],
+          ["Glühwürmchen", "Fireflies", "Светлячки"]
+        ]
+      },
+      {
+        "key": "studioSteps",
+        "name": ["Fußeffekt", "Foot effect", "У ног"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Ringe", "Rings", "Кольца"],
+          ["Flammen", "Flames", "Пламя"],
+          ["Magie", "Magic", "Магия"],
+          ["Sprungring", "Jump ring", "Прыжок"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Ronin", "Ronin", "Ронин"],
+        "values": [1, 4, 1, 2, 0, 4]
+      },
+      {
+        "name": ["Sakura", "Sakura", "Сакура"],
+        "values": [3, 3, 3, 2, 2, 1]
+      },
+      {
+        "name": ["Zurücksetzen", "Reset", "Сброс"],
+        "values": [0, 0, 0, 2, 0, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Schwert", "Sword", "Меч"],
+    "description": ["Nur die Ansicht aus der ersten Person ändert sich. Die Reichweite bleibt gleich.", "Changes the first-person view only. Reach stays the same.", "Меняется только вид от первого лица. Дальность удара остаётся прежней."],
+    "items": [
+      {
+        "key": "swordAngle",
+        "name": ["Winkel", "Angle", "Угол"],
+        "min": -90,
+        "max": 90,
+        "step": 5,
+        "initial": 0,
+        "unit": "°",
+        "labels": []
+      },
+      {
+        "key": "swordSize",
+        "name": ["Größe", "Size", "Размер"],
+        "min": 40,
+        "max": 160,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "swordX",
+        "name": ["Seitlich", "Side", "Сдвиг X"],
+        "min": -30,
+        "max": 30,
+        "step": 2,
+        "initial": 0,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "swordY",
+        "name": ["Höhe", "Height", "Высота"],
+        "min": -30,
+        "max": 30,
+        "step": 2,
+        "initial": 0,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "swordTilt",
+        "name": ["Neigung", "Tilt", "Наклон"],
+        "min": -60,
+        "max": 60,
+        "step": 5,
+        "initial": 0,
+        "unit": "°",
+        "labels": []
+      },
+      {
+        "key": "swordSwing",
+        "name": ["Schwung", "Swing", "Взмах"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Standard", "Default", "Обычный"],
+          ["Wirbel", "Twirl", "Вихрь"],
+          ["Hieb", "Slash", "Рубящий"],
+          ["Stich", "Thrust", "Выпад"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Kompakt", "Compact", "Компакт"],
+        "values": [15, 70, 2, -4, -10, 2]
+      },
+      {
+        "name": ["Duell", "Duel", "Дуэль"],
+        "values": [-20, 110, -6, 4, 15, 1]
+      },
+      {
+        "name": ["Standard", "Default", "Сброс"],
+        "values": [0, 100, 0, 0, 0, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Effekte", "Effects", "Эффекты"],
+    "description": ["Treffer und Kills lösen lokale Effekte aus, wenn das Spiel sie deinem Angriff zuordnet.", "Local effects play when the game links a hit or kill to your attack.", "Эффекты видны только тебе, когда игра связывает удар или убийство с твоей атакой."],
+    "items": [
+      {
+        "key": "studioHit",
+        "name": ["Treffer", "Hit effect", "Удар"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Splitter", "Shards", "Осколки"],
+          ["Funken", "Sparks", "Искры"],
+          ["Herzen", "Hearts", "Сердца"]
+        ]
+      },
+      {
+        "key": "studioKill",
+        "name": ["Kill-Effekt", "Kill effect", "Убийство"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Nova", "Nova", "Нова"],
+          ["Wirbel", "Vortex", "Вихрь"],
+          ["Kirschblüte", "Blossom", "Сакура"]
+        ]
+      },
+      {
+        "key": "studioHitSound",
+        "name": ["Trefferton", "Hit sound", "Звук удара"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kristall", "Crystal", "Кристалл"],
+          ["Glocke", "Bell", "Колокол"],
+          ["Klang", "Chime", "Звон"],
+          ["Klick", "Click", "Щелчок"]
+        ]
+      },
+      {
+        "key": "studioKillSound",
+        "name": ["Kill-Ton", "Kill sound", "Звук победы"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kristall", "Crystal", "Кристалл"],
+          ["Glocke", "Bell", "Колокол"],
+          ["Klang", "Chime", "Звон"],
+          ["Klick", "Click", "Щелчок"]
+        ]
+      },
+      {
+        "key": "studioVolume",
+        "name": ["Lautstärke", "Volume", "Громкость"],
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "initial": 50,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "studioMarker",
+        "name": ["Indikator", "Marker", "Метка"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kreuz", "Cross", "Крест"],
+          ["Puls", "Pulse", "Пульс"],
+          ["Raute", "Diamond", "Ромб"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Blitz", "Flash", "Вспышка"],
+        "values": [2, 1, 4, 1, 40, 1]
+      },
+      {
+        "name": ["Magie", "Magic", "Магия"],
+        "values": [1, 2, 1, 3, 55, 2]
+      },
+      {
+        "name": ["Zurücksetzen", "Reset", "Сброс"],
+        "values": [0, 0, 0, 0, 50, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Fokus", "Focus", "Фокус"],
+    "description": ["Linke Alt-Taste halten für feinere Mausbewegungen. 100 % lässt dein Mausgefühl unverändert.", "Hold left Alt for precision. 100% keeps your normal mouse speed.", "Зажми левый Alt для точности. 100 % сохраняет обычную скорость мыши."],
+    "items": [
+      {
+        "key": "focusBase",
+        "name": ["Mausgeschwindigkeit", "Mouse speed", "Скорость мыши"],
+        "min": 30,
+        "max": 200,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "focusVertical",
+        "name": ["Vertikal", "Vertical", "По вертикали"],
+        "min": 30,
+        "max": 160,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "focusZoom",
+        "name": ["Beim Zoomen", "When zooming", "При зуме"],
+        "min": 10,
+        "max": 120,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "focusPrecision",
+        "name": ["Alt halten", "Hold Alt", "С зажатым Alt"],
+        "min": 5,
+        "max": 100,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "focusIndicator",
+        "name": ["Fokusanzeige", "Focus cue", "Фокус"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Punkt", "Dot", "Точка"],
+          ["Kreis", "Ring", "Круг"]
+        ]
+      },
+      {
+        "key": "focusCompass",
+        "name": ["Kompass", "Compass", "Компас"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Richtung", "Direction", "Направление"],
+          ["Mit Grad", "Degrees", "С градусами"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Präzise", "Precise", "Точность"],
+        "values": [90, 90, 35, 35, 2, 2]
+      },
+      {
+        "name": ["Schnell", "Fast", "Быстро"],
+        "values": [120, 95, 60, 55, 1, 1]
+      },
+      {
+        "name": ["Standard", "Default", "Сброс"],
+        "values": [100, 100, 100, 100, 0, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Karte", "Map", "Карта"],
+    "description": ["Im Spiel mit B markieren. Alt + B wechselt das Ziel. A und B setzen die Ecken deiner Fläche.", "Press B in game to mark a spot. Alt + B cycles targets. Set two corners for a boundary.", "В игре B ставит метку,  Alt + B меняет цель. Укажи два угла для границы."],
+    "items": [
+      {
+        "key": "navTracker",
+        "name": ["Wegpunkte", "Waypoints", "Метки"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 1,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Richtung", "Direction", "Направление"],
+          ["Mit Karte", "With map", "С картой"]
+        ]
+      },
+      {
+        "key": "navKind",
+        "name": ["Markierung", "New marker", "Тип метки"],
+        "min": 0,
+        "max": 5,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Punkt", "Pin", "Метка"],
+          ["Zuhause", "Home", "Дом"],
+          ["Portal", "Portal", "Портал"],
+          ["Mine", "Mine", "Шахта"],
+          ["Treffpunkt", "Meeting", "Встреча"],
+          ["Gefahr", "Danger", "Опасность"]
+        ]
+      },
+      {
+        "key": "navColor",
+        "name": ["Farbe", "Color", "Цвет"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Minze", "Mint", "Мята"],
+          ["Gold", "Gold", "Золото"],
+          ["Violett", "Purple", "Фиолетовый"],
+          ["Koralle", "Coral", "Коралл"],
+          ["Eis", "Ice", "Лёд"]
+        ]
+      },
+      {
+        "key": "navDeath",
+        "name": ["Letzter Tod", "Last death", "Место смерти"],
+        "min": 0,
+        "max": 1,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Markieren", "Mark", "Отметить"]
+        ]
+      },
+      {
+        "key": "navBoundary",
+        "name": ["Grenzen", "Boundaries", "Границы"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Karte", "Map", "Карта"],
+          ["Karte + 3D", "Map + 3D", "Карта + 3D"]
+        ]
+      },
+      {
+        "key": "navSpan",
+        "name": ["Radius", "Radius", "Радиус"],
+        "min": 1,
+        "max": 128,
+        "step": 1,
+        "initial": 16,
+        "unit": " m",
+        "labels": []
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Reise", "Travel", "Путь"],
+        "values": [2, 0, 4, 1, 0, 16]
+      },
+      {
+        "name": ["Bauen", "Build", "Стройка"],
+        "values": [2, 1, 0, 0, 2, 16]
+      },
+      {
+        "name": ["Standard", "Default", "Сброс"],
+        "values": [1, 0, 0, 0, 0, 16]
+      }
+    ]
+  }
+]

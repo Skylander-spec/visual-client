@@ -171,6 +171,7 @@ export function leseAusZip(zipDatei: string, name: string): string | null {
     if (eocd < 0) return null
     const cdVersatz = schwanz.readUInt32LE(eocd + 16)
     const cdGroesse = schwanz.readUInt32LE(eocd + 12)
+    if (cdGroesse > 32 * 1024 * 1024 || cdVersatz + cdGroesse > groesse) return null
     const cd = Buffer.alloc(cdGroesse)
     fs.readSync(fd, cd, 0, cdGroesse, cdVersatz)
 
@@ -185,6 +186,7 @@ export function leseAusZip(zipDatei: string, name: string): string | null {
       const komprimiert = cd.readUInt32LE(p + 20)
       const eintrag = cd.toString('utf8', p + 46, p + 46 + nLen)
       if (eintrag === name) {
+        if (komprimiert > 2 * 1024 * 1024 || (methode !== 8 && methode !== 0)) return null
         const kopf = Buffer.alloc(30)
         fs.readSync(fd, kopf, 0, 30, lokal)
         const lnLen = kopf.readUInt16LE(26)
@@ -192,7 +194,7 @@ export function leseAusZip(zipDatei: string, name: string): string | null {
         const daten = Buffer.alloc(komprimiert)
         fs.readSync(fd, daten, 0, komprimiert, lokal + 30 + lnLen + leLen)
         if (methode === 0) return daten.toString('utf8')
-        return require('zlib').inflateRawSync(daten).toString('utf8')
+        return require('zlib').inflateRawSync(daten, { maxOutputLength: 2 * 1024 * 1024 }).toString('utf8')
       }
       p += 46 + nLen + eLen + kLen
     }

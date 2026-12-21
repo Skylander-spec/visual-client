@@ -8,6 +8,8 @@ import net.minecraft.client.gui.DrawContext;
  * HUD-Editor lesen beide hier — so können sie nicht auseinanderlaufen.
  */
 public final class HudElements {
+    static final int COMPASS_WIDTH = 152;
+    static final int COMPASS_HEIGHT = 22;
     /** {@code label} ist ein Sprachschluessel, kein fertiges Wort. */
     public record Element(String key, String label, int width, int height) {
     }
@@ -24,6 +26,7 @@ public final class HudElements {
             new Element("scoreboard", "hud.scoreboard", 110, 70),
             new Element("watermark", "hud.watermark", 80, 15),
             new Element("clock", "hud.clock", 48, 14),
+            new Element("compass", "mod.compass", COMPASS_WIDTH, COMPASS_HEIGHT),
             new Element("target", "hud.target", 118, 40),
             new Element("combat", "hud.combat", 74, 22),
             new Element("items", "hud.items", 52, 60),
@@ -54,6 +57,7 @@ public final class HudElements {
             case "scoreboard" -> new int[]{screenW - 116, 146};
             case "watermark" -> new int[]{6, screenH - 20};
             case "clock" -> new int[]{screenW - 68, 60};
+            case "compass" -> new int[]{(screenW - COMPASS_WIDTH) / 2, 24};
             case "target" -> new int[]{screenW - 124, 98};
             case "items" -> new int[]{6, 112};
             case "vanilla_hotbar" -> new int[]{screenW / 2 - 91, screenH - 22};

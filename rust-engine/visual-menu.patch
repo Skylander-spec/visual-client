@@ -1,0 +1,4955 @@
+diff --git a/crates/horizon-client/src/audio.rs b/crates/horizon-client/src/audio.rs
+index e45362e..a7e51e4 100644
+--- a/crates/horizon-client/src/audio.rs
++++ b/crates/horizon-client/src/audio.rs
+@@ -165,13 +165,41 @@ pub struct Audio {
+     /// any), with or without an audio device, as `heard`.
+     pub stopped: std::collections::BTreeMap<String, u32>,
+ }
++fn studio_sound(path: &Path) -> Option<&'static [u8]> {
++    #[cfg(feature="visual-client")]
++    if path.parent()?.ends_with("assets/visualsfabric/sounds") {
++        return Some(match path.file_name()?.to_str()? {
++            "crystal.ogg" => include_bytes!(concat!(env!("VISUAL_ART"),"/sounds/crystal.ogg")),
++            "bell.ogg" => include_bytes!(concat!(env!("VISUAL_ART"),"/sounds/bell.ogg")),
++            "chime.ogg" => include_bytes!(concat!(env!("VISUAL_ART"),"/sounds/chime.ogg")),
++            "click.ogg" => include_bytes!(concat!(env!("VISUAL_ART"),"/sounds/click.ogg")),
++            _=>return None,
++        });
++    }
++    let _=path;
++    None
++}
++#[test]
++#[cfg(feature="visual-client")]
++fn visual_sound_assets_decode(){
++    for name in ["crystal","bell","chime","click"]{
++        let (samples,rate)=decode(&Path::new("assets/visualsfabric/sounds").join(format!("{name}.ogg"))).unwrap();
++        assert_eq!(rate,44100);
++        assert!(samples.iter().any(|f| f.abs()>0.05));
++    }
++}
+ fn decode(path: &Path) -> Option<(Vec<f32>, u32)> {
+     use symphonia::core::{
+         audio::SampleBuffer, codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream,
+         meta::MetadataOptions, probe::Hint,
+     };
+-    let file = fs::File::open(path).ok()?;
+-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
++    let media: Box<dyn symphonia::core::io::MediaSource> =
++        if let Some(data) = studio_sound(path) {
++            Box::new(std::io::Cursor::new(data))
++        } else {
++            Box::new(fs::File::open(path).ok()?)
++        };
++    let stream = MediaSourceStream::new(media, Default::default());
+     let mut hint = Hint::new();
+     hint.with_extension("ogg");
+     let probed = symphonia::default::get_probe()
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 0d5c5c6..3f453a7 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -293,6 +293,11 @@ impl Game<'_> {
+                     }
+                     return ok();
+                 }
++                if cfg!(feature="visual-client") && key==KeyCode::Escape && self.screen!=Screen::Options
++                    && let Some(title)=self.title.as_mut(){
++                    if matches!(arg(2)?,"down"|"tap"){title.escape();self.save_title_options();}
++                    return ok();
++                }
+                 self.require_world()?;
+                 // The sign editor takes raw presses (Enter, arrows, Backspace, Escape).
+                 if self.sign_edit.is_some() {
+@@ -321,6 +326,10 @@ impl Game<'_> {
+                     }
+                 }
+                 // KeyboardHandler.keyPress: the debug keys see the physical key first.
++                if key==KeyCode::KeyB && matches!(arg(2)?,"down"|"tap") && self.nav_shortcut(){return ok();}
++                if key == KeyCode::ShiftRight && matches!(arg(2)?, "down" | "tap") && self.visual_shift() {
++                    return ok();
++                }
+                 let physical = key;
+                 {
+                     use horizon_client::debug_keys::KeyAction;
+@@ -522,6 +531,15 @@ impl Game<'_> {
+                 self.apply_settings();
+                 ok()
+             }
++            "visual-status" if cfg!(feature = "visual-client") => Ok(Some(json!({
++                "page":self.visual_menu.page, "studio":self.visual_menu.studio.values,
++                "pins":self.visual_menu.nav.count(), "boundary":self.visual_menu.nav.bounds().is_some(), "gain":self.visual_gain(),
++                "marker":self.visual_menu.studio.marker_visible(), "visible":self.visual_open(),
++                "hud": self.visual_menu.flags, "near": self.streaming.radius,
++                "target": self.settings.render_distance, "far": self.lod_distance(),
++                "history": self.lod.as_ref().map_or(0, |lod| lod.history_count()),
++                "tiles": self.lod.as_ref().map(|lod| lod.stats())
++            }))),
+             "visual-zoom" if cfg!(feature = "visual-client") => {
+                 let factor: f32 = arg(1)?.parse()?;
+                 if !factor.is_finite() || !(1.0..=horizon_client::extras::MAX_VISUAL_ZOOM).contains(&factor) {
+@@ -878,6 +896,7 @@ impl Game<'_> {
+             Screen::Playing => "playing",
+             Screen::GameModeSwitcher => "gamemode-switcher",
+             Screen::Paused => "paused",
++            Screen::Options if self.visual_open() => "visual",
+             Screen::Options => "options",
+             Screen::Inventory => "inventory",
+             Screen::Creative => "creative",
+@@ -1176,6 +1195,7 @@ fn key_code(name: &str) -> Option<KeyCode> {
+     Some(match name.as_str() {
+         "space" => KeyCode::Space,
+         "shift" | "lshift" => KeyCode::ShiftLeft,
++        "rshift" | "rightshift" => KeyCode::ShiftRight,
+         "ctrl" | "control" | "lctrl" => KeyCode::ControlLeft,
+         // The edit modifier on macOS (Cmd+A selects all there).
+         "super" | "cmd" | "meta" => KeyCode::SuperLeft,
+diff --git a/crates/horizon-client/src/game/extras.rs b/crates/horizon-client/src/game/extras.rs
+index a7ab564..cc0755f 100644
+--- a/crates/horizon-client/src/game/extras.rs
++++ b/crates/horizon-client/src/game/extras.rs
+@@ -43,7 +43,7 @@ impl Game<'_> {
+         };
+         self.extras.mouse[i] = pressed;
+         // For mods (`input.clicks-per-second`).
+-        if pressed && self.mods.running() {
++        if pressed && (self.mods.running() || (cfg!(feature = "visual-client") && self.visual_menu.flags[1])) {
+             let now = self.extras_now();
+             self.extras.cps[i].click(now);
+         }
+@@ -58,7 +58,7 @@ impl Game<'_> {
+         }
+         self.update_minimap();
+         // For mods (`render.frame-stats`).
+-        if self.mods.running() {
++        if self.mods.running() || (cfg!(feature = "visual-client") && self.visual_menu.flags[0]) {
+             let now = self.extras_now();
+             self.extras.fps.record(now, elapsed.as_secs_f32() * 1000.0);
+         } else {
+@@ -66,13 +66,11 @@ impl Game<'_> {
+         }
+     }
+     /// The frame counter for mods: fps, min, 1% low.
+-    #[cfg(feature = "mods")]
+     pub(super) fn frame_reading(&self) -> (u32, u32, u32) {
+         let r = self.extras.fps.reading();
+         (r.fps, r.min, r.low)
+     }
+     /// Attack and use clicks in the last second, and whether each is held.
+-    #[cfg(feature = "mods")]
+     pub(super) fn mouse_reading(&mut self) -> ((u32, u32), [bool; 2]) {
+         let now = self.extras_now();
+         let [l, r] = &mut self.extras.cps;
+@@ -201,7 +199,7 @@ impl Game<'_> {
+     /// A mod's zoom in effect (`render.set-zoom`): (factor, smooth, turning
+     /// scale); none is 1.
+     pub(super) fn visual_zoom_active(&self) -> bool {
+-        cfg!(feature = "visual-client") && self.screen == super::Screen::Playing
++        cfg!(feature = "visual-client") && self.visual_menu.flags[4] && self.screen == super::Screen::Playing
+             && self.title.is_none() && self.focused
+             && self.physical_keys.contains(&winit::keyboard::KeyCode::KeyC)
+     }
+@@ -239,7 +237,7 @@ impl Game<'_> {
+     pub(super) fn draw_extras(&mut self, batch: &mut HudBatch) {
+         let mod_panels = self.mods.has_panels();
+         let map = self.minimap_shown();
+-        if map.is_none() && !mod_panels {
++        if map.is_none() && !mod_panels && !self.visual_menu.hud() && !self.visual_zoom_active() {
+             return;
+         }
+         let visible = |corner| !(self.debug && corner == Corner::TopLeft);
+@@ -264,6 +262,7 @@ impl Game<'_> {
+             };
+             extras_hud::draw_minimap(batch, atlas, &mut corners, &look);
+         }
++        self.draw_visual_hud(batch, &mut corners);
+         if mod_panels {
+             self.draw_mod_panels(batch, &mut corners);
+         }
+diff --git a/crates/horizon-client/src/game/integrated.rs b/crates/horizon-client/src/game/integrated.rs
+index df40ff3..5c73aaf 100644
+--- a/crates/horizon-client/src/game/integrated.rs
++++ b/crates/horizon-client/src/game/integrated.rs
+@@ -282,6 +282,7 @@ impl Game<'_> {
+             Err(_) => return Err("the integrated server stopped".into()),
+         };
+         self.connect_local(pipe, &player)?;
++        if cfg!(feature="visual-client"){self.visual_menu.nav.bind(false,folder,&player);}
+         self.integrated = Some(handle);
+         Ok(())
+     }
+@@ -567,7 +568,9 @@ impl Game<'_> {
+         if s.flags.published.load(Ordering::Relaxed) != 0 {
+             return Err("already published".into());
+         }
+-        let listener = Lan::bind(None, settings.port).map_err(|e| e.to_string())?;
++        let loopback = cfg!(feature = "visual-client") && std::env::var_os("VISUAL_LOOPBACK_ONLY").is_some();
++        let listener = Lan::bind(loopback.then(|| std::net::Ipv4Addr::LOCALHOST.into()), settings.port)
++            .map_err(|e| e.to_string())?;
+         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+         log::info!("Published LAN server on port {port}");
+         s.flags.published.store(port, Ordering::Relaxed);
+@@ -628,7 +631,8 @@ impl Game<'_> {
+         };
+         match pending {
+             Publish::Open(listener, settings) => {
+-                if let Err(e) = host.hub.lan.listen_on(listener, true) {
++                let announce = !(cfg!(feature = "visual-client") && std::env::var_os("VISUAL_LOOPBACK_ONLY").is_some());
++                if let Err(e) = host.hub.lan.listen_on(listener, announce) {
+                     log::error!("Horizon: Open to LAN: {e}");
+                 }
+                 host.settings = settings;
+diff --git a/crates/horizon-client/src/game/lan.rs b/crates/horizon-client/src/game/lan.rs
+index 83fdaf4..3cd295a 100644
+--- a/crates/horizon-client/src/game/lan.rs
++++ b/crates/horizon-client/src/game/lan.rs
+@@ -1101,7 +1101,12 @@ impl Game<'_> {
+             dedicated: false,
+             integrated: false,
+         };
+-        let net = NetConfig::lan(settings.port, motd, MAX_PLAYERS);
++        let mut net = NetConfig::lan(settings.port, motd, MAX_PLAYERS);
++        // Isolated client-to-client tests must not broadcast to the local network.
++        if cfg!(feature = "visual-client") && std::env::var_os("VISUAL_LOOPBACK_ONLY").is_some() {
++            net.bind = Some(std::net::Ipv4Addr::LOCALHOST.into());
++            net.announce = false;
++        }
+         self.lan_host(settings, net, config, Some(host_uuid))
+     }
+     /// Start the network side and the play-state hub: for the LAN (with the
+diff --git a/crates/horizon-client/src/game/mace.rs b/crates/horizon-client/src/game/mace.rs
+index 76b7f4d..43f2a96 100644
+--- a/crates/horizon-client/src/game/mace.rs
++++ b/crates/horizon-client/src/game/mace.rs
+@@ -167,6 +167,11 @@ impl Game<'_> {
+         let hurt = self.mobs[index].damage_with(amount, source, Some(&mut breach));
+         if hurt && self.mobs[index].health != old_health {
+             self.mob_damage_event(self.mobs[index].id);
++            if cfg!(feature="visual-client") && self.remote.is_none() {
++                let id = self.mobs[index].id as i32;
++                self.visual_hit(id, true);
++                if !self.mobs[index].alive() { self.visual_death(id); }
++            }
+         }
+         hurt
+     }
+diff --git a/crates/horizon-client/src/game/navigation.rs b/crates/horizon-client/src/game/navigation.rs
+new file mode 100644
+index 0000000..6bd4cae
+--- /dev/null
++++ b/crates/horizon-client/src/game/navigation.rs
+@@ -0,0 +1,1210 @@
++//! First-party, session-scoped navigation. Only observes explicit region queries and system replies.
++use super::{
++    Game, Screen,
++    studio::{PAGES, PALETTE, language},
++};
++use horizon_client::{
++    hud::{HudBatch, rgba},
++    mesher::Vertex,
++    studio_art::*,
++};
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++use std::{
++    fs,
++    path::PathBuf,
++    time::{Duration, Instant},
++};
++use winit::keyboard::KeyCode;
++fn label(key: &str, lang: usize) -> &'static str {
++    (match key {
++        "refresh" => [
++            "Grenzen erneut mit /rg info abfragen",
++            "Run /rg info to refresh bounds",
++            "Обнови границы через /rg info",
++        ],
++        "jump" => ["Ziele", "Pins", "Метки"],
++        "prev" => ["Zurück", "Back", "Назад"],
++        "add" => ["Hier markieren", "Mark here", "Метка здесь"],
++        "next" => ["Nächstes Ziel", "Next target", "Далее"],
++        "remove" => ["Löschen", "Delete", "Удалить"],
++        "undo" => ["Rückgängig", "Undo", "Вернуть"],
++        "target" => ["Zielblock", "Target block", "На блоке"],
++        "first" => ["Ecke A", "Corner A", "Угол А"],
++        "second" => ["Ecke B", "Corner B", "Угол Б"],
++        "clear" => ["Entfernen", "Clear area", "Убрать зону"],
++        "radius" => ["Radius setzen", "Set radius", "Радиус здесь"],
++        "manual" => ["Markiert", "Manual", "Вручную"],
++        "server" => ["Serverangabe", "Server bounds", "От сервера"],
++        "edge" => ["Grenze", "Boundary", "Граница"],
++        "inside" => ["Innen", "Inside", "Внутри"],
++        "outside" => ["Außen", "Outside", "Снаружи"],
++        "none" => ["Noch kein Ziel", "No target yet", "Нет меток"],
++        "placed" => ["Wegpunkt gesetzt", "Waypoint set", "Метка создана"],
++        "chooseB" => ["Jetzt Ecke B setzen", "Now set corner B", "Укажи угол Б"],
++        "chooseA" => [
++            "Zuerst Ecke A setzen",
++            "Set corner A first",
++            "Сначала укажи угол А",
++        ],
++        "empty" => [
++            "Kein Block im Visier",
++            "No block in sight",
++            "Нет блока в прицеле",
++        ],
++        "noWorld" => [
++            "Öffne zuerst eine Welt",
++            "Open a world first",
++            "Сначала войди в мир",
++        ],
++        "hidden" => [
++            "Markierungen ausgeblendet",
++            "Markers hidden",
++            "Метки скрыты",
++        ],
++        "hint" => [
++            "B  Markieren   /   Alt + B  Weiter",
++            "B  Mark   /   Alt + B  Next",
++            "B  Метка   /   Alt + B  Далее",
++        ],
++        "hold" => [
++            "Zum Testen linke Alt halten",
++            "Hold left Alt to preview",
++            "Зажми левый Alt для проверки",
++        ],
++        "pad" => ["Bewege den Mauszeiger", "Move your pointer", "Двигай мышью"],
++        "zoneTip" => [
++            "Ecken A und B an deiner Position setzen. Eigene Grenzen zeigen keine Baurechte.",
++            "Set corners A and B at your feet. Your outline does not grant building rights.",
++            "Ставь углы А и Б у ног. Твой контур не даёт прав на строительство.",
++        ],
++        "request" => [
++            "/rg info im Chat eingeben",
++            "Type /rg info in chat",
++            "Введи /rg info в чате",
++        ],
++        "wait" => [
++            "Warte auf Grenzen vom Server",
++            "Waiting for server bounds",
++            "Ждём границы от сервера",
++        ],
++        "unknown" => [
++            "Keine Grenzen gemeldet. Nutze A und B.",
++            "No bounds reported. Use A and B.",
++            "Нет данных. Используй А и Б.",
++        ],
++        "full" => [
++            "24 Ziele gespeichert. Entferne zuerst eins.",
++            "24 targets saved. Remove one first.",
++            "Уже 24 метки. Удали одну.",
++        ],
++        "error" => [
++            "Karte konnte nicht gespeichert werden",
++            "Could not save your map",
++            "Не удалось сохранить карту",
++        ],
++        "close" => ["Esc / E  Schließen", "Esc / E  Close", "Esc / E  Закрыть"],
++        _ => ["", "", ""],
++    })[lang]
++}
++const LIMIT: usize = 24;
++fn valid(c: i32) -> bool {
++    (-30_000_000..=30_000_000).contains(&c)
++}
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++struct Pin {
++    xyz: [i32; 3],
++    kind: usize,
++    color: usize,
++}
++impl Pin {
++    fn valid(&self) -> bool {
++        self.xyz.iter().copied().all(valid) && self.kind <= 6 && self.color < 5
++    }
++    fn name(self, l: usize) -> &'static str {
++        let a = &PAGES[5].items;
++        if self.kind == 6 {
++            &a[3].name[l]
++        } else {
++            &a[1].labels[self.kind][l]
++        }
++    }
++    fn delta(self, p: [f64; 3]) -> [f64; 3] {
++        [
++            self.xyz[0] as f64 + 0.5 - p[0],
++            self.xyz[1] as f64 - p[1],
++            self.xyz[2] as f64 + 0.5 - p[2],
++        ]
++    }
++    fn color(self) -> u32 {
++        let [r, g, b] = PALETTE[self.color];
++        rgba(r, g, b, 255)
++    }
++}
++#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
++pub(super) struct Area([i32; 4]);
++impl Area {
++    fn new([x, z]: [i32; 2], [xx, zz]: [i32; 2]) -> Option<Self> {
++        [x, z, xx, zz].into_iter().all(valid).then_some(Self([
++            x.min(xx),
++            z.min(zz),
++            x.max(xx),
++            z.max(zz),
++        ]))
++    }
++    fn valid(self) -> bool {
++        let [x, z, a, b] = self.0;
++        Self::new([x, z], [a, b]) == Some(self)
++    }
++    fn faces(self) -> [f64; 4] {
++        let [x, z, a, b] = self.0;
++        [x as f64, z as f64, a as f64 + 1., b as f64 + 1.]
++    }
++    fn edge(self, x: f64, z: f64) -> (bool, f64) {
++        let [a, b, c, d] = self.faces();
++        if x >= a && x < c && z >= b && z < d {
++            (true, (x - a).min(c - x).min(z - b).min(d - z))
++        } else {
++            (false, (x - x.clamp(a, c)).hypot(z - z.clamp(b, d)))
++        }
++    }
++}
++fn really_world(address: &str) -> bool {
++    let raw = address.trim().to_ascii_lowercase();
++    let host =
++        raw.split_once(':').map_or(
++            raw.as_str(),
++            |(h, p)| if p.parse::<u16>().is_ok() { h } else { "" },
++        );
++    let host = host.strip_suffix('.').unwrap_or(host);
++    host.len() <= 253
++        && host.split('.').all(|l| {
++            !l.is_empty()
++                && l.len() <= 63
++                && !l.starts_with('-')
++                && !l.ends_with('-')
++                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
++        })
++        && [
++            "reallyworld.ru",
++            "reallyworld.me",
++            "reallyworld.org",
++            "reallyworld.online",
++            "playrw.ru",
++        ]
++        .iter()
++        .any(|b| host == *b || host.strip_suffix(*b).is_some_and(|p| p.ends_with('.')))
++}
++fn query(s: &str) -> bool {
++    if s.len() > 256 {
++        return false;
++    }
++    let v = s.trim().to_lowercase();
++    let mut parts = v.split_whitespace();
++    matches!(parts.next(), Some("rg" | "region"))
++        && matches!(parts.next(), Some("info" | "i"))
++        && parts.next().is_none_or(|name| {
++            name.chars().count() <= 64
++                && name
++                    .chars()
++                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
++        })
++        && parts.next().is_none()
++}
++fn triple(s: &str) -> Option<([i32; 2], &str)> {
++    let s = s.trim_start();
++    let end = match s.chars().next()? {
++        '(' => ')',
++        '[' => ']',
++        _ => return None,
++    };
++    let (a, tail) = s[1..].split_once(end)?;
++    let mut coords = a.split(',');
++    let mut parse = || {
++        let n = coords.next()?.trim();
++        let value = n.parse::<i32>().ok()?;
++        (valid(value) && n.len() <= 9).then_some(value)
++    };
++    let x = parse()?;
++    parse()?;
++    let z = parse()?;
++    coords.next().is_none().then_some(([x, z], tail.trim()))
++}
++fn bounds(text: &str) -> Option<Area> {
++    if text.len() > 4096 {
++        return None;
++    }
++    let mut found = None;
++    for line in text.lines() {
++        let lowercase = line.to_lowercase();
++        let mut chars = lowercase.chars();
++        let mut cleaned = String::new();
++        while let Some(c) = chars.next() {
++            if c == '§' {
++                chars.next();
++            } else {
++                cleaned.push(c)
++            }
++        }
++        let Some((name, data)) = cleaned
++            .trim()
++            .trim_start_matches(['-', '*', '•', '»'])
++            .split_once([':', '='])
++        else {
++            continue;
++        };
++        if !matches!(
++            name.trim(),
++            "bounds"
++                | "границы"
++                | "координаты"
++                | "границы региона"
++                | "координаты региона"
++                | "grenzen"
++                | "bereich"
++        ) {
++            continue;
++        }
++        if found.is_some() {
++            return None;
++        }
++        let (p, tail) = triple(data)?;
++        let after = ["->", "→", "—", "–", "-", "to", "до", "bis"]
++            .iter()
++            .find_map(|sep| tail.strip_prefix(*sep))?;
++        let (q, rest) = triple(after)?;
++        if !rest.is_empty() {
++            return None;
++        }
++        found = Area::new(p, q);
++    }
++    found
++}
++#[derive(Default, Serialize, Deserialize)]
++struct Points {
++    pins: Vec<Pin>,
++    active: usize,
++    manual: Option<Area>,
++}
++impl Points {
++    fn valid(&self) -> bool {
++        self.pins.len() <= LIMIT
++            && self.pins.iter().all(Pin::valid)
++            && self.active < self.pins.len().max(1)
++            && self.manual.is_none_or(Area::valid)
++    }
++    fn push(&mut self, pin: Pin) -> bool {
++        if self.pins.len() >= LIMIT || !pin.valid() {
++            return false;
++        }
++        self.active = self.pins.len();
++        self.pins.push(pin);
++        true
++    }
++    fn pin(&self) -> Option<Pin> {
++        self.pins.get(self.active).copied()
++    }
++}
++#[derive(Default)]
++pub(super) struct Navigation {
++    scope: Option<[u8; 32]>,
++    file: Option<PathBuf>,
++    points: Points,
++    corner: Option<[i32; 2]>,
++    removed: Option<(usize, Pin)>,
++    notice: Option<(&'static str, Instant)>,
++    reported: Option<(Area, Instant)>,
++    really: bool,
++    waiting: Option<Instant>,
++    dead: bool,
++    read_error: bool,
++    write_error: bool,
++}
++impl Navigation {
++    pub(super) fn count(&self) -> usize {
++        self.points.pins.len()
++    }
++    pub(super) fn reset(&mut self) {
++        *self = Self::default();
++    }
++    pub(super) fn bind(&mut self, remote: bool, name: &str, player: &str) {
++        self.reset();
++        self.really = remote && really_world(name);
++        let id = if remote {
++            name.to_ascii_lowercase()
++        } else {
++            name.to_string()
++        };
++        self.scope = Some(Sha256::digest(format!("{}\0{}\0{}", remote, id, player)).into());
++    }
++    pub(super) fn dimension(&mut self, dim: &str) {
++        let Some(scope) = self.scope else {
++            return;
++        };
++        let really = self.really;
++        *self = Self {
++            really,
++            scope: Some(scope),
++            ..Self::default()
++        };
++        let id = Sha256::new()
++            .chain_update(scope)
++            .chain_update(dim.as_bytes())
++            .finalize();
++        let file = PathBuf::from("visual-markers").join(format!("{id:x}.json"));
++        self.file = Some(file.clone());
++        if matches!(file.try_exists(), Ok(false)) {
++            return;
++        }
++        if let Ok(meta) = fs::metadata(&file)
++            && meta.len() <= 65536
++            && let Ok(data) = fs::read(&file)
++            && let Ok(store) = serde_json::from_slice::<Points>(&data)
++            && store.valid()
++        {
++            self.points = store;
++        } else {
++            self.read_error = true;
++        }
++    }
++    fn save(&mut self) {
++        if self.read_error {
++            return;
++        }
++        let Some(file) = &self.file else {
++            return;
++        };
++        let temp = file.with_extension(format!("{}.tmp", std::process::id()));
++        self.write_error = fs::create_dir_all(file.parent().unwrap())
++            .and_then(|_| fs::write(&temp, serde_json::to_vec(&self.points)?))
++            .and_then(|_| fs::rename(&temp, file))
++            .is_err();
++        if self.write_error {
++            let _ = fs::remove_file(temp);
++        }
++    }
++    fn show(&mut self, k: &'static str) {
++        self.notice = Some((k, Instant::now()));
++    }
++    fn note(&self, lang: usize) -> &'static str {
++        if self.read_error || self.write_error {
++            return label("error", lang);
++        }
++        self.notice
++            .filter(|(_, t)| t.elapsed().as_millis() < 2500)
++            .map_or("", |(k, _)| label(k, lang))
++    }
++    pub(super) fn command(&mut self, s: &str) {
++        if self.really && query(s) {
++            self.waiting = Some(Instant::now());
++            self.reported = None;
++            self.show("wait");
++        }
++    }
++    pub(super) fn listening(&self) -> bool {
++        self.really
++            && self
++                .waiting
++                .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
++    }
++    pub(super) fn response(&mut self, line: &str) {
++        if self.listening()
++            && let Some(zone) = bounds(line)
++        {
++            self.reported = Some((zone, Instant::now()));
++            self.waiting = None;
++            self.show("server");
++        }
++    }
++    pub(super) fn bounds(&self) -> Option<Area> {
++        self.reported.map(|s| s.0).or(self.points.manual)
++    }
++    fn status(&self, lang: usize, zone: Area, pos: [f64; 3]) -> String {
++        let (inside, d) = zone.edge(pos[0], pos[2]);
++        format!(
++            "{}   /   {}   /   {} {} m",
++            label(
++                if self.reported.is_some() {
++                    "server"
++                } else {
++                    "manual"
++                },
++                lang
++            ),
++            label(if inside { "inside" } else { "outside" }, lang),
++            label("edge", lang),
++            d.ceil() as i32
++        )
++    }
++    pub(super) fn visible(&self, v: &[[i32; 6]; 5]) -> bool {
++        v[3][4] != 0
++            || v[3][5] != 0
++            || (v[4][0] != 0 && self.count() > 0)
++            || (v[4][4] != 0 && self.bounds().is_some())
++            || !self.note(1).is_empty()
++    }
++    fn put(&mut self, p: Pin) -> bool {
++        self.removed = None;
++        if !self.points.push(p) {
++            self.show("full");
++            return false;
++        }
++        self.show("placed");
++        self.save();
++        true
++    }
++}
++pub(super) fn nav_slots(x: f32, y: f32) -> Option<usize> {
++    (0..6).find(|i| {
++        let a = if *i < 3 { 636. } else { 918. };
++        let b = 156. + (*i % 3) as f32 * 65.;
++        (a..a + 50.).contains(&x) && (b..b + 50.).contains(&y)
++    })
++}
++pub(super) fn footer(x: f32, y: f32) -> Option<usize> {
++    (0..6).find(|i| {
++        let l = 18. + *i as f32 * 162.;
++        (l..l + 160.).contains(&x) && (543.0..595.0).contains(&y)
++    })
++}
++
++fn gain(settings: [i32; 6], alt: bool, zoom: bool) -> (f64, f64) {
++    let [base, vertical, z, prec, ..] = settings;
++    let x = f64::from(base) / 100.
++        * if alt { f64::from(prec) / 100. } else { 1. }
++        * if zoom { f64::from(z) / 100. } else { 1. };
++    (x, x * f64::from(vertical) / 100.)
++}
++impl Game<'_> {
++    fn visual_alt(&self) -> bool {
++        self.physical_keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltLeft)
++    }
++    pub(super) fn visual_gain(&self) -> (f64, f64) {
++        if !cfg!(feature = "visual-client") {
++            return (1., 1.);
++        }
++        gain(
++            self.visual_menu.studio.values[3],
++            self.visual_alt(),
++            self.visual_zoom_active(),
++        )
++    }
++    fn nav_pos(&self) -> [f64; 3] {
++        self.player
++            .as_ref()
++            .map_or([0.; 3], |p| [p.position.x, p.position.y, p.position.z])
++    }
++    pub(super) fn nav_tick(&mut self) {
++        let Some(pl) = self.player.as_ref() else {
++            return;
++        };
++        let now = pl.health.dead_or_dying();
++        let pos = self.nav_pos().map(|n| n.floor() as i32);
++        let m = &mut self.visual_menu;
++        let nav = &mut m.nav;
++        if nav.waiting.is_some() && !nav.listening() {
++            nav.waiting = None;
++            nav.show("unknown");
++        }
++        if nav
++            .reported
++            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(120))
++        {
++            nav.reported = None;
++            nav.show("refresh");
++        }
++        let died = !nav.dead && now;
++        nav.dead = now;
++        if died && m.studio.values[4][3] > 0 {
++            nav.points.pins.retain(|p| p.kind != 6);
++            if nav.put(Pin {
++                xyz: pos,
++                kind: 6,
++                color: 3,
++            }) && m.studio.values[4][0] == 0
++            {
++                m.studio.values[4][0] = 1;
++                m.save();
++            }
++        }
++    }
++    pub(super) fn nav_shortcut(&mut self) -> bool {
++        if !cfg!(feature = "visual-client")
++            || self.screen != Screen::Playing
++            || self.title.is_some()
++            || self.player.is_none()
++            || self.dialog_open()
++            || self.sign_edit.is_some()
++            || self.book.is_some()
++            || self.link_prompt.is_some()
++            || self.server_packs.prompt.is_some()
++            || self.world_loader.is_some()
++            || self.pending_entry.is_some()
++            || [
++                KeyCode::F3,
++                KeyCode::ControlLeft,
++                KeyCode::ControlRight,
++                KeyCode::SuperLeft,
++                KeyCode::SuperRight,
++            ]
++            .iter()
++            .any(|k| self.physical_keys.contains(k))
++        {
++            return false;
++        }
++        self.nav_action(if self.visual_alt() { 7 } else { 6 });
++        true
++    }
++    pub(super) fn nav_action(&mut self, n: usize) {
++        if self.player.is_none() {
++            return;
++        }
++        let pos = self.nav_pos().map(|v| v.floor() as i32);
++        let block = if n == 0 {
++            self.pick().map(|h| h.pos)
++        } else {
++            Some(pos)
++        };
++        let m = &mut self.visual_menu;
++        let nav = &mut m.nav;
++        if nav.file.is_none() {
++            nav.show("noWorld");
++            return;
++        }
++        let cfg = &mut m.studio.values[4];
++        let before = *cfg;
++        if n != 1 {
++            nav.removed = None;
++        }
++        let [x, _, z] = pos;
++        match n {
++            0 | 6 => {
++                let Some(xyz) = block else {
++                    nav.show("empty");
++                    return;
++                };
++                if nav.put(Pin {
++                    xyz,
++                    kind: cfg[1] as usize,
++                    color: cfg[2] as usize,
++                }) {
++                    cfg[0] = cfg[0].max(1);
++                }
++            }
++            1 => {
++                let idx = nav.points.active;
++                if let Some((i, p)) = nav.removed.take() {
++                    let at = i.min(nav.count());
++                    nav.points.pins.insert(at, p);
++                    nav.points.active = at;
++                } else if nav.count() != 0 {
++                    nav.removed = Some((idx, nav.points.pins.remove(idx)));
++                    nav.points.active = idx.min(nav.count().saturating_sub(1));
++                } else {
++                    nav.show("none");
++                    return;
++                }
++                nav.save();
++            }
++            2 => {
++                nav.corner = Some([x, z]);
++                nav.show("chooseB");
++            }
++            3 | 4 => {
++                let r = cfg[5];
++                let area = if n == 4 {
++                    Area::new([x - r, z - r], [x + r, z + r])
++                } else if let Some(c) = nav.corner {
++                    Area::new(c, [x, z])
++                } else {
++                    nav.show("chooseA");
++                    return;
++                };
++                if area.is_none() {
++                    nav.show("error");
++                    return;
++                }
++                nav.points.manual = area;
++                nav.reported = None;
++                nav.waiting = None;
++                nav.corner = None;
++                if cfg[4] == 0 {
++                    cfg[4] = 2;
++                }
++                nav.show("manual");
++                nav.save();
++            }
++            5 => {
++                nav.points.manual = None;
++                nav.reported = None;
++                nav.waiting = None;
++                nav.corner = None;
++                nav.notice = None;
++                nav.save();
++            }
++            7..=13 => {
++                if nav.count() == 0 {
++                    nav.show("none");
++                    return;
++                }
++                let i = if n == 7 {
++                    (nav.points.active + 1) % nav.count()
++                } else {
++                    nav.points.active / 6 * 6 + n - 8
++                };
++                if i >= nav.count() {
++                    return;
++                }
++                nav.points.active = i;
++                cfg[0] = cfg[0].max(1);
++                nav.save();
++            }
++            _ => return,
++        }
++        if *cfg != before {
++            m.save();
++        }
++    }
++    pub(super) fn focus_preview(&self, b: &mut Canvas<'_>) {
++        let cfg = self.visual_menu.studio.values[3];
++        let l = language(&self.settings.language);
++        let alt = self.visual_alt();
++        let (sx, sy) = gain(cfg, alt, false);
++        b.text(label("pad", l), 635., 123., 20., PAPER);
++        b.right(
++            &if alt {
++                "ALT".into()
++            } else {
++                format!("{}%", cfg[0])
++            },
++            972.,
++            123.,
++            16.,
++            HOT,
++        );
++        b.cover_top(
++            "visual/modes",
++            632.,
++            152.,
++            344.,
++            216.,
++            12.,
++            1.,
++            650.,
++            1252.,
++            580.,
++            0xffa09995,
++        );
++        let x = (802. + ((self.cursor.0 - b.ox) / b.k - 802.) * sx as f32).clamp(648., 960.);
++        let y = (260. + ((self.cursor.1 - b.oy) / b.k - 260.) * sy as f32).clamp(168., 352.);
++        b.disc(x, y, 11., 0x8811090c);
++        b.disc(x, y, 3.5, if alt { ACCENT } else { PAPER });
++        for a in [-1., 1.] {
++            b.rect(x + a * 10. - 3., y - 1., 6., 2., PAPER);
++            b.rect(x - 1., y + a * 10. - 3., 2., 6., PAPER);
++        }
++        b.center(label("hold", l), 804., 407., 17., HOT);
++        b.round(632., 438., 344., 50., 12., SLOT);
++        b.center(
++            &format!(
++                "X  {:.0}%     Y  {:.0}%     C  {}%",
++                sx * 100.,
++                sy * 100.,
++                cfg[2]
++            ),
++            804.,
++            463.,
++            17.,
++            PAPER,
++        );
++    }
++    pub(super) fn nav_preview(&self, b: &mut Canvas<'_>, hover: Option<usize>) {
++        let nav = &self.visual_menu.nav;
++        let l = language(&self.settings.language);
++        let tr = |s| label(s, l);
++        let pos = self.nav_pos();
++        let selected = nav.points.pin();
++        let i = nav.points.active;
++        b.text(
++            selected.map_or(tr("none"), |p| p.name(l)),
++            635.,
++            123.,
++            20.,
++            PAPER,
++        );
++        b.right(
++            &if selected.is_some() {
++                format!("{} / {}", i + 1, nav.count())
++            } else {
++                "0 / 24".into()
++            },
++            973.,
++            123.,
++            16.,
++            DIM,
++        );
++        self.radar(b, 802., 247., 101.);
++        let u = (self.cursor.0 - b.ox) / b.k;
++        let v = (self.cursor.1 - b.oy) / b.k;
++        for (j, p) in nav.points.pins.iter().enumerate().skip(i / 6 * 6).take(6) {
++            let slot = j % 6;
++            let x = if slot < 3 { 636. } else { 918. };
++            let y = 156. + (slot % 3) as f32 * 65.;
++            b.round(
++                x,
++                y,
++                50.,
++                50.,
++                13.,
++                if j == i {
++                    p.color()
++                } else if nav_slots(u, v) == Some(slot) {
++                    0xff473744
++                } else {
++                    SLOT
++                },
++            );
++            b.center(
++                &(j + 1).to_string(),
++                x + 25.,
++                y + 24.,
++                18.,
++                if j == i { INK } else { p.color() },
++            );
++        }
++        if let Some(p) = selected {
++            let [x, y, z] = p.xyz;
++            let d = glam::DVec3::from_array(p.delta(pos)).length();
++            let text = format!("{x}   {y}   {z}    /    {d:.0} m");
++            b.center(&text, 802., 367., fit(&text, 16., 340.), p.color());
++        } else {
++            b.center(tr("none"), 802., 367., 16., DIM);
++        }
++        let mut msg = nav.note(l).to_string();
++        if msg.is_empty() {
++            msg = if let Some(a) = nav.bounds() {
++                if self.visual_menu.studio.values[4][4] == 0 {
++                    tr("hidden").to_string()
++                } else {
++                    nav.status(l, a, pos)
++                }
++            } else {
++                tr(if nav.really { "request" } else { "hint" }).into()
++            };
++        }
++        b.center(&msg, 802., 405., fit(&msg, 16., 336.), HOT);
++        for (i, key) in ["add", "next"].iter().enumerate() {
++            let x = 632. + i as f32 * 176.;
++            let over = hover == Some(21 + i);
++            b.round(
++                x,
++                438.,
++                168.,
++                50.,
++                12.,
++                if i == 0 {
++                    if over { HOT } else { ACCENT }
++                } else if over {
++                    0xff413342
++                } else {
++                    SLOT
++                },
++            );
++            let name = tr(key);
++            b.center(
++                name,
++                x + 84.,
++                463.,
++                fit(name, 18., 151.),
++                if i == 0 { INK } else { PAPER },
++            );
++        }
++        let undo = nav.removed.is_some();
++        for (i, name) in [
++            "target",
++            if undo { "undo" } else { "remove" },
++            "first",
++            "second",
++            "radius",
++            "clear",
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let x = 18. + 162. * i as f32;
++            let over = footer(u, v) == Some(i);
++            let name = tr(name);
++            let font = fit(name, 16., 114.);
++            b.round(
++                x + 2.,
++                543.,
++                156.,
++                52.,
++                11.,
++                if over { 0xff433441 } else { SLOT },
++            );
++            let start = x + (160. - width(name, font) - 30.) * 0.5;
++            b.icon(
++                [1, if undo { 14 } else { 13 }, 20, 20, 21, 8][i],
++                start,
++                557.,
++                24.,
++                if over { ACCENT } else { DIM },
++            );
++            b.text(name, start + 30., 569., font, PAPER);
++        }
++        b.center(
++            tr("zoneTip"),
++            504.,
++            638.,
++            fit(tr("zoneTip"), 15., 784.),
++            PAPER,
++        );
++    }
++
++    fn radar(&self, b: &mut Canvas<'_>, cx: f32, cy: f32, r: f32) {
++        let cfg = self.visual_menu.studio.values[4];
++        let nav = &self.visual_menu.nav;
++        let l = language(&self.settings.language);
++        let pos = self.nav_pos();
++        let [x, _, z] = pos;
++        let target = nav.points.pin().filter(|_| cfg[0] > 0);
++        let zone = nav.bounds().filter(|_| cfg[4] > 0);
++        let mut span = 32.0f64;
++        if let Some(p) = target {
++            let [a, _, d] = p.delta(pos);
++            span = span.max(a.abs()).max(d.abs());
++        }
++        if let Some(area) = zone {
++            let [a, t, c, d] = area.faces();
++            span = span.max(
++                (a - x)
++                    .abs()
++                    .max((c - x).abs())
++                    .max((t - z).abs())
++                    .max((d - z).abs())
++                    .min(256.),
++            );
++        }
++        let k = f64::from(r - 20.) / span;
++        b.panel(cx - r, cy - r, r * 2., r * 2., 16., 0xe91c1012);
++        for i in -3..=3 {
++            let d = i as f32 * r / 4.;
++            b.rect(cx + d, cy - r + 7., 1., 2. * r - 14., 0x14ffffff);
++            b.rect(cx - r + 7., cy + d, 2. * r - 14., 1., 0x14ffffff);
++        }
++        b.center(if l == 2 { "С" } else { "N" }, cx, cy - r + 14., 14., DIM);
++        if let Some(a) = zone {
++            let [x1, z1, x2, z2] = a.faces();
++            let limit = r - 9.;
++            let px = |v: f64| cx + (((v - x) * k) as f32).clamp(-limit, limit);
++            let py = |v: f64| cy + (((v - z) * k) as f32).clamp(-limit, limit);
++            let left = px(x1);
++            let top = py(z1);
++            let w = px(x2) - left;
++            let h = py(z2) - top;
++            let col = if nav.reported.is_some() {
++                0xffbced6c
++            } else {
++                0xff62b3ff
++            };
++            if w > 0. && h > 0. {
++                b.rect(left, top, w, h, 0x23000000 | (col & 0xffffff));
++                for v in [z1, z2] {
++                    if (k * (v - z)).abs() <= limit as f64 {
++                        b.rect(left, py(v), w, 2., col);
++                    }
++                }
++                for v in [x1, x2] {
++                    if (k * (v - x)).abs() <= limit as f64 {
++                        b.rect(px(v), top, 2., h, col);
++                    }
++                }
++            }
++        }
++        if cfg[0] != 0 {
++            for (i, p) in nav.points.pins.iter().enumerate() {
++                let [a, _, d] = p.delta(pos);
++                let (a, d) = ((a * k) as f32, (d * k) as f32);
++                if a.abs() > r - 9. || d.abs() > r - 9. {
++                    continue;
++                }
++                let color = p.color();
++                let selected = nav.points.active == i;
++                if selected {
++                    for j in 1..8 {
++                        let f = j as f32 / 8.;
++                        b.disc(cx + a * f, cy + d * f, 1., color);
++                    }
++                }
++                b.disc(
++                    cx + a,
++                    cy + d,
++                    if selected { 10. } else { 5. },
++                    if selected {
++                        color & 0x26ffffff
++                    } else {
++                        0xff1c1012
++                    },
++                );
++                b.disc(cx + a, cy + d, if selected { 5. } else { 3. }, color);
++                if selected {
++                    b.icon(20, cx + a - 10., cy + d - 22., 20., color);
++                }
++            }
++        }
++        b.disc(cx, cy, 11., 0xeb211618);
++        bearing(
++            b,
++            cx,
++            cy,
++            self.yaw.to_radians() + std::f32::consts::PI,
++            PAPER,
++        );
++    }
++    pub(super) fn nav_hud(&self, batch: &mut HudBatch) {
++        let m = &self.visual_menu;
++        let nav = &m.nav;
++        if !nav.visible(&m.studio.values) {
++            return;
++        }
++        let cfg = m.studio.values[4];
++        let f = m.studio.values[3];
++        let l = language(&self.settings.language);
++        let k = 0.4f32.min(batch.width / 780.).min(batch.height / 530.);
++        let w = batch.width / k;
++        let cx = w * 0.5;
++        let cy = batch.height / k * 0.5;
++        let mut b = Canvas {
++            a: &self.gui.atlas,
++            b: batch,
++            ox: 0.,
++            oy: 0.,
++            k,
++        };
++        if self.visual_alt() && f[4] > 0 {
++            if f[4] == 2 {
++                for j in 0..42 {
++                    let a = j as f32 * std::f32::consts::TAU / 42.;
++                    b.disc(cx + a.cos() * 17., cy + a.sin() * 17., 1.4, HOT);
++                }
++            } else {
++                b.disc(cx, cy, 3., HOT);
++            }
++        }
++        let pos = self.nav_pos();
++        let target = nav.points.pin().filter(|_| cfg[0] > 0);
++        let zone = nav.bounds().filter(|_| cfg[4] > 0);
++        let mut y = 13.;
++        if f[5] != 0 {
++            let degrees = (self.yaw + 180.).round().rem_euclid(360.);
++            let name = [
++                ["N", "NO", "O", "SO", "S", "SW", "W", "NW"],
++                ["N", "NE", "E", "SE", "S", "SW", "W", "NW"],
++                ["С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"],
++            ][l][(degrees / 45.).round() as usize % 8];
++            let text = if f[5] == 2 {
++                format!("{name}    {degrees:.0}°")
++            } else {
++                name.to_string()
++            };
++            pill(&mut b, cx, y, &text, PAPER);
++            y += 35.;
++        }
++        if let Some(p) = target {
++            let off = p.delta(pos);
++            let distance = glam::DVec3::from_array(off).length();
++            let dy = p.xyz[1] - pos[1].floor() as i32;
++            let name = format!("{}   {distance:.0} m   {dy:+} Y", p.name(l));
++            let hw = width(&name, 16.) / 2. + 31.;
++            b.round(cx - hw, y, hw * 2., 34., 12., 0xe51f1214);
++            let yaw = self.yaw.to_radians();
++            let angle = (-off[0]).atan2(off[2]) as f32 - yaw;
++            bearing(&mut b, cx - hw + 19., y + 17., angle, p.color());
++            b.text(&name, cx - hw + 38., y + 17., 16., PAPER);
++            y += 37.;
++        }
++        if let Some(area) = zone {
++            pill(
++                &mut b,
++                cx,
++                y,
++                &nav.status(l, area, pos),
++                if nav.reported.is_some() {
++                    0xffbced6c
++                } else {
++                    0xff85baff
++                },
++            );
++            y += 35.;
++        }
++        if zone.is_some() || cfg[0] == 2 && target.is_some() {
++            self.radar(&mut b, w - 99., 105., 82.);
++        }
++        if !nav.note(l).is_empty() {
++            pill(&mut b, cx, y, nav.note(l), HOT);
++        }
++    }
++    pub(super) fn draw_nav_world(&self, eye: glam::DVec3, out: &mut Vec<Vertex>) {
++        let nav = &self.visual_menu.nav;
++        let cfg = self.visual_menu.studio.values[4];
++        if cfg[4] != 2 && (cfg[0] == 0 || nav.count() == 0) {
++            return;
++        }
++        let Some(r) = self.gui.atlas.sprites.get("horizon/white") else {
++            return;
++        };
++        let uv = [(r.u0 + r.u1) * 0.5, (r.v0 + r.v1) * 0.5];
++        let mut wall = |p: [f32; 2], q: [f32; 2], y: f32, top: f32, color: u32| {
++            for pos in [
++                [p[0], y, p[1]],
++                [p[0], top, p[1]],
++                [q[0], top, q[1]],
++                [q[0], y, q[1]],
++            ] {
++                out.push(Vertex {
++                    pos,
++                    uv,
++                    layer: horizon_client::gfx::TRANSLUCENT_PARTICLE_OVERLAY,
++                    color,
++                    light: 0x00f000f0,
++                    normal: [0; 4],
++                    glint_uv: [0.; 2],
++                });
++            }
++        };
++        if cfg[4] == 2
++            && let Some(a) = nav.bounds()
++            && a.edge(eye.x, eye.z).1 < 72.
++        {
++            let [x, z, r, d] = a.faces();
++            let rel = |v: f64| v.clamp(-90., 90.) as f32;
++            let x = rel(x - eye.x);
++            let r = rel(r - eye.x);
++            let z = rel(z - eye.z);
++            let d = rel(d - eye.z);
++            let col = if nav.reported.is_some() {
++                0x00bced6c
++            } else {
++                0x0062b3ff
++            };
++            for (p, q) in [
++                ([x, z], [r, z]),
++                ([r, z], [r, d]),
++                ([r, d], [x, d]),
++                ([x, d], [x, z]),
++            ] {
++                if p == q {
++                    continue;
++                }
++                for (p, q) in [(p, q), (q, p)] {
++                    wall(p, q, -4., 3., col | 0x18000000);
++                    for i in -3..=3 {
++                        wall(p, q, i as f32 - 0.02, i as f32 + 0.02, col | 0x98000000);
++                    }
++                }
++            }
++        }
++        if cfg[0] > 0
++            && let Some(p) = nav.points.pin()
++        {
++            let [x, y, z] = p.delta(eye.to_array());
++            if x.hypot(z) < 96. && x.hypot(z) > 0.75 && y.abs() < 90. {
++                let (x, y, z) = (x as f32, y as f32, z as f32);
++                for (a, b) in [
++                    ([x - 0.08, z], [x + 0.08, z]),
++                    ([x, z - 0.08], [x, z + 0.08]),
++                ] {
++                    for (a, b) in [(a, b), (b, a)] {
++                        wall(a, b, y, y + 4.5, p.color() & 0xaaffffff);
++                    }
++                }
++            }
++        }
++    }
++}
++fn pill(b: &mut Canvas<'_>, cx: f32, y: f32, s: &str, col: u32) {
++    let font = fit(s, 16., 340.);
++    let hw = (width(s, font) / 2. + 14.).max(32.);
++    b.round(cx - hw, y, 2. * hw, 30., 11., 0xe51f1214);
++    b.center(s, cx, y + 15., font, col);
++}
++fn fit(text: &str, mut size: f32, max: f32) -> f32 {
++    while size > 11. && width(text, size) > max {
++        size -= 1.;
++    }
++    size
++}
++fn bearing(b: &mut Canvas<'_>, x: f32, y: f32, angle: f32, col: u32) {
++    b.spin(
++        x,
++        y,
++        angle - std::f32::consts::FRAC_PI_2,
++        -12.,
++        -12.,
++        24.,
++        24.,
++        0.,
++        320.,
++        64.,
++        64.,
++        col,
++    );
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_navigation_checks() {
++        let a = Area::new([-5, -22], [25, -3]).unwrap();
++        assert_eq!(a.edge(10., -12.), (true, 10.));
++        assert_eq!(a.edge(29., 2.), (false, 5.));
++        assert!(
++            really_world("mc.ReallyWorld.ru:25565")
++                && !really_world("not-reallyworld.ru")
++                && !really_world("reallyworld.ru.test")
++        );
++        assert!(
++            query("rg info")
++                && query("region i дом")
++                && !query("say rg info")
++                && !query("rg flag a")
++        );
++        assert_eq!(
++            bounds("§aГраницы региона: (25, 6, -3) → (-5, 5, -22)"),
++            Some(a)
++        );
++        let s = "Bounds: (-5, -64, -22) -> (25, 319, -3)";
++        assert_eq!(bounds(s), Some(a));
++        assert!(bounds(&format!("player: {s}")).is_none());
++        assert!(bounds(&format!("{s}\n{s}")).is_none());
++        let mut n = Navigation::default();
++        n.bind(true, "reallyworld.ru", "Guest");
++        n.response(s);
++        assert!(n.bounds().is_none());
++        n.command("rg info");
++        n.response(s);
++        assert_eq!(n.bounds(), Some(a));
++        n.reset();
++        assert!(!n.listening() && n.bounds().is_none());
++        let mut p = Points::default();
++        for n in 0..26 {
++            assert_eq!(
++                p.push(Pin {
++                    xyz: [0, 0, 0],
++                    kind: 6,
++                    color: 3
++                }),
++                n < 24
++            );
++        }
++        assert!(p.valid());
++        p.active = 999;
++        assert!(!p.valid());
++    }
++    #[test]
++    fn visual_mouse_gain_neutral_and_precision() {
++        assert_eq!(gain([100; 6], false, false), (1., 1.));
++        assert_eq!(gain([100, 50, 50, 25, 0, 0], true, true), (0.125, 0.0625));
++    }
++}
+diff --git a/crates/horizon-client/src/game/options.rs b/crates/horizon-client/src/game/options.rs
+index a714940..d8dc8a7 100644
+--- a/crates/horizon-client/src/game/options.rs
++++ b/crates/horizon-client/src/game/options.rs
+@@ -95,6 +95,7 @@ impl Game<'_> {
+         self.open_options_at(from_title, Page::Main);
+     }
+     pub(super) fn open_options_at(&mut self, from_title: bool, page: Page) {
++        self.visual_menu.previous = None;
+         // Gameplay keys must not stay held behind the options screen, where
+         // bindings can also change before the physical key is released.
+         self.keys.clear();
+@@ -107,11 +108,16 @@ impl Game<'_> {
+         self.refresh_pack_lists();
+     }
+     pub(super) fn draw_options(&mut self, batch: &mut HudBatch) {
++        if self.visual_open() { return self.draw_visual_menu(batch); }
+         let mut ui = std::mem::take(&mut self.ui.options);
+         ui.draw(&self.settings, batch, &self.gui.atlas, self.cursor);
+         self.ui.options = ui;
+     }
+     pub(super) fn options_mouse(&mut self, pressed: bool, right: bool) -> Result<()> {
++        if self.visual_open() {
++            if pressed { self.visual_click(right); } else if !right {self.visual_release();}
++            return Ok(());
++        }
+         if !pressed {
+             if right {
+                 return Ok(());
+@@ -142,6 +148,7 @@ impl Game<'_> {
+         self.handle_option_events(events)
+     }
+     pub(super) fn options_drag(&mut self) -> Result<()> {
++        if self.visual_open() {self.visual_drag();return Ok(()); }
+         let size = self.gui_size();
+         let framebuffer = self.renderer.as_ref().map_or([1280, 720], |r| {
+             [r.config.width as i32, r.config.height as i32]
+@@ -161,6 +168,10 @@ impl Game<'_> {
+         self.handle_option_events(events)
+     }
+     pub(super) fn options_key(&mut self, key: KeyCode, text: Option<&str>) -> Result<()> {
++        if self.visual_open() {
++            self.visual_key(key);
++            return Ok(());
++        }
+         let mut ui = std::mem::take(&mut self.ui.options);
+         let events = ui.key(&mut self.settings, &self.gui.atlas, key, text);
+         self.ui.options = ui;
+@@ -171,11 +182,13 @@ impl Game<'_> {
+         &mut self,
+         shortcut: horizon_client::clipboard::EditShortcut,
+     ) -> bool {
++        if self.visual_open() { return false; }
+         self.ui
+             .options
+             .shortcut(&self.gui.atlas, shortcut, &mut self.clipboard)
+     }
+     pub(super) fn options_scroll(&mut self, amount: f32) {
++        if self.visual_open() { self.visual_scroll(amount); return; }
+         let size = self.gui_size();
+         self.ui
+             .options
+@@ -183,7 +196,7 @@ impl Game<'_> {
+     }
+     /// Mouse buttons pressed while a key is being bound.
+     pub(super) fn options_waiting_for_key(&self) -> bool {
+-        self.ui.options.selected_key.is_some()
++        !self.visual_open() && self.ui.options.selected_key.is_some()
+     }
+     pub(super) fn options_bind_mouse(&mut self, button: MouseButton) -> Result<()> {
+         let events = self.ui.options.bind_mouse(&mut self.settings, button);
+@@ -254,7 +267,7 @@ impl Game<'_> {
+     /// LanguageManager.setSelected + reload: translations, then re-wrap chat.
+     pub(super) fn load_language(&mut self, code: &str) {
+         let root = self.options.resources.clone();
+-        lang::set(lang::Language::load(&[&root], code));
++        lang::set(horizon_client::studio_art::language(&[&root], code));
+         self.refresh_remote_language();
+         self.ui.chat.rescale(&self.gui.atlas);
+         self.creative_screen.forget_items();
+diff --git a/crates/horizon-client/src/game/packs.rs b/crates/horizon-client/src/game/packs.rs
+index 2096e8c..06e0109 100644
+--- a/crates/horizon-client/src/game/packs.rs
++++ b/crates/horizon-client/src/game/packs.rs
+@@ -240,7 +240,7 @@ impl Game<'_> {
+             .unwrap_or_else(std::sync::PoisonError::into_inner) =
+             horizon_client::mobs::villager_hats::VillagerHats::load(&root);
+         horizon_client::ui::load_metadata(&root);
+-        lang::set(lang::Language::load(&[&root], &lang::code()));
++        lang::set(horizon_client::studio_art::language(&[&root], &lang::code()));
+         self.refresh_remote_language();
+         self.audio.reload(&root);
+         self.clear_lod();
+diff --git a/crates/horizon-client/src/game/perspective.rs b/crates/horizon-client/src/game/perspective.rs
+index 9eb5633..1c50cb1 100644
+--- a/crates/horizon-client/src/game/perspective.rs
++++ b/crates/horizon-client/src/game/perspective.rs
+@@ -474,6 +474,7 @@ impl Game<'_> {
+             &self.player_armor_layers(),
+             out,
+         );
++        self.visual_hat(m, camera, alpha as f32, packed, out);
+         self.player_elytra_geometry(
+             m,
+             self.armor[1].as_ref().map(|s| &*s.item),
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 936292b..ce4d379 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -409,6 +409,9 @@ impl Game<'_> {
+         self.creatures.projectiles.clear();
+         self.dropped.clear();
+         self.particles.clear();
++        self.visual_menu.studio.clear();
++        self.visual_menu.nav.reset();
++        if cfg!(feature="visual-client")&&address!="local"{self.visual_menu.nav.bind(true,address,name);}
+         self.pickups.clear();
+         self.orbs.clear();
+         self.falling.clear();
+@@ -572,6 +575,8 @@ impl Game<'_> {
+         self.clear_remote_projectiles();
+         self.dropped.clear();
+         self.particles.clear();
++        self.visual_menu.studio.clear();
++        self.visual_menu.nav.reset();
+         self.pickups.clear();
+         self.score.board = Default::default();
+         self.tab_list = Default::default();
+@@ -1039,6 +1044,7 @@ impl Game<'_> {
+         r.predictions.clear();
+         self.set_mode_id(spawn.game_type);
+         self.dim = Dim::from_id(&spawn.dimension);
++        if cfg!(feature="visual-client"){self.visual_menu.nav.dimension(&spawn.dimension);}
+         // ClientPacketListener.handleLogin / handleRespawn: the server's
+         // Player.getLastDeathLocation, for the recovery compass.
+         self.level.last_death = spawn
+@@ -1071,6 +1077,7 @@ impl Game<'_> {
+             self.clear_remote_projectiles();
+             self.dropped.clear();
+             self.particles.clear();
++            self.visual_menu.studio.clear();
+             self.pickups.clear();
+             if let Some(r) = self.remote.as_mut() {
+                 r.entities.clear();
+@@ -1111,6 +1118,18 @@ impl Game<'_> {
+             (x - r.chunk_center.0).abs() <= range && (z - r.chunk_center.1).abs() <= range
+         })
+     }
++    // Summarize only real, unloaded server columns. No synthetic world generation,
++    // extra chunk requests, entities or disk cache. Bound the outstanding Arc queue
++    // so a teleport cannot pin an entire second view in memory.
++    fn visual_remember_chunk(&mut self, chunk: &Arc<horizon_client::chunk::Chunk>) {
++        if cfg!(feature = "visual-client") && self.integrated.is_none()
++            && let Some(lod) = &mut self.lod
++            && lod.observing() < 64
++        {
++            lod.observe(chunk.clone(), self.res.facts());
++        }
++    }
++
+     /// The columns a moved or resized storage no longer holds.
+     fn drop_remote_chunks_out_of_range(&mut self) {
+         let gone: horizon_client::fast_hash::FxHashSet<(i32, i32)> = self
+@@ -1125,7 +1144,10 @@ impl Game<'_> {
+         }
+         let mut freed = Vec::with_capacity(gone.len());
+         for &(x, z) in &gone {
+-            freed.extend(self.streaming.forget(&mut self.world, x, z));
++            if let Some(chunk) = self.streaming.forget(&mut self.world, x, z) {
++                self.visual_remember_chunk(&chunk);
++                freed.push(chunk);
++            }
+         }
+         if let Some(renderer) = self.renderer.as_mut() {
+             renderer.remove_columns(gone.iter().copied());
+@@ -1737,7 +1759,7 @@ impl Game<'_> {
+                     r.show_death_screen = p.show_death_screen;
+                 }
+                 self.streaming.radius =
+-                    self.settings.render_distance.min(p.chunk_radius + 1).max(2);
++                    self.settings.render_distance.min(p.chunk_radius.saturating_add(1)).max(2);
+                 self.enter_remote_dimension(&p.spawn, false);
+                 let view = client_view_distance(self.settings.render_distance);
+                 if let Some(r) = self.remote.as_mut() {
+@@ -1779,7 +1801,9 @@ impl Game<'_> {
+             C::LightUpdate(p) => self.remote_light_update(&p),
+             C::ForgetLevelChunk(p) => {
+                 let [x, z] = p.pos;
+-                self.streaming.forget(&mut self.world, x, z);
++                if let Some(chunk) = self.streaming.forget(&mut self.world, x, z) {
++                    self.visual_remember_chunk(&chunk);
++                }
+                 self.world
+                     .block_entities
+                     .retain(|k, _| (k.0 >> 4, k.2 >> 4) != (x, z));
+@@ -2285,6 +2309,8 @@ impl Game<'_> {
+             // This player's own hurt tilt and flash come from the server too
+             // (sent to the player itself): its own moves never hurt it.
+             C::DamageEvent(p) => {
++                let ours = self.remote.as_ref().is_some_and(|r| r.entity_id != p.id && p.cause == Some(r.entity_id));
++                self.visual_hit(p.id, ours);
+                 if self.remote.as_ref().is_some_and(|r| r.entity_id == p.id) {
+                     if let Some(pl) = self.player.as_mut() {
+                         pl.health.animate_hurt();
+@@ -2344,6 +2370,7 @@ impl Game<'_> {
+                     horizon_client::mobs::aquatic::squid_cycle_event(m);
+                 }
+                 // EntityEvent.DEATH: start the death animation.
++                if p.event == 3 { self.visual_death(p.id); }
+                 if p.event == 3
+                     && let Some(m) = self.mobs.iter_mut().find(|m| m.id == p.id as u32)
+                 {
+@@ -2731,6 +2758,7 @@ impl Game<'_> {
+                 // The component as sent, translated in the client's own
+                 // language. ChatListener.handleOverlay for the action bar.
+                 let text = remote_text(&p.content);
++                if !p.overlay && self.visual_menu.nav.listening(){self.visual_menu.nav.response(&text.plain());}
+                 if p.overlay {
+                     self.titles.set_overlay(text, false);
+                 } else {
+@@ -2887,7 +2915,7 @@ impl Game<'_> {
+             },
+             C::SetPlayerTeam(p) => self.remote_team(p),
+             C::SetChunkCacheRadius(p) => {
+-                self.streaming.radius = self.settings.render_distance.min(p.distance + 1).max(2);
++                self.streaming.radius = self.settings.render_distance.min(p.distance.saturating_add(1)).max(2);
+                 if let Some(r) = self.remote.as_mut() {
+                     r.view_distance = p.distance;
+                 }
+@@ -5454,6 +5482,7 @@ impl Game<'_> {
+             return;
+         }
+         if let Some(command) = message.strip_prefix('/') {
++            self.visual_menu.nav.command(command);
+             self.send(S::ChatCommand(play::ChatCommand {
+                 command: command.to_owned(),
+             }));
+diff --git a/crates/horizon-client/src/game/screens.rs b/crates/horizon-client/src/game/screens.rs
+index 200a0e6..f1ba9ed 100644
+--- a/crates/horizon-client/src/game/screens.rs
++++ b/crates/horizon-client/src/game/screens.rs
+@@ -86,6 +86,10 @@ fn pause_buttons(
+             true,
+         ),
+     ]);
++    if cfg!(feature="visual-client"){
++        v.push((x0+4.,y0+98.,98.,"visual.menu",12,true));
++        v.push((x0+110.,y0+98.,98.,"gui.friends.open",10,true));
++    }
+     v
+ }
+ 
+@@ -139,6 +143,14 @@ impl Game<'_> {
+         let (w, h) = (batch.width, batch.height);
+         ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+         let title = Text::translate("menu.game", &[]);
++        let links = !self.server_links().is_empty();
++        if cfg!(feature="visual-client"){
++            let hgt=if links{190.}else{166.};
++            let y=((h-hgt)*0.25).floor();
++            let mut canvas=horizon_client::studio_art::Canvas{b:batch,a:atlas,ox:0.,oy:0.,k:1.};
++            canvas.panel(w/2.-112.,y+17.,224.,hgt-7.,7.,0xf71d1314);
++            horizon_client::studio_art::heading(batch,atlas,&title.plain(),y+29.);
++        }else{
+         let tw = atlas.font.width_text(&title);
+         batch.text_styled(
+             atlas,
+@@ -148,9 +160,10 @@ impl Game<'_> {
+             u32::MAX,
+             true,
+         );
+-        let links = !self.server_links().is_empty();
++        }
+         let mut tooltip = None;
+         for (x, y, bw, key, id, active) in pause_buttons(w, h, self.external_server(), links) {
++            let active=active&&(id!=10||friends);
+             let hover = active && ui::hovered(self.cursor, x, y, bw, 20.0);
+             ui::button(
+                 batch,
+@@ -169,6 +182,7 @@ impl Game<'_> {
+             }
+         }
+         for (i, (x, y, sprite)) in pause_icons(w, h, links).into_iter().enumerate() {
++            if cfg!(feature="visual-client"){continue;}
+             let active = i == FRIENDS_ICON && friends;
+             let hover = ui::hovered(self.cursor, x, y, 20.0, 20.0);
+             // The icon has no label: name it for controller focus and the
+@@ -223,10 +237,10 @@ impl Game<'_> {
+         let friends = pause_icons(w, h, links)[FRIENDS_ICON];
+         let hit = pause_buttons(w, h, self.external_server(), links)
+             .into_iter()
+-            .find(|b| b.5 && ui::hovered(self.cursor, b.0, b.1, b.2, 20.0))
++            .find(|b| b.5 && (b.4!=10 || self.friends_view().shown) && ui::hovered(self.cursor, b.0, b.1, b.2, 20.0))
+             .map(|b| b.4)
+             .or_else(|| {
+-                (self.friends_view().shown
++                (!cfg!(feature="visual-client") && self.friends_view().shown
+                     && ui::hovered(self.cursor, friends.0, friends.1, 20.0, 20.0))
+                 .then_some(10)
+             });
+@@ -240,6 +254,7 @@ impl Game<'_> {
+             Some(4) => self.open_advancements(true),
+             Some(9) => self.open_world_options(),
+             Some(10) => self.screen = Screen::Friends,
++            Some(12)=>{self.visual_shift();}
+             // DialogConnectionAccess.openDialog(Dialogs.SERVER_LINKS).
+             Some(11) => {
+                 self.links_ui.scroll = 0.0;
+diff --git a/crates/horizon-client/src/game/startup_menu.rs b/crates/horizon-client/src/game/startup_menu.rs
+index fdeb726..e68583e 100644
+--- a/crates/horizon-client/src/game/startup_menu.rs
++++ b/crates/horizon-client/src/game/startup_menu.rs
+@@ -65,7 +65,7 @@ impl StartupMenu {
+ 
+     pub(super) fn set_root(&mut self, root: PathBuf, settings: &Settings) {
+         horizon_client::ui::load_metadata(&root);
+-        horizon_client::lang::set(horizon_client::lang::Language::load(
++        horizon_client::lang::set(horizon_client::studio_art::language(
+             &[&root],
+             &settings.language,
+         ));
+@@ -346,7 +346,7 @@ impl Loading {
+                     self.save_menu_settings();
+                 }
+                 Event::Language(code) => {
+-                    horizon_client::lang::set(horizon_client::lang::Language::load(
++                    horizon_client::lang::set(horizon_client::studio_art::language(
+                         &[&self.menu.root],
+                         &code,
+                     ));
+diff --git a/crates/horizon-client/src/game/studio.rs b/crates/horizon-client/src/game/studio.rs
+new file mode 100644
+index 0000000..8180232
+--- /dev/null
++++ b/crates/horizon-client/src/game/studio.rs
+@@ -0,0 +1,559 @@
++//! Local presentation only. The same catalogue drives the launcher, Rust and Fabric.
++use super::Game;
++use glam::{Mat4, Vec3};
++use horizon_client::{
++    hud::{HudAtlas, HudBatch, rgba},
++    mesher::Vertex,
++    mobs::Mob,
++    studio_art::{duration, sample},
++};
++use serde::Deserialize;
++use std::{sync::LazyLock, time::Instant};
++
++type Label = [String; 3];
++#[derive(Deserialize)]
++pub(super) struct Item {
++    key: String,
++    pub name: Label,
++    pub min: i32,
++    pub max: i32,
++    pub step: i32,
++    pub initial: i32,
++    unit: String,
++    pub labels: Vec<Label>,
++}
++impl Item {
++    pub fn format(&self, n: i32, lang: usize) -> String {
++        if let Some(label) = self.labels.get((n - self.min) as usize) {
++            label[lang].clone()
++        } else {
++            format!("{n}{}", self.unit)
++        }
++    }
++    fn bump(&self, n: i32, dir: i32) -> i32 {
++        if dir == 0 {
++            return self.initial;
++        }
++        let new = n + dir * self.step;
++        if !self.labels.is_empty() {
++            if new > self.max {
++                return self.min;
++            }
++            if new < self.min {
++                return self.max;
++            }
++        }
++        new.clamp(self.min, self.max)
++    }
++}
++#[derive(Deserialize)]
++pub(super) struct Preset {
++    pub name: Label,
++    pub values: [i32; 6],
++}
++#[derive(Deserialize)]
++pub(super) struct Page {
++    pub title: Label,
++    pub items: Vec<Item>,
++    pub presets: Vec<Preset>,
++}
++pub(super) static PAGES: LazyLock<Vec<Page>> = LazyLock::new(|| {
++    #[cfg(feature = "visual-client")]
++    return serde_json::from_str(include_str!(env!("VISUAL_STUDIO_CATALOG")))
++        .expect("bundled Visual catalogue");
++    #[cfg(not(feature = "visual-client"))]
++    Vec::new()
++});
++pub(super) fn language(s: &str) -> usize {
++    if s.starts_with("de") {
++        0
++    } else if s.starts_with("ru") {
++        2
++    } else {
++        1
++    }
++}
++
++pub(super) const PALETTE: [[u8; 3]; 5] = [
++    [80, 253, 202],
++    [255, 186, 63],
++    [181, 137, 255],
++    [255, 104, 144],
++    [108, 214, 255],
++];
++const SOUNDS: [&str; 4] = [
++    "visualsfabric:studio.crystal",
++    "visualsfabric:studio.bell",
++    "visualsfabric:studio.chime",
++    "visualsfabric:studio.click",
++];
++#[derive(Default)]
++pub(super) struct Studio {
++    // Style, weapon and feedback, six controls per page, in studio-catalog order.
++    pub values: [[i32; 6]; 5],
++    recent: Vec<(i32, u32, [f64; 3])>,
++    bursts: Vec<Burst>,
++    last_pos: Option<([f64; 3], bool)>,
++    marker: Option<(Instant, bool)>,
++}
++struct Burst {
++    at: [f64; 3],
++    effect: i32,
++    age: u32,
++}
++impl Studio {
++    pub fn load(v: &serde_json::Value) -> Self {
++        let mut s = Self::default();
++        for (page, row) in PAGES.iter().skip(1).zip(&mut s.values) {
++            for (item, n) in page.items.iter().zip(row) {
++                *n = v[&item.key]
++                    .as_i64()
++                    .filter(|v| (item.min as i64..=item.max as i64).contains(v))
++                    .map(|v| v as i32)
++                    .unwrap_or(item.initial);
++            }
++        }
++        s
++    }
++    pub fn write(&self, v: &mut serde_json::Value) {
++        for (page, row) in PAGES.iter().skip(1).zip(&self.values) {
++            for (item, n) in page.items.iter().zip(row) {
++                v[&item.key] = (*n).into();
++            }
++        }
++    }
++    pub fn adjust(&mut self, page: usize, i: usize, dir: i32) {
++        let row = &mut self.values[page - 1];
++        if i < 6 {
++            row[i] = PAGES[page].items[i].bump(row[i], dir);
++        } else if let Some(preset) = PAGES[page].presets.get(i - 6) {
++            *row = preset.values;
++        }
++    }
++    pub fn clear(&mut self) {
++        self.last_pos = None;
++        self.marker = None;
++        self.bursts.clear();
++        self.recent.clear();
++    }
++    pub fn weapon(&self, left: bool, attack: f32) -> Mat4 {
++        let [angle, size, x, y, tilt, swing] = self.values[1];
++        let k = if left { -1.0 } else { 1.0 };
++        let swing_phase = (attack.clamp(0., 1.) * std::f32::consts::PI).sin();
++        let (roll, pitch, z) = match swing {
++            1 => (360. * attack, 0., 0.),
++            2 => (-52. * swing_phase, 12. * swing_phase, 0.),
++            3 => (8. * swing_phase, -30. * swing_phase, -0.27 * swing_phase),
++            _ => (0., 0., 0.),
++        };
++        Mat4::from_translation(Vec3::new(k * x as f32 / 100., y as f32 / 100., z))
++            * Mat4::from_rotation_z((k * (angle as f32 + roll)).to_radians())
++            * Mat4::from_rotation_x((tilt as f32 + pitch).to_radians())
++            * Mat4::from_scale(Vec3::splat(size as f32 / 100.))
++    }
++    pub fn marker_visible(&self) -> bool {
++        self.values[2][5] != 0
++            && self
++                .marker
++                .is_some_and(|(t, _)| t.elapsed().as_millis() < 480)
++    }
++    pub fn draw_marker(&self, b: &mut HudBatch, a: &HudAtlas) {
++        let Some((t, kill)) = self.marker else {
++            return;
++        };
++        let k = t.elapsed().as_secs_f32() / if kill { 0.48 } else { 0.27 };
++        if k >= 1. || self.values[2][5] == 0 {
++            return;
++        }
++        let [r, g, blue] = if kill {
++            [255, 182, 71]
++        } else {
++            PALETTE[self.values[0][2] as usize]
++        };
++        let ink = rgba(r, g, blue, (255. * (1. - k)) as u8);
++        let x = (b.width * 0.5).floor();
++        let y = (b.height * 0.5).floor();
++        let radius = 6. + k.sqrt() * if kill { 11. } else { 6. };
++        let mut dot = |dx: f32, dy: f32| {
++            b.fill(a, (x + dx).round(), (y + dy).round(), 1.5, 1.5, ink);
++        };
++        if self.values[2][5] == 2 {
++            for j in 0..32 {
++                let (s, c) = (j as f32 * std::f32::consts::TAU / 32.).sin_cos();
++                dot(c * radius, s * radius);
++            }
++        } else {
++            for dx in [-1., 1.] {
++                for dy in [-1., 1.] {
++                    if self.values[2][5] == 1 {
++                        for j in 0..4 {
++                            let r = radius + j as f32;
++                            dot(dx * r, dy * r);
++                        }
++                    } else {
++                        for j in 0..=radius as i32 {
++                            dot(dx * j as f32, dy * (radius - j as f32));
++                        }
++                    }
++                }
++            }
++        }
++    }
++    fn queue(&mut self, at: [f64; 3], effect: i32) {
++        if effect == 0 {
++            return;
++        }
++        if self.bursts.len() >= 48 {
++            let at = self.bursts.iter().position(|b| b.effect > 6);
++            if at.is_none() && effect > 6 {
++                return;
++            }
++            self.bursts.remove(at.unwrap_or(0));
++        }
++        self.bursts.push(Burst { at, effect, age: 0 });
++    }
++    fn record(&mut self, id: i32, tick: u32, at: Option<[f64; 3]>) {
++        self.recent
++            .retain(|(victim, when, _)| *victim != id && tick.wrapping_sub(*when) <= 20);
++        if let Some(pos) = at {
++            if self.recent.len() >= 32 {
++                self.recent.remove(0);
++            }
++            self.recent.push((id, tick, pos));
++        }
++    }
++    fn take_kill(&mut self, id: i32, tick: u32) -> Option<[f64; 3]> {
++        let i = self
++            .recent
++            .iter()
++            .position(|(victim, _, _)| *victim == id)?;
++        let (_, when, at) = self.recent.swap_remove(i);
++        (tick.wrapping_sub(when) <= 20).then_some(at)
++    }
++}
++impl Game<'_> {
++    pub(super) fn visual_sound(&mut self, which: i32) {
++        let volume = self.visual_menu.studio.values[2][4];
++        if volume > 0
++            && let Some(&name) = SOUNDS.get((which - 1) as usize)
++        {
++            self.audio
++                .play_unshared(name, None, volume as f32 / 100., 1.0);
++        }
++    }
++    pub(super) fn visual_hit(&mut self, id: i32, ours: bool) {
++        if !cfg!(feature = "visual-client") {
++            return;
++        }
++        let settings = self.visual_menu.studio.values[2];
++        if !ours || settings == [0, 0, 0, 0, settings[4], 0] {
++            self.visual_menu.studio.record(id, self.ticks as u32, None);
++            return;
++        }
++        let Some(m) = self.mobs.iter().find(|m| m.id == id as u32) else {
++            return;
++        };
++        let at = [
++            m.position.x,
++            m.position.y + m.height() as f64 * 0.53,
++            m.position.z,
++        ];
++        self.visual_menu
++            .studio
++            .record(id, self.ticks as u32, Some(at));
++        self.visual_feedback(at, false);
++    }
++    pub(super) fn visual_death(&mut self, id: i32) {
++        if !cfg!(feature = "visual-client") {
++            return;
++        }
++        if let Some(at) = self.visual_menu.studio.take_kill(id, self.ticks as u32) {
++            self.visual_feedback(at, true);
++        }
++    }
++    pub(super) fn visual_feedback(&mut self, at: [f64; 3], kill: bool) {
++        let m = &mut self.visual_menu.studio;
++        let [hit, death, hit_sound, kill_sound, _, marker] = m.values[2];
++        if marker != 0 {
++            m.marker = Some((Instant::now(), kill));
++        }
++        m.queue(
++            at,
++            if kill {
++                if death > 0 { death + 3 } else { 0 }
++            } else {
++                hit
++            },
++        );
++        self.visual_sound(if kill { kill_sound } else { hit_sound });
++    }
++    pub(super) fn visual_preview(&mut self, kill: bool) {
++        if let Some(p) = &self.player {
++            let (s, c) = (self.yaw as f64).to_radians().sin_cos();
++            let at = [
++                p.position.x - s * 3.2,
++                p.position.y
++                    + if kill && self.visual_menu.studio.values[2][1] == 2 {
++                        1.0
++                    } else {
++                        1.54
++                    },
++                p.position.z + c * 3.2,
++            ];
++            self.visual_feedback(at, kill);
++        }
++    }
++    pub(super) fn visual_tick(&mut self) {
++        if !cfg!(feature = "visual-client") {
++            return;
++        }
++        self.nav_tick();
++        let m = &mut self.visual_menu.studio;
++        let [_, trail, _, density, aura, steps] = m.values[0];
++        let Some(pl) = self.player.as_ref() else {
++            m.clear();
++            return;
++        };
++        if trail == 0 && aura == 0 && steps == 0 && m.bursts.is_empty() {
++            m.last_pos = None;
++            return;
++        }
++        m.bursts.retain_mut(|b| {
++            b.age += 1;
++            b.age < duration(b.effect)
++        });
++        let ticks = self.ticks as u32;
++        let (x, y, z) = (pl.position.x, pl.position.y, pl.position.z);
++        let grounded = pl.ground.on_ground;
++        let prev = m.last_pos.replace(([x, y, z], grounded));
++        if let Some(([px, py, pz], ground)) = prev {
++            let dx = x - px;
++            let dz = z - pz;
++            let d2 = dx * dx + dz * dz;
++            if steps == 4 && ground && !grounded && y - py > 0.08 && y - py < 1. && d2 < 4. {
++                m.queue([px, py + 0.045, pz], 17);
++            }
++            if d2 > 0.0004 && d2 < 9.0 && (y - py).abs() < 2. {
++                if trail != 0 && (density != 1 || ticks % 2 == 0) {
++                    let side = if ticks % 2 == 0 { 0.106 } else { -0.106 } / d2.sqrt();
++                    m.queue([px + dz * side, py + 0.10, pz - dx * side], 6 + trail);
++                    if density == 3 {
++                        m.queue(
++                            [
++                                px + dx * 0.5 - dz * side,
++                                py + 0.16,
++                                pz + dz * 0.5 + dx * side,
++                            ],
++                            6 + trail,
++                        );
++                    }
++                }
++                if grounded && ticks % 6 == 0 && (1..=3).contains(&steps) {
++                    m.queue([px, py + 0.027, pz], 13 + steps);
++                }
++            }
++        }
++    }
++
++    pub(super) fn visual_geometry(&self, camera: glam::DVec3, alpha: f32, out: &mut Vec<Vertex>) {
++        if cfg!(feature = "visual-client") {
++            self.draw_nav_world(camera, out);
++        }
++        let s = &self.visual_menu.studio;
++        let aura = s.values[0][4];
++        if !cfg!(feature = "visual-client")
++            || (s.bursts.is_empty() && (aura == 0 || self.camera_type.first_person()))
++        {
++            return;
++        }
++        let Some(r) = self.gui.atlas.sprites.get("horizon/white") else {
++            return;
++        };
++        let uv = [(r.u0 + r.u1) * 0.5, (r.v0 + r.v1) * 0.5];
++        let tint = PALETTE[s.values[0][2] as usize];
++        let angle = std::f32::consts::PI - self.yaw.to_radians();
++        let rot = glam::Quat::from_rotation_y(angle);
++        let mut draw = |pos: glam::DVec3, id: i32, t: f32| {
++            let delta = (pos - camera).as_vec3();
++            if delta.length_squared() > 64. * 64. {
++                return;
++            }
++            sample(id, t, tint, |quad, color| {
++                for p in quad {
++                    out.push(Vertex {
++                        pos: (delta + rot * Vec3::from_array(p)).to_array(),
++                        uv,
++                        layer: horizon_client::gfx::TRANSLUCENT_PARTICLE_OVERLAY,
++                        color,
++                        light: 0x00f000f0,
++                        normal: [0; 4],
++                        glint_uv: [0.; 2],
++                    });
++                }
++            });
++        };
++        for b in &s.bursts {
++            draw(
++                glam::DVec3::from_array(b.at),
++                b.effect,
++                b.age as f32 + alpha,
++            );
++        }
++        if aura != 0
++            && !self.camera_type.first_person()
++            && let Some(p) = self.player.as_ref()
++        {
++            draw(
++                glam::DVec3::new(p.position.x, p.position.y, p.position.z),
++                10 + aura,
++                (self.ticks % 60) as f32 + alpha,
++            );
++        }
++    }
++
++    pub(super) fn visual_hat(
++        &self,
++        m: &Mob,
++        camera: glam::DVec3,
++        alpha: f32,
++        light: u32,
++        out: &mut Vec<Vertex>,
++    ) {
++        let hat = self.visual_menu.studio.values[0][0];
++        if !cfg!(feature = "visual-client") || hat == 0 {
++            return;
++        }
++        let Some(head) = horizon_client::mobs::render::part_transform(
++            m,
++            alpha,
++            camera,
++            self.res.mob_data(),
++            "head",
++        ) else {
++            return;
++        };
++        let r = self.gui.atlas.sprites["horizon/white"];
++        let uv = [(r.u0 + r.u1) * 0.5, (r.v0 + r.v1) * 0.5];
++        let (straw, edge, ribbon) = match hat {
++            2 => ([52, 48, 99], [132, 117, 216], [112, 249, 230]),
++            3 => ([255, 177, 200], [255, 224, 175], [199, 38, 91]),
++            _ => ([233, 169, 74], [255, 219, 135], [199, 35, 42]),
++        };
++        let mut quad = |points: [Vec3; 4], rgb: [u8; 3], shade: f32| {
++            let [rr, gg, bb] = rgb.map(|c| (c as f32 * shade) as u8);
++            for p in points {
++                out.push(Vertex {
++                    pos: head.transform_point3(p).to_array(),
++                    uv,
++                    layer: 0,
++                    color: rgba(rr, gg, bb, 255),
++                    light,
++                    normal: [0; 4],
++                    glint_uv: [0.; 2],
++                });
++            }
++        };
++        let at = |i: usize, r: f32, h: f32| {
++            let (s, c) = (i as f32 * std::f32::consts::TAU / 24.).sin_cos();
++            Vec3::new(r * c, -h, r * s)
++        };
++        for i in 0..24 {
++            for (r1, h1, r2, h2, color) in [
++                (0., 0.94, 0.12, 0.875, edge),
++                (0.12, 0.875, 0.26, 0.77, straw),
++                (0.26, 0.77, 0.31, 0.735, ribbon),
++                (0.31, 0.735, 0.62, 0.515, straw),
++                (0.62, 0.515, 0.625, 0.483, edge),
++                (0.625, 0.483, 0.36, 0.49, straw),
++            ] {
++                let shade = if h2 < 0.5 && r2 < 0.4 {
++                    0.52
++                } else {
++                    0.87 + 0.07 * (i as f32 * 0.262).cos() + 0.055 * (i % 2) as f32
++                };
++                quad(
++                    [
++                        at(i, r1, h1),
++                        at(i + 1, r1, h1),
++                        at(i + 1, r2, h2),
++                        at(i, r2, h2),
++                    ],
++                    color,
++                    shade,
++                );
++            }
++        }
++        let sway = (m.age as f32 * 0.15 + alpha * 0.15).sin() * 0.044;
++        for (h, y, w, color) in [
++            (-0.49, -0.23, 0.012, ribbon),
++            (-0.23, -0.19, 0.032, edge),
++            (-0.19, -0.055, 0.025, ribbon),
++        ] {
++            let at = |d: f32, y: f32| Vec3::new(0.52 + d, y, 0.22 + sway * (y + 0.49) * 2.);
++            quad([at(-w, h), at(w, h), at(w, y), at(-w, y)], color, 1.);
++        }
++    }
++}
++
++#[cfg(all(test, feature = "visual-client"))]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_catalog_roundtrip_and_bounds() {
++        let mut v = serde_json::json!({"custom":true,"swordSize":7777,"studioHat":1});
++        let mut s = Studio::load(&v);
++        assert_eq!(PAGES.len(), 6);
++        assert_eq!(s.values[0][0], 1);
++        assert_eq!(s.values[1][1], 100);
++        assert_eq!(s.weapon(false, 0.), Mat4::IDENTITY);
++        for page in 1..PAGES.len() {
++            let p = &PAGES[page];
++            assert_eq!(p.items.len(), 6);
++            assert_eq!(p.presets.len(), 3);
++            for (i, item) in p.items.iter().enumerate() {
++                for dir in [-1, 1, 0] {
++                    for _ in 0..100 {
++                        s.adjust(page, i, dir);
++                        assert!((item.min..=item.max).contains(&s.values[page - 1][i]));
++                    }
++                }
++                for l in 0..3 {
++                    assert!(!item.format(item.initial, l).is_empty());
++                }
++            }
++            s.adjust(page, 6, 1);
++        }
++        assert_ne!(s.weapon(false, 0.5), Mat4::IDENTITY);
++        s.write(&mut v);
++        assert_eq!(v["custom"], true);
++        assert_eq!(s.values, Studio::load(&v).values);
++    }
++    #[test]
++    fn visual_death_requires_our_recent_hit_once() {
++        let mut s = Studio::default();
++        s.record(2, 1, Some([0.; 3]));
++        s.record(2, 2, None);
++        assert_eq!(s.take_kill(2, 3), None);
++        s.record(2, 3, Some([0.; 3]));
++        assert_eq!(s.take_kill(2, 24), None);
++        for i in 0..100 {
++            s.record(i, 25, Some([1.; 3]));
++            s.queue([0.; 3], 1);
++        }
++        assert_eq!(s.recent.len(), 32);
++        assert_eq!(s.bursts.len(), 48);
++        // Movement must yield to combat when the shared budget is full.
++        s.queue([1.; 3], 7);
++        assert!(s.bursts.iter().all(|b| b.effect == 1));
++        s.bursts[24].effect = 8;
++        s.queue([2.; 3], 5);
++        assert_eq!(s.bursts.len(), 48);
++        assert_eq!(s.bursts.last().unwrap().effect, 5);
++        assert!(s.bursts.iter().all(|b| b.effect != 8));
++        assert_eq!(s.take_kill(99, 25), Some([1.; 3]));
++        assert_eq!(s.take_kill(99, 26), None);
++        s.clear();
++        assert_eq!(s.take_kill(98, 26), None);
++        assert!(s.bursts.is_empty());
++    }
++}
+diff --git a/crates/horizon-client/src/game/visual.rs b/crates/horizon-client/src/game/visual.rs
+new file mode 100644
+index 0000000..e9a5d80
+--- /dev/null
++++ b/crates/horizon-client/src/game/visual.rs
+@@ -0,0 +1,1213 @@
++//! Visual's local HUD and quick controls. No input synthesis, gameplay or packet hooks.
++use super::{Game, Screen};
++use horizon_client::{
++    extras::Corner,
++    extras_hud::Corners,
++    hud::{HudAtlas, HudBatch},
++    options_ui::Page,
++};
++use serde_json::{Value, json};
++use winit::keyboard::KeyCode;
++
++const MINT: u32 = 0xffc8ef68;
++const WHITE: u32 = 0xfffff5f0;
++const BASE: u32 = 0xf220140d;
++const NAMES: [&str; 6] = ["fps", "cps", "keystrokes", "coords", "zoom", "crosshair"];
++const PRESETS: [[bool; 6]; 3] = [
++    [true, true, true, false, true, true],
++    [true, false, false, true, true, false],
++    [false, false, false, false, true, false],
++];
++const FAR: &[u32] = &[
++    0, 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 10_000, 100_000, 1_000_000,
++    3_750_000,
++];
++
++#[derive(Default)]
++pub(super) struct VisualMenu {
++    pub(super) previous: Option<Screen>,
++    pub(super) flags: [bool; 6],
++    pub(super) page: usize,
++    pub(super) studio: super::studio::Studio,
++    pub(super) nav: super::navigation::Navigation,
++    style: u8,
++    color: u32,
++    focus: usize,
++    keyboard: bool,
++    failed: bool,
++    drag: Option<usize>,
++    started: Option<std::time::Instant>,
++    audition: Option<(std::time::Instant, bool)>,
++}
++
++impl VisualMenu {
++    pub(super) fn load() -> Self {
++        let path = "visual-tools.json";
++        let input = if cfg!(feature = "visual-client") {
++            std::fs::read_to_string(path)
++                .ok()
++                .and_then(|s| serde_json::from_str(&s).ok())
++        } else {
++            None
++        };
++        Self::from_value(input.unwrap_or(Value::Null))
++    }
++    fn from_value(v: Value) -> Self {
++        let mut flags = PRESETS[2];
++        for (i, key) in NAMES.iter().enumerate() {
++            if let Some(b) = v[*key].as_bool() {
++                flags[i] = b;
++            }
++        }
++        Self {
++            flags,
++            studio: super::studio::Studio::load(&v),
++            style: v["crosshairStyle"].as_u64().unwrap_or(0).min(2) as u8,
++            color: v["crosshairColor"]
++                .as_u64()
++                .filter(|n| *n <= 0xffffff)
++                .unwrap_or(0x22d3ee) as u32,
++            ..Default::default()
++        }
++    }
++    pub(super) fn save(&mut self) {
++        let mut v = match std::fs::read_to_string("visual-tools.json") {
++            Ok(data) => match serde_json::from_str(&data) {
++                Ok(v @ Value::Object(_)) => v,
++                _ => {
++                    self.failed = true;
++                    return;
++                }
++            },
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
++            Err(_) => {
++                self.failed = true;
++                return;
++            }
++        };
++        v["crosshairStyle"] = json!(self.style);
++        v["crosshairColor"] = json!(self.color);
++        self.studio.write(&mut v);
++        for (i, key) in NAMES.iter().enumerate() {
++            v[*key] = json!(self.flags[i]);
++        }
++        let tmp = format!("visual-tools.{}.tmp", std::process::id());
++        self.failed = std::fs::write(&tmp, v.to_string())
++            .and_then(|_| std::fs::rename(&tmp, "visual-tools.json"))
++            .is_err();
++        if self.failed {
++            let _ = std::fs::remove_file(&tmp);
++        }
++    }
++    pub(super) fn hud(&self) -> bool {
++        cfg!(feature = "visual-client")
++            && (self.flags[..4].iter().any(|&v| v)
++                || self.studio.marker_visible()
++                || self.nav.visible(&self.studio.values))
++    }
++}
++
++#[derive(Copy, Clone)]
++struct Rect(f32, f32, f32, f32);
++impl Rect {
++    fn has(self, p: (f32, f32)) -> bool {
++        p.0 >= self.0 && p.0 < self.0 + self.2 && p.1 >= self.1 && p.1 < self.1 + self.3
++    }
++    fn box_at(self, b: &mut HudBatch, a: &HudAtlas, color: u32) {
++        let Rect(x, y, w, h) = self;
++        b.fill(a, x + 2., y, w - 4., 1., color);
++        b.fill(a, x + 1., y + 1., w - 2., 1., color);
++        b.fill(a, x, y + 2., w, h - 4., color);
++        b.fill(a, x + 1., y + h - 2., w - 2., 1., color);
++        b.fill(a, x + 2., y + h - 1., w - 4., 1., color);
++    }
++    fn label(self, b: &mut HudBatch, a: &HudAtlas, text: &str, c: u32) {
++        b.text(
++            a,
++            text,
++            (self.0 + (self.2 - a.font.width(text)) / 2.).floor(),
++            (self.1 + (self.3 - 8.) / 2.).floor(),
++            c,
++            false,
++        );
++    }
++}
++
++struct Layout {
++    frame: Rect,
++    k: f32,
++    buttons: [Rect; 23],
++}
++impl Layout {
++    fn new((width, height): (f32, f32)) -> Self {
++        let k = (width / 1350.).min(height / 852.);
++        let x = (width - 1008. * k) * 0.5;
++        let y = (height - 612. * k) * 0.5;
++        // Compute shared edges in the same order. Separately scaling the
++        // width or height can make a boundary select the adjacent row.
++        let area = |l: f32, t: f32, w: f32, h: f32| {
++            let left = x + l * k;
++            let top = y + t * k;
++            Rect(left, top, (x + (l + w) * k) - left, (y + (t + h) * k) - top)
++        };
++        let mut buttons = [Rect(0., 0., 0., 0.); 23];
++        for i in 0..6 {
++            buttons[i] = area(22., 168. + i as f32 * 56., 572., 56.);
++        }
++        for i in 0..3 {
++            buttons[6 + i] = area(206. + i as f32 * 129., 103., 124., 40.);
++        }
++        for i in 0..2 {
++            let l = 30. + i as f32 * 330.;
++            buttons[9 + 2 * i] = area(l, 546., 48., 46.);
++            buttons[10 + 2 * i] = area(l + 264., 546., 48., 46.);
++        }
++        buttons[13] = area(722., 544., 254., 50.);
++        buttons[14] = area(954., -11., 44., 55.);
++        for i in 0..6 {
++            buttons[15 + i] = area(78. + i as f32 * 145., -23., 136., 75.);
++        }
++        buttons[21] = area(632., 438., 172., 50.);
++        buttons[22] = area(804., 438., 172., 50.);
++        Self {
++            frame: area(0., 0., 1008., 612.),
++            k,
++            buttons,
++        }
++    }
++    fn hit(&self, p: (f32, f32)) -> Option<usize> {
++        self.buttons.iter().position(|b| b.has(p))
++    }
++    fn local_x(&self, p: (f32, f32)) -> f32 {
++        (p.0 - self.frame.0) / self.k
++    }
++}
++
++fn next_far(value: u32, up: bool) -> u32 {
++    if up {
++        FAR.iter()
++            .copied()
++            .find(|&n| n > value)
++            .unwrap_or(*FAR.last().unwrap())
++    } else {
++        FAR.iter().rev().copied().find(|&n| n < value).unwrap_or(0)
++    }
++}
++fn tr<'t>(lang: &str, d: &'t str, e: &'t str, r: &'t str) -> &'t str {
++    if lang.starts_with("de") {
++        d
++    } else if lang.starts_with("ru") {
++        r
++    } else {
++        e
++    }
++}
++
++impl Game<'_> {
++    pub(super) fn visual_open(&self) -> bool {
++        self.screen == Screen::Options && self.visual_menu.previous.is_some()
++    }
++    pub(super) fn visual_shift(&mut self) -> bool {
++        if !cfg!(feature = "visual-client")
++            || self.title.is_some()
++            || self.world_loader.is_some()
++            || self.pending_entry.is_some()
++            || self.pending_save.is_some()
++            || self.player.is_none()
++            || self.dialog_open()
++            || self.link_prompt.is_some()
++            || self.server_packs.prompt.is_some()
++        {
++            return false;
++        }
++        if self.visual_open() {
++            self.close_visual_menu();
++            return true;
++        }
++        if !matches!(self.screen, Screen::Playing | Screen::Paused) {
++            return false;
++        }
++        self.visual_menu.previous = Some(self.screen);
++        self.visual_menu.started = Some(std::time::Instant::now());
++        self.visual_menu.audition = None;
++        self.visual_menu.drag = None;
++        self.visual_menu.focus = 0;
++        self.visual_menu.keyboard = false;
++        self.keys.clear();
++        self.physical_keys.clear();
++        self.left = false;
++        self.right = false;
++        self.dragging = false;
++        self.screen = Screen::Options;
++        self.options_from_title = false;
++        self.capture(false);
++        true
++    }
++    fn close_visual_menu(&mut self) {
++        self.visual_release();
++        self.screen = self.visual_menu.previous.take().unwrap_or(Screen::Playing);
++        self.keys.clear();
++        self.physical_keys.clear();
++        self.capture(self.screen == Screen::Playing);
++    }
++    fn visual_choose(&mut self, i: usize, dir: i32) {
++        let page = self.visual_menu.page;
++        match i {
++            0..=8 if page > 0 => {
++                self.visual_menu.studio.adjust(page, i, dir);
++                if (page == 3 && i <= 1) || (page == 2 && i == 5) || i > 5 {
++                    self.visual_menu.audition = Some((std::time::Instant::now(), i != 0));
++                }
++                self.visual_menu.save();
++                if page == 3 && (2..=4).contains(&i) {
++                    let row = self.visual_menu.studio.values[2];
++                    self.visual_sound(if i == 4 { row[2].max(row[3]) } else { row[i] });
++                }
++            }
++            0..=5 => {
++                self.visual_menu.flags[i] ^= true;
++                self.visual_menu.save();
++            }
++            6..=8 => {
++                self.visual_menu.flags = PRESETS[i - 6];
++                self.visual_menu.save();
++            }
++            9..=13 if page == 5 => self.nav_action(i - 9),
++            21 | 22 if page == 5 => self.nav_action(i - 15),
++            21 | 22 if page == 4 => {}
++            9..=12 => {
++                if i < 11 {
++                    self.settings.render_distance =
++                        (self.settings.render_distance + if i == 9 { -1 } else { 1 }).clamp(2, 64);
++                } else {
++                    self.settings.horizon.lod_distance =
++                        next_far(self.settings.horizon.lod_distance, i == 12);
++                }
++                self.apply_settings();
++                self.settings.save(&Self::options_path());
++            }
++            21 | 22 if page == 0 => self.close_visual_menu(),
++            21 | 22 if page == 3 => {
++                self.close_visual_menu();
++                self.visual_preview(i == 22);
++            }
++            21 | 22 => self.visual_menu.audition = Some((std::time::Instant::now(), i == 22)),
++            13 => self.open_options_at(false, Page::Horizon),
++            14 => self.close_visual_menu(),
++            15..=20 => {
++                self.visual_release();
++                self.visual_menu.page = i - 15;
++                self.visual_menu.audition = None;
++                self.visual_menu.focus = 0;
++            }
++            _ => {}
++        }
++    }
++    pub(super) fn visual_click(&mut self, right: bool) {
++        self.visual_menu.keyboard = false;
++        let l = Layout::new(self.gui_size());
++        let x = l.local_x(self.cursor);
++        if self.visual_menu.page == 5 {
++            let y = (self.cursor.1 - l.frame.1) / l.k;
++            if let Some(i) = super::navigation::footer(x, y) {
++                if !right {
++                    self.nav_action(i);
++                }
++                return;
++            }
++            if let Some(i) = super::navigation::nav_slots(x, y) {
++                if !right {
++                    self.nav_action(i + 8);
++                }
++                return;
++            }
++            if y >= 524. {
++                return;
++            }
++        }
++        if let Some(i) = l.hit(self.cursor) {
++            let page = self.visual_menu.page;
++            if page > 0 && i < 6 && !right {
++                let opt = &super::studio::PAGES[page].items[i];
++                if opt.labels.is_empty() && (262.0..504.0).contains(&x) {
++                    self.visual_menu.drag = Some(i);
++                    self.dragging = true;
++                    self.visual_drag();
++                    return;
++                }
++                if (page == 1 || page == 5) && i == 2 && (346.0..581.0).contains(&x) {
++                    self.visual_menu.studio.values[page - 1][2] = ((x - 346.) / 47.) as i32;
++                    self.visual_menu.save();
++                    return;
++                }
++            }
++            if !right || (page > 0 && i < 6) {
++                self.visual_choose(
++                    i,
++                    if right || i < 6 && (311.0..385.0).contains(&x) {
++                        -1
++                    } else {
++                        1
++                    },
++                );
++            }
++        } else if self.visual_menu.page > 0
++            && (632.0..976.0).contains(&x)
++            && (152.0..382.0).contains(&((self.cursor.1 - l.frame.1) / l.k))
++        {
++            self.visual_menu.audition = Some((std::time::Instant::now(), x >= 804.));
++            if self.visual_menu.page == 3 {
++                self.visual_sound(self.visual_menu.studio.values[2][if x >= 804. { 3 } else { 2 }]);
++            }
++        }
++    }
++    pub(super) fn visual_drag(&mut self) {
++        let Some(i) = self.visual_menu.drag else {
++            return;
++        };
++        let page = self.visual_menu.page;
++        let opt = &super::studio::PAGES[page].items[i];
++        let f = ((Layout::new(self.gui_size()).local_x(self.cursor) - 270.) / 226.).clamp(0., 1.);
++        let n =
++            opt.min + (f * (opt.max - opt.min) as f32 / opt.step as f32).round() as i32 * opt.step;
++        self.visual_menu.studio.values[page - 1][i] = n.clamp(opt.min, opt.max);
++    }
++    pub(super) fn visual_release(&mut self) {
++        if let Some(i) = self.visual_menu.drag.take() {
++            self.dragging = false;
++            self.visual_menu.save();
++            if self.visual_menu.page == 3 && i == 4 {
++                let row = self.visual_menu.studio.values[2];
++                self.visual_sound(row[2].max(row[3]));
++            }
++        }
++    }
++    pub(super) fn visual_scroll(&mut self, amount: f32) {
++        if self.visual_menu.page == 0 || amount.abs() < 0.001 {
++            return;
++        }
++        if let Some(i @ 0..=5) = Layout::new(self.gui_size()).hit(self.cursor) {
++            self.visual_choose(i, if amount > 0. { 1 } else { -1 });
++        }
++    }
++    pub(super) fn visual_key(&mut self, key: KeyCode) {
++        use KeyCode::*;
++        let hovered = Layout::new(self.gui_size()).hit(self.cursor);
++        let m = &mut self.visual_menu;
++        let focus = if key == KeyR && !m.keyboard {
++            hovered.filter(|n| *n < 6).unwrap_or(m.focus)
++        } else {
++            m.focus
++        };
++        m.keyboard = true;
++        let page = m.page;
++        match key {
++            Escape | KeyE => self.close_visual_menu(),
++            Enter | NumpadEnter | Space => self.visual_choose(focus, 1),
++            KeyQ => self.visual_choose(15 + (page + 5) % 6, 1),
++            Tab => self.visual_choose(15 + (page + 1) % 6, 1),
++            Minus | NumpadSubtract if page > 0 && focus < 6 => self.visual_choose(focus, -1),
++            Equal | NumpadAdd if page > 0 && focus < 6 => self.visual_choose(focus, 1),
++            KeyR if page > 0 && focus < 6 => self.visual_choose(focus, 0),
++            ArrowRight => m.focus = (focus + 1) % 15,
++            ArrowLeft => m.focus = (focus + 14) % 15,
++            ArrowDown => m.focus = (focus + 1) % 6,
++            ArrowUp => m.focus = (focus + 5) % 6,
++            _ => {
++                if let Some(n) = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6]
++                    .iter()
++                    .position(|&k| k == key)
++                {
++                    m.focus = n;
++                    self.visual_choose(n, 1);
++                }
++            }
++        }
++    }
++    pub(super) fn draw_visual_menu(&self, batch: &mut HudBatch) {
++        use horizon_client::hud::rgba;
++        use horizon_client::studio_art::{
++            ACCENT, CARD, Canvas, DIM, HOT, INK, LINE, PAPER, SLOT, width,
++        };
++        let l = Layout::new((batch.width, batch.height));
++        let m = &self.visual_menu;
++        let t = m.started.map_or(0., |start| start.elapsed().as_secs_f32());
++        let lang = &self.settings.language;
++        let lang_i = super::studio::language(lang);
++        let s = |d, e, r| tr(lang, d, e, r);
++        let page = &super::studio::PAGES[m.page];
++        let hover = if m.keyboard {
++            Some(m.focus)
++        } else {
++            l.hit(self.cursor)
++        };
++        let frame = &l.frame;
++        let a = &self.gui.atlas;
++        batch.fill(a, 0., 0., batch.width, batch.height, 0x80150509);
++        let mut b = Canvas {
++            a,
++            b: batch,
++            ox: frame.0,
++            oy: frame.1 + l.k * 14. * (-18. * t).exp(),
++            k: l.k,
++        };
++        b.panel(0., -35., 1008., 99., 17., CARD);
++        b.icon(0, 12., -12., 46., ACCENT);
++        b.face(13., 33., 47., 12., 403., 384., 400., 99., PAPER);
++        for i in 0..6 {
++            let x = 78. + 145. * i as f32;
++            let act = m.page == i;
++            let over = hover == Some(15 + i);
++            b.panel(
++                x,
++                -23.,
++                136.,
++                75.,
++                11.,
++                if act {
++                    ACCENT
++                } else if over {
++                    0xff3f3643
++                } else {
++                    0xff211d24
++                },
++            );
++            b.tab_art(i, x, -23., 136., 42.);
++            let c = if act {
++                INK
++            } else if over {
++                HOT
++            } else {
++                PAPER
++            };
++            let label = &super::studio::PAGES[i].title[lang_i];
++            let f = if width(label, 17.) > 99. { 15. } else { 17. };
++            let x = x + (136. - 28. - width(label, f)) * 0.5;
++            b.icon([9, 10, 11, 12, 15, 20][i], x, 25., 22., c);
++            b.text(label, x + 27., 36., f, c);
++        }
++        if hover == Some(14) {
++            b.round(954., -7., 44., 44., 11., SLOT);
++        }
++        b.icon(13, 962., 1., 28., PAPER);
++        b.round(0., 621., 1008., 35., 12., 0xd91f1213);
++        b.right("Esc / E", 978., 638., 15., DIM);
++        b.panel(0., 78., 1008., 534., 18., CARD);
++        b.rect(607., 104., 1., 396., LINE);
++        b.rect(22., 524., 964., 1., LINE);
++        b.text(&page.title[lang_i], 36., 123., 29., PAPER);
++        let presets = [
++            s("Kampf", "Combat", "Бой"),
++            s("Erkunden", "Explore", "Мир"),
++            s("Minimal", "Minimal", "Минимум"),
++        ];
++        for i in 0..3 {
++            let x = 206. + i as f32 * 129.;
++            let (on, name) = if m.page == 0 {
++                (m.flags == PRESETS[i], presets[i])
++            } else {
++                (
++                    page.presets[i].values == m.studio.values[m.page - 1],
++                    page.presets[i].name[lang_i].as_str(),
++                )
++            };
++            b.round(
++                x,
++                103.,
++                124.,
++                40.,
++                11.,
++                if on {
++                    0xff292d49
++                } else if hover == Some(6 + i) {
++                    0xff433434
++                } else {
++                    SLOT
++                },
++            );
++            b.center(
++                name,
++                x + 62.,
++                123.,
++                if width(name, 17.) > 113. { 15. } else { 17. },
++                if on { HOT } else { PAPER },
++            );
++        }
++        b.rect(30., 157., 552., 1., LINE);
++        let titles = [
++            "FPS",
++            "CPS",
++            s("Tasten", "Keys", "Клавиши"),
++            "XYZ",
++            "Zoom",
++            s("Fadenkreuz", "Crosshair", "Прицел"),
++        ];
++        let info = [
++            "1% low",
++            s("Links / Rechts", "Left / Right", "ЛКМ / ПКМ"),
++            "W A S D",
++            s("Richtung", "Heading", "Компас"),
++            s("C + Mausrad", "C + Wheel", "C + колесо"),
++            [
++                s("Kreuz", "Cross", "Крест"),
++                s("Punkt", "Dot", "Точка"),
++                s("Kreis", "Ring", "Круг"),
++            ][m.style as usize],
++        ];
++        for i in 0..6 {
++            let y = 168. + i as f32 * 56.;
++            let cy = y + 27.;
++            let over = hover == Some(i) || m.drag == Some(i);
++            if over {
++                b.round(22., y + 1., 572., 52., 10., 0x12ffffff);
++            }
++            if i < 5 {
++                b.rect(36., y + 55., 540., 1., LINE);
++            }
++            b.round(
++                36.,
++                cy - 13.,
++                26.,
++                26.,
++                6.,
++                if over { 0x395b89ff } else { 0x14ffffff },
++            );
++            b.center(
++                &(i + 1).to_string(),
++                49.,
++                cy,
++                15.,
++                if over { HOT } else { DIM },
++            );
++            if m.page == 0 {
++                b.text(titles[i], 78., cy, 19., PAPER);
++                b.right(info[i], 502., cy, 16., DIM);
++                let on = m.flags[i];
++                b.round(
++                    524.,
++                    cy - 14.,
++                    51.,
++                    28.,
++                    14.,
++                    if on { ACCENT } else { 0xff504241 },
++                );
++                b.disc(
++                    if on { 561. } else { 538. },
++                    cy,
++                    10.,
++                    if on { INK } else { PAPER },
++                );
++            } else {
++                let item = &page.items[i];
++                let n = m.studio.values[m.page - 1][i];
++                let cap = item.format(n, lang_i);
++                b.text(&item.name[lang_i], 78., cy, 19., PAPER);
++                if (m.page == 1 || m.page == 5) && i == 2 {
++                    for (j, &[r, g, h]) in super::studio::PALETTE.iter().enumerate() {
++                        let x = 369. + 47. * j as f32;
++                        if n as usize == j {
++                            b.disc(x, cy, 17., PAPER);
++                            b.disc(x, cy, 15., INK);
++                        }
++                        b.disc(x, cy, 12., rgba(r, g, h, 255));
++                        if n as usize == j {
++                            b.icon(22, x - 11., cy - 11., 22., INK);
++                        }
++                    }
++                } else if item.labels.is_empty() {
++                    let fill = (n - item.min) as f32 * 226. / (item.max - item.min) as f32;
++                    b.round(270., cy - 3., 226., 6., 3., 0xff4c3d3d);
++                    if fill > 0. {
++                        b.round(270., cy - 3., fill, 6., 3., ACCENT);
++                    }
++                    b.disc(270. + fill, cy, if over { 10. } else { 8. }, PAPER);
++                    b.right(&cap, 574., cy, 18., if over { HOT } else { PAPER });
++                } else {
++                    b.icon(8, 333., cy - 14., 28., if over { HOT } else { DIM });
++                    b.center(
++                        &cap,
++                        455.,
++                        cy,
++                        18.,
++                        if n != item.initial { HOT } else { DIM },
++                    );
++                    b.icon(7, 550., cy - 14., 28., if over { HOT } else { DIM });
++                }
++            }
++        }
++        if m.page == 5 {
++            return self.nav_preview(&mut b, hover);
++        }
++        if m.page == 4 {
++            self.focus_preview(&mut b);
++        } else {
++            self.studio_preview(&mut b, t, hover);
++        }
++        let far = self.settings.horizon.lod_distance;
++        let val = if far == 0 {
++            s("Aus", "Off", "Выкл").to_owned()
++        } else if far == 3_750_000 {
++            "MAX".into()
++        } else {
++            far.to_string()
++        };
++        for (i, name) in [
++            format!(
++                "{}   {}",
++                s("Details", "Detail", "Блоки"),
++                self.settings.render_distance
++            ),
++            format!("{}   {}", s("Ferne", "Far", "Даль"), val),
++        ]
++        .iter()
++        .enumerate()
++        {
++            let x = 30. + 330. * i as f32;
++            b.round(x, 546., 312., 46., 11., SLOT);
++            b.icon(
++                25,
++                x + 9.,
++                554.,
++                30.,
++                if hover == Some(9 + 2 * i) { HOT } else { DIM },
++            );
++            b.icon(
++                24,
++                x + 273.,
++                554.,
++                30.,
++                if hover == Some(10 + 2 * i) { HOT } else { DIM },
++            );
++            b.center(name, x + 156., 569., 18., PAPER);
++        }
++        b.round(
++            722.,
++            544.,
++            254.,
++            50.,
++            12.,
++            if hover == Some(13) { HOT } else { ACCENT },
++        );
++        let label = s("Grafik", "Graphics", "Графика");
++        b.icon(15, 824. - width(label, 18.) / 2., 555., 28., INK);
++        b.center(label, 866., 569., 18., INK);
++        let status = if m.failed {
++            s(
++                "Speichern fehlgeschlagen",
++                "Save failed",
++                "Ошибка сохранения",
++            )
++            .to_string()
++        } else if let Some(remote) = self.remote.as_ref().filter(|_| self.integrated.is_none()) {
++            let count = self.lod.as_ref().map_or(0, |l| l.history_count());
++            format!(
++                "Server {}   /   {} {}",
++                remote.view_distance,
++                s("Puffer", "Cache", "Кэш"),
++                count
++            )
++        } else if self.lod_distance() < far {
++            format!(
++                "GPU   /   {} {}",
++                self.lod_distance(),
++                s("Chunks", "chunks", "чанков")
++            )
++        } else if m.page == 0 {
++            s("1–6 zum Umschalten", "Press 1–6 to toggle", "Клавиши 1–6").into()
++        } else {
++            s(
++                "Mausrad zum Ändern     /     R   Zurücksetzen",
++                "Scroll to adjust     /     R   Reset",
++                "Меняй колесом мыши     /     R   Сброс",
++            )
++            .into()
++        };
++        b.center(
++            &status,
++            504.,
++            638.,
++            16.,
++            if m.failed { 0xff7e88ff } else { PAPER },
++        );
++    }
++    fn studio_preview(
++        &self,
++        b: &mut horizon_client::studio_art::Canvas<'_>,
++        t: f32,
++        hover: Option<usize>,
++    ) {
++        use horizon_client::hud::rgba;
++        use horizon_client::studio_art::*;
++        let m = &self.visual_menu;
++        let lang = &self.settings.language;
++        let s = |d, e, r| tr(lang, d, e, r);
++        let [style, sword, fx, ..] = m.studio.values;
++        let tint = super::studio::PALETTE[style[2] as usize];
++        let rgb = rgba(tint[0], tint[1], tint[2], 255);
++        let (elapsed, kill) = m.audition.map_or((t + 10., true), |(stamp, kill)| {
++            (stamp.elapsed().as_secs_f32(), kill)
++        });
++        b.disc(642., 123., 5., 0xffc4e475);
++        b.text(s("Vorschau", "Preview", "Просмотр"), 658., 123., 18., PAPER);
++        let sub = match m.page {
++            0 => "HUD".to_owned(),
++            1 => "F5".to_owned(),
++            2 => format!("{}%", sword[1]),
++            _ => format!("{}%", fx[4]),
++        };
++        b.right(&sub, 968., 123., 16., DIM);
++        let start = b.b.vertices.len();
++        if m.page < 2 {
++            b.image(632., 152., 344., 230., t);
++        } else {
++            b.tex(
++                "visual/studio",
++                632.,
++                152.,
++                344.,
++                230.,
++                (m.page % 2) as f32 * 192. + 2.,
++                130.,
++                188.,
++                124.,
++                0xff836974,
++            );
++        }
++        b.rect(
++            632.,
++            152.,
++            344.,
++            230.,
++            match m.page {
++                0 => 0x33140709,
++                1 => 0x50140709,
++                _ => 0xaa1e0e0e,
++            },
++        );
++        b.face(632., 286., 344., 96., 208., 384., 64., 64., 0xa5120708);
++        match m.page {
++            0 => {
++                let mut y = 176.;
++                for (i, label) in ["144 FPS", "8 / 3 CPS"].iter().enumerate() {
++                    if m.flags[i] {
++                        b.round(646., y - 13., width(label, 15.) + 19., 27., 6., 0xc11b1011);
++                        b.text(label, 655., y, 15., PAPER);
++                        y += 32.;
++                    }
++                }
++                if m.flags[2] {
++                    for (i, key) in ["W", "A", "S", "D"].iter().enumerate() {
++                        let x = if i == 0 {
++                            696.
++                        } else {
++                            663. + (i - 1) as f32 * 33.
++                        };
++                        let cy = if i == 0 { 316. } else { 349. };
++                        let active = i == (t * 2.) as usize % 4;
++                        b.round(
++                            x - 15.,
++                            cy - 15.,
++                            30.,
++                            30.,
++                            6.,
++                            if active { ACCENT } else { 0xbf190e10 },
++                        );
++                        b.center(key, x, cy, 14., if active { INK } else { PAPER });
++                    }
++                }
++                if m.flags[3] {
++                    b.round(830., 163., 134., 30., 6., 0xc11b1011);
++                    b.center("172   64   -143", 897., 178., 15., PAPER);
++                }
++                if m.flags[4] {
++                    b.round(895., 340., 67., 28., 8., 0xc11b1011);
++                    b.icon(28, 901., 343., 21., PAPER);
++                    b.text("C", 935., 354., 15., PAPER);
++                }
++                if m.flags[5] {
++                    b.icon(31, 788., 251., 32., PAPER);
++                }
++            }
++            1 => {
++                let [hat, trail, _, density, aura, steps] = style;
++                let x = 804. + (t * 1.5).sin() * 5.;
++                let y = 342. - 27. * (elapsed.min(0.82) / 0.82 * std::f32::consts::PI).sin();
++                b.face(740., 331., 128., 25., 64., 384., 64., 64., 0x6a190809);
++                if trail > 0 {
++                    for i in 0..4 * density {
++                        let id = 6 + trail;
++                        b.motion(
++                            id,
++                            (t * 20. + i as f32 * 3.) % duration(id) as f32,
++                            x - 27. - i as f32 * 10.,
++                            y - i as f32 * 3.,
++                            88.,
++                            tint,
++                        );
++                    }
++                }
++                if steps > 0 {
++                    b.motion(
++                        13 + steps,
++                        (if elapsed < 1. { elapsed } else { t % 1.35 }) * 20.,
++                        x,
++                        341.,
++                        73.,
++                        tint,
++                    );
++                }
++                let bob = (t * 3.).sin() * 2.;
++                let head = y - 110. + bob;
++                b.round(x - 21., y - 55., 19., 55., 4., 0xff372327);
++                b.round(x + 2., y - 55., 19., 55., 4., 0xff492f32);
++                b.round(x - 25., y - 10., 23., 11., 3., 0xff221616);
++                b.round(x + 2., y - 10., 23., 11., 3., 0xff221616);
++                b.round(x - 39., y - 89. + bob, 80., 42., 6., 0xff482d33);
++                b.round(x - 25., y - 93. + bob, 51., 54., 4., 0xff231316);
++                b.round(x - 31., y - 93. + bob, 63., 12., 5., rgb);
++                b.spin(
++                    x - 23.,
++                    y - 87. + bob,
++                    0.86 + 0.12 * (t * 3.).sin(),
++                    -5.,
++                    0.,
++                    10.,
++                    57.,
++                    134.,
++                    390.,
++                    2.,
++                    2.,
++                    rgb,
++                );
++                b.round(x - 30., head - 25., 60., 54., 7., 0xff29181b);
++                b.round(x - 25., head - 15., 50., 29., 6., 0xff482f34);
++                let eyes = if t % 3.8 < 0.12 { 2. } else { 11. };
++                for dx in [-12., 12.] {
++                    b.round(x + dx - 3., head - eyes / 2., 6., eyes, 3., rgb);
++                }
++                if hat != 0 {
++                    let cap = match hat {
++                        1 => 0xff43a5e6,
++                        2 => 0xff844348,
++                        _ => 0xffc1acff,
++                    };
++                    let edge = if hat == 2 { 0xffef8997 } else { 0xff9cdcff };
++                    let ribbon = if hat == 2 { 0xffedf172 } else { 0xff4b25be };
++                    for j in 0..14 {
++                        let r = 5. + 4. * j as f32;
++                        b.rect(
++                            x - r,
++                            head - 48. + 2. * j as f32,
++                            2. * r,
++                            3.,
++                            if j == 7 || j == 8 { ribbon } else { cap },
++                        );
++                    }
++                    b.round(x - 62., head - 21., 124., 5., 2., edge);
++                    b.spin(
++                        x + 48.,
++                        head - 18.,
++                        (t * 3.).sin() * 0.24,
++                        -2.,
++                        0.,
++                        5.,
++                        31.,
++                        134.,
++                        390.,
++                        2.,
++                        2.,
++                        ribbon,
++                    );
++                }
++                if aura > 0 {
++                    b.motion(10 + aura, t * 20. % 60., x, y, 83., tint);
++                }
++            }
++            2 => {
++                let [angle, size, x, y, tilt, swing] = sword;
++                let f = ((if elapsed < 2. { elapsed } else { t % 2.7 }) / 0.63).min(1.);
++                let strike = (std::f32::consts::PI * f).sin();
++                let spin = match swing {
++                    1 => 360. * f,
++                    2 => -52. * strike,
++                    3 => 8. * strike,
++                    _ => -19. * strike,
++                };
++                let a = (28. + angle as f32 + spin).to_radians();
++                let scale = size as f32 * 0.0082;
++                let px = 785. + x as f32 * 1.35;
++                let py = 299. - y as f32 * 1.1 + (t * 2.7).sin() * 3.;
++                let h = 202.
++                    * scale
++                    * (tilt as f32).to_radians().cos()
++                    * (if swing == 3 { 1. + 0.22 * strike } else { 1. });
++                b.glow(804., 264., 151., 0x66efad2e);
++                b.spin(
++                    px,
++                    py,
++                    a,
++                    -50. * scale,
++                    -h * 0.75,
++                    100. * scale,
++                    h,
++                    882.,
++                    394.,
++                    100.,
++                    202.,
++                    PAPER,
++                );
++            }
++            _ => {
++                let (age, kill) = if elapsed > 2.35 {
++                    (
++                        t % 2.1,
++                        fx[1] != 0 && (fx[0] == 0 || (t / 2.1) as usize % 2 == 0),
++                    )
++                } else {
++                    (elapsed, kill)
++                };
++                let id = if kill && fx[1] != 0 {
++                    3 + fx[1]
++                } else if !kill {
++                    fx[0]
++                } else {
++                    0
++                };
++                if id != 0 {
++                    let f = age * 20.;
++                    let length = duration(id) as f32;
++                    if f < length {
++                        b.glow(
++                            803.,
++                            268.,
++                            124.,
++                            rgba(tint[0], tint[1], tint[2], (86. * (1. - f / length)) as u8),
++                        );
++                    }
++                    b.motion(id, f, 803., if id == 5 { 302. } else { 268. }, 62., tint);
++                } else {
++                    b.center(
++                        s("Effekt auswählen", "Choose an effect", "Выбери эффект"),
++                        804.,
++                        270.,
++                        18.,
++                        PAPER,
++                    );
++                }
++                if fx[5] != 0 && age < 0.38 {
++                    b.icon(
++                        if fx[5] == 3 { 12 } else { 31 },
++                        783.,
++                        249.,
++                        42.,
++                        rgba(255, 255, 255, (255. * (1. - age / 0.38)) as u8),
++                    );
++                }
++            }
++        }
++        b.b.clip_since(
++            start,
++            b.ox + 632. * b.k,
++            b.oy + 152. * b.k,
++            b.ox + 976. * b.k,
++            b.oy + 382. * b.k,
++        );
++        let tip = match m.page {
++            0 => s("Automatisch gespeichert", "Auto-saved", "Автосохранение"),
++            1 => s(
++                "Mit F5 siehst du Hut und Spur.",
++                "Press F5 to see your hat and trail.",
++                "Вид от третьего лица — F5.",
++            ),
++            2 => s(
++                "Gilt für Schwerter in der Hand.",
++                "Applies to first-person swords.",
++                "Меч в руке от первого лица.",
++            ),
++            _ => s(
++                "Die Effekte siehst nur du.",
++                "Only you see these effects.",
++                "Эти эффекты видишь только ты.",
++            ),
++        };
++        b.center(
++            tip,
++            804.,
++            408.,
++            if width(tip, 17.) > 338. { 15. } else { 17. },
++            DIM,
++        );
++        let mut button = |x: f32, w: f32, name: &str, hot: bool| {
++            b.round(x, 438., w, 50., 12., if hot { HOT } else { 0xff2b2939 });
++            let c = if hot { INK } else { HOT };
++            let left = x + (w - width(name, 18.) - 33.) * 0.5;
++            b.icon(16, left, 450., 26., c);
++            b.text(name, left + 32., 463., 18., c);
++        };
++        if m.page == 3 {
++            button(
++                632.,
++                166.,
++                s("Treffertest", "Test hit", "Тест удара"),
++                hover == Some(21),
++            );
++            button(
++                810.,
++                166.,
++                s("Kill-Test", "Test kill", "Тест победы"),
++                hover == Some(22),
++            );
++        } else {
++            let name = match m.page {
++                0 => s("Zurück zum Spiel", "Back to game", "Вернуться в игру"),
++                1 => s("Springen", "Jump", "Прыжок"),
++                _ => s("Schwert schwingen", "Swing sword", "Взмах мечом"),
++            };
++            button(632., 344., name, matches!(hover, Some(21 | 22)));
++        }
++    }
++
++    pub(super) fn visual_crosshair(&self, b: &mut HudBatch) -> bool {
++        if !cfg!(feature = "visual-client") || !self.visual_menu.flags[5] {
++            return false;
++        }
++        let a = &self.gui.atlas;
++        let x = (b.width / 2.).floor();
++        let y = (b.height / 2.).floor();
++        let c = self.visual_menu.color;
++        let ink = horizon_client::hud::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
++        let mut mark = |dx: f32, dy: f32, w: f32, h: f32| {
++            b.fill(a, x + dx - 1., y + dy - 1., w + 2., h + 2., 0xbb000000);
++            b.fill(a, x + dx, y + dy, w, h, ink);
++        };
++        match self.visual_menu.style {
++            1 => mark(-1., -1., 3., 3.),
++            2 => {
++                mark(-2., -4., 5., 1.);
++                mark(-2., 4., 5., 1.);
++                mark(-4., -2., 1., 5.);
++                mark(4., -2., 1., 5.);
++                for dx in [-3., 3.] {
++                    for dy in [-3., 3.] {
++                        mark(dx, dy, 1., 1.);
++                    }
++                }
++            }
++            _ => {
++                mark(-5., 0., 4., 1.);
++                mark(2., 0., 4., 1.);
++                mark(0., -5., 1., 4.);
++                mark(0., 2., 1., 4.);
++            }
++        }
++        true
++    }
++    pub(super) fn draw_visual_hud(&mut self, b: &mut HudBatch, corners: &mut Corners) {
++        if !cfg!(feature = "visual-client")
++            || self.title.is_some()
++            || self.debug
++            || self.screen != Screen::Playing
++            || self.ui.hide_gui
++        {
++            return;
++        }
++        self.nav_hud(b);
++        self.visual_menu.studio.draw_marker(b, &self.gui.atlas);
++        let f = self.visual_menu.flags;
++        let mut line = String::new();
++        if f[0] {
++            let (fps, _, low) = self.frame_reading();
++            line = format!("{fps} FPS  /  {low} 1% low");
++        }
++        if f[1] {
++            let ((l, r), _) = self.mouse_reading();
++            if !line.is_empty() {
++                line.push_str("   ");
++            }
++            line.push_str(&format!("{l} | {r} CPS"));
++        }
++        let a = &self.gui.atlas;
++        let mut bar = |label: &str| {
++            let w = a.font.width(label) + 13.;
++            let (x, y) = corners.place(Corner::TopLeft, w, 15.);
++            Rect(x, y, w, 15.).box_at(b, a, 0xba1c1209);
++            b.fill(a, x + 2., y + 4., 1., 7., MINT);
++            b.text(a, label, x + 7., y + 4., WHITE, false);
++        };
++        if !line.is_empty() {
++            bar(&line);
++        }
++        if f[3]
++            && let Some(p) = self.player.as_ref()
++        {
++            let pos = &p.position;
++            let dir = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"]
++                [((self.yaw / 45.).round() as i32).rem_euclid(8) as usize];
++            bar(&format!(
++                "XYZ  {}  {}  {}   /  {dir}",
++                pos.x.floor() as i32,
++                pos.y.floor() as i32,
++                pos.z.floor() as i32
++            ));
++        }
++        if self.visual_zoom_active() {
++            bar(&format!("Zoom  {:.1}x", self.visual_zoom_factor));
++        }
++        if f[2] {
++            let (x, y) = corners.place(Corner::TopLeft, 66., 15.);
++            for (i, (key, name)) in [
++                (KeyCode::KeyW, "W"),
++                (KeyCode::KeyA, "A"),
++                (KeyCode::KeyS, "S"),
++                (KeyCode::KeyD, "D"),
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                let active = self.keys.contains(&key);
++                let key = Rect(x + i as f32 * 17., y, 15., 15.);
++                key.box_at(b, a, if active { MINT } else { 0xba1c1209 });
++                key.label(b, a, name, if active { BASE } else { WHITE });
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_controls_do_not_overlap_at_minimum_gui_size() {
++        for size in [
++            (320., 240.),
++            (400., 225.),
++            (800., 480.),
++            (1365., 767.),
++            (1920., 1080.),
++            (3840., 2160.),
++        ] {
++            let l = Layout::new(size);
++            for (i, &Rect(x, y, w, h)) in l.buttons.iter().enumerate() {
++                assert!(x >= 0. && y >= 0. && x + w <= size.0 && y + h <= size.1);
++                for corner in [(x, y), (x + w - 1., y + h - 1.), (x + w / 2., y + h / 2.)] {
++                    assert_eq!(l.hit(corner), Some(i));
++                }
++            }
++        }
++    }
++    #[test]
++    fn visual_preferences_and_far_steps_are_bounded() {
++        let v = VisualMenu::from_value(
++            json!({"coords":true,"fps":"true","crosshairColor":-1,"crosshairStyle":10}),
++        );
++        assert_eq!(v.flags, [false, false, false, true, true, false]);
++        assert_eq!(v.color, 0x22d3ee);
++        assert_eq!(v.style, 2);
++        for pair in FAR.windows(2) {
++            assert_eq!(next_far(pair[0], true), pair[1]);
++            assert_eq!(next_far(pair[1], false), pair[0]);
++        }
++        assert_eq!(next_far(0, false), 0);
++        assert_eq!(next_far(3_750_000, true), 3_750_000);
++    }
++}
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index b421dfe..f2578b6 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -58,6 +58,9 @@ mod events;
+ mod execution_role;
+ mod explosion;
+ mod extras;
++mod visual;
++mod navigation;
++mod studio;
+ mod falling_damage;
+ mod fangs;
+ mod fireworks;
+@@ -386,6 +389,7 @@ impl Options {
+             execution_role: execution_role::ExecutionRole::Client,
+         };
+         let mut session_file = std::env::var("HORIZON_SESSION_FILE").ok();
++        let mut visual_session = false;
+         let mut args = std::env::args().skip(1);
+         while let Some(arg) = args.next() {
+             match arg.as_str() {
+@@ -405,6 +409,7 @@ impl Options {
+                 "--test-terrain" => o.test_terrain = true,
+                 "--no-pause" => o.no_pause = true,
+                 "--offscreen" => o.offscreen = true,
++                "--visual-session-stdin" if cfg!(feature = "visual-client") => visual_session = true,
+                 "--control" => o.control = Some(horizon_client::control::default_path()),
+                 "--server-thread" => o.server_thread = true,
+                 "--in-frame" | "--no-server-thread" => o.server_thread = false,
+@@ -490,7 +495,15 @@ impl Options {
+         }
+         // The launcher's account: online-mode servers need it. A bad file
+         // only leaves the game offline.
+-        if let Some(path) = session_file.filter(|p| !p.is_empty()) {
++        if visual_session {
++            use std::io::Read;
++            let mut input = String::new();
++            std::io::stdin().lock().take(32 * 1024).read_to_string(&mut input)
++                .map_err(|_| "Visual: cannot read the launcher session")?;
++            let session = horizon_client::auth::AuthSession::parse(&input)?;
++            o.player_name = Some(session.name.clone());
++            horizon_client::auth::set_current(session);
++        } else if let Some(path) = session_file.filter(|p| !p.is_empty()) {
+             match horizon_client::auth::AuthSession::load(path.as_ref()) {
+                 Ok(session) => {
+                     o.player_name = Some(session.name.clone());
+@@ -1494,6 +1507,7 @@ struct Game<'a> {
+     /// `Options.smoothCamera` (cinematic camera), not persisted.
+     smooth_camera: bool,
+     visual_zoom_factor: f32,
++    visual_menu: visual::VisualMenu,
+     /// Sneak, sprint, attack and use as ToggleKeyMappings.
+     toggles: horizon_client::keymapping::ToggleKeys,
+     /// A world screen with the pointer captured was open last frame.
+@@ -5108,6 +5122,7 @@ impl Game<'_> {
+         }
+         self.tick_debug_keys()?;
+         self.tick_debug_charts();
++        self.visual_tick();
+         if self.remote.is_some() {
+             return self.tick_remote();
+         }
+@@ -5689,7 +5704,8 @@ impl Game<'_> {
+                 y_rot_o: self.yaw,
+             };
+             let zoom = self.zoom_turn_scale();
+-            rotation.turn(xo * zoom, yo * zoom);
++            let (gx,gy)=self.visual_gain();
++            rotation.turn(xo * zoom * gx, yo * zoom * gy);
+             self.yaw = rotation.y_rot;
+             self.pitch = rotation.x_rot;
+             // Entity.turn ends in AbstractBoat.onPassengerTurned: clampRotation
+@@ -6058,7 +6074,8 @@ impl Game<'_> {
+                     hud_layout::full_attack_indicator(a, delay, self.crosshair_living())
+                 });
+                 let draws = hud_layout::crosshair(wi, hi, attack, full);
+-                hud_layout::paint(&mut batch, &self.gui.atlas, &draws);
++                let skip = usize::from(self.visual_crosshair(&mut batch));
++                hud_layout::paint(&mut batch, &self.gui.atlas, &draws[skip..]);
+             }
+             if spectator {
+                 self.draw_spectator_hotbar(&mut batch);
+@@ -8367,6 +8384,7 @@ impl Game<'_> {
+             &|b| world.light(b[0], b[1], b[2]),
+             &mut out,
+         );
++        self.visual_geometry(camera,alpha as f32,&mut out);
+         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
+         self.mark_stage(out.len(), "DESTROY");
+         for &(pos, stage) in &cracks {
+@@ -9155,6 +9173,11 @@ impl Game<'_> {
+         book.to_be_displayed.retain(|r| index.contains(r));
+         self.dim = dim;
+         self.world_root = save_root.clone();
++        if cfg!(feature="visual-client") {
++            self.visual_menu.nav.reset();
++            self.visual_menu.nav.bind(false, &self.world_root.to_string_lossy(), &self.options.player_name());
++            self.visual_menu.nav.dimension(self.dim.id());
++        }
+         self.world_flat = horizon_client::save::WorldGen::read(&save_root).is_some_and(|w| w.flat);
+         self.block_ticks = Ticks::new(self.level.seed as i32);
+         self.tick_chunks.clear();
+@@ -9279,6 +9302,7 @@ impl Game<'_> {
+         self.world = world;
+         self.save = save;
+         self.dim = target;
++        if cfg!(feature="visual-client"){self.visual_menu.nav.dimension(self.dim.id());}
+         self.level.dimension = target.id().to_owned();
+         self.block_ticks = Ticks::new(self.level.seed as i32);
+         self.tick_chunks.clear();
+@@ -9288,6 +9312,7 @@ impl Game<'_> {
+         self.creatures.projectiles.clear();
+         self.dropped.clear();
+         self.particles.clear();
++        self.visual_menu.studio.clear();
+         self.pickups.clear();
+         self.orbs.clear();
+         self.mining = None;
+@@ -9532,6 +9557,7 @@ impl Game<'_> {
+         self.rockets.clear();
+         self.bolts.clear();
+         self.particles.clear();
++        self.visual_menu.studio.clear();
+         self.pickups.clear();
+         self.riding = None;
+         self.persist = Default::default();
+@@ -10748,8 +10774,13 @@ impl Game<'_> {
+                 _ if spinning => ItemPose::SpinAttack,
+                 _ => ItemPose::Swing,
+             };
++            let sword=cfg!(feature="visual-client") && stack.item.ends_with("_sword");
++            let base_swing=if sword && self.visual_menu.studio.values[1][5]!=0 {0.0} else {attack};
+             let m = to_world
+-                * horizon_client::first_person::item_pose(left, inverse_height, attack, pose);
++                * horizon_client::first_person::item_pose(left, inverse_height, base_swing, pose);
++            let m = if sword {
++                m * self.visual_menu.studio.weapon(left,attack)
++            } else { m };
+             // Seeded by the player id plus the context ordinal.
+             let (context, seed) = if left {
+                 (
+@@ -10802,7 +10833,12 @@ impl Game<'_> {
+         // LocalPlayer.refreshChatAbilities: the chat shows what the Chat option allows.
+         let abilities = self.chat_abilities();
+         self.ui.chat.set_abilities(&self.gui.atlas.font, abilities);
+-        self.streaming.radius = self.settings.render_distance;
++        // Re-applying unrelated options must not discard the server's view limit.
++        self.streaming.radius = if let Some(remote) = &self.remote {
++            self.settings.render_distance.min(remote.view_distance.saturating_add(1)).max(2)
++        } else {
++            self.settings.render_distance
++        };
+         // Options.biomeBlendRadius, ambientOcclusion and cutoutLeaves:
+         // LevelExtractor.allChanged when they change.
+         let (s, st) = (&self.settings, &self.streaming);
+@@ -12450,7 +12486,7 @@ impl Game<'_> {
+             && self.renderer.is_some()
+             && self.player.is_some()
+             && self.title.is_none()
+-            && (self.remote.is_none() || self.integrated.is_some());
++            && (cfg!(feature = "visual-client") || self.remote.is_none() || self.integrated.is_some());
+         if !enabled {
+             if self.lod.is_some() || self.lod_source_attempted {
+                 self.clear_lod();
+@@ -12466,11 +12502,16 @@ impl Game<'_> {
+             None => Some(self.streaming.lod_source()),
+         };
+         if let Some(source) = source {
+-            self.lod = Some(horizon_client::lod::Lod::new(
++            let mut lod = horizon_client::lod::Lod::new(
+                 source,
+                 self.pack.context.clone(),
+-            ));
+-            self.lod_observe.extend(self.world.chunks.keys().copied());
++            );
++            if self.remote.is_some() && self.integrated.is_none() {
++                lod.use_server_history();
++            } else {
++                self.lod_observe.extend(self.world.chunks.keys().copied());
++            }
++            self.lod = Some(lod);
+         }
+     }
+     fn update_world(&mut self) {
+@@ -12478,7 +12519,7 @@ impl Game<'_> {
+             log::warn!("Horizon: {e}");
+         }
+         self.prepare_lod();
+-        if self.lod.is_some() {
++        if self.lod.is_some() && (self.remote.is_none() || self.integrated.is_some()) {
+             for &((x, _, z), _, _) in &self.world.light_edits {
+                 self.lod_observe.insert((x >> 4, z >> 4));
+             }
+@@ -12501,7 +12542,9 @@ impl Game<'_> {
+         let (uploads, unloaded) =
+             horizon_client::spans::time("streaming", || self.streaming.update(&mut self.world));
+         self.streaming.extra.truncate(areas);
+-        if let Some(lod) = &mut self.lod {
++        if let Some(lod) = &mut self.lod
++            && (self.remote.is_none() || self.integrated.is_some())
++        {
+             self.lod_observe
+                 .extend(uploads.iter().map(|(key, _)| (key.0, key.2)));
+             for chunk in &unloaded {
+@@ -12730,6 +12773,14 @@ impl ApplicationHandler for Game<'_> {
+             }
+             return;
+         }
++        if cfg!(feature="visual-client") && self.focused
++            && let WindowEvent::KeyboardInput { event: key, .. } = &event
++            && key.state==ElementState::Pressed && !key.repeat
++            && key.physical_key==PhysicalKey::Code(KeyCode::KeyB) && self.nav_shortcut()
++        {
++            self.last_input=Instant::now();
++            return;
++        }
+         // Visual's client-menu shortcut is handled before debug/game mappings.
+         if cfg!(feature = "visual-client")
+             && let WindowEvent::KeyboardInput { event: key, .. } = &event
+@@ -12737,14 +12788,9 @@ impl ApplicationHandler for Game<'_> {
+             && (key.physical_key == PhysicalKey::Code(KeyCode::ShiftRight)
+                 || (key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Shift)
+                     && key.location == winit::keyboard::KeyLocation::Right))
+-            && self.title.is_none() && self.world_loader.is_none()
+-            && self.pending_entry.is_none() && self.pending_save.is_none()
+-            && matches!(self.screen, Screen::Playing | Screen::Paused)
++            && self.focused && self.visual_shift()
+         {
+             self.last_input = Instant::now();
+-            self.open_options_at(false, horizon_client::options_ui::Page::Horizon);
+-            self.capture(false);
+-            log::info!("Visual client menu opened with right Shift");
+             return;
+         }
+         // KeyboardHandler.keyPress: the debug keys come before the game's.
+@@ -13364,6 +13410,7 @@ impl ApplicationHandler for Game<'_> {
+                 WindowEvent::KeyboardInput { event, .. }
+                     if self.screen == Screen::Options && event.state == ElementState::Pressed =>
+                 {
++                    if self.visual_open() && event.repeat { return Ok(()); }
+                     if let Some(shortcut) = self.edit_shortcut(&event)
+                         && self.options_shortcut(shortcut)
+                     {
+@@ -13854,6 +13901,7 @@ impl<'a> Game<'a> {
+             agent_pointer: false,
+             smooth_camera: false,
+             visual_zoom_factor: 4.0,
++            visual_menu: visual::VisualMenu::load(),
+             toggles: Default::default(),
+             was_playing: false,
+             pause: false,
+@@ -14559,7 +14607,7 @@ fn load_resources(
+     progress.set(4);
+     if !menu {
+         horizon_client::ui::load_metadata(&root);
+-        horizon_client::lang::set(horizon_client::lang::Language::load(
++        horizon_client::lang::set(horizon_client::studio_art::language(
+             &[&root],
+             &settings.language,
+         ));
+@@ -14972,7 +15020,9 @@ fn start_game<'a>(
+     // Benchmarks measure the game alone.
+     if game.options.benchmark.is_none() {
+         game.mods.dev = game.options.dev_mods.clone();
+-        game.start_moved_extras();
++        if !cfg!(feature = "visual-client") {
++            game.start_moved_extras();
++        }
+         game.start_mods();
+     }
+     game.start_agent_control()?;
+diff --git a/crates/horizon-client/src/hud.rs b/crates/horizon-client/src/hud.rs
+index fda0094..0fd635c 100644
+--- a/crates/horizon-client/src/hud.rs
++++ b/crates/horizon-client/src/hud.rs
+@@ -290,6 +290,36 @@ impl HudAtlas {
+     /// Empty slots written at run time: map textures (game/maps.rs), the
+     /// minimap, downloaded skins, world and pack icons and the on-screen keyboard's text.
+     fn slots(images: &mut Vec<PackedImage>, trim: (u32, u32)) {
++        #[cfg(feature="visual-client")]
++        for (name,data) in [
++            ("visual/summit", include_bytes!(env!("VISUAL_SUMMIT")).as_slice()),
++            ("visual/modes", include_bytes!(env!("VISUAL_MODES")).as_slice()),
++            ("visual/face", include_bytes!(concat!(env!("VISUAL_ART"),"/visual-face.png")).as_slice()),
++        ] {
++            if let Ok((w,h,pixels))=decode_bytes(data) {images.push((name.into(),w,h,pixels));}
++        }
++        // Downsample once for the small category thumbnails. Keep atlas pressure
++        // below a single 512 x 256 sprite, including on laptop GPUs.
++        #[cfg(feature = "visual-client")]
++        if let Ok((1536, 1024, data)) = decode_bytes(include_bytes!(env!("VISUAL_STUDIO_ATLAS"))) {
++            let mut thumbnail = Vec::with_capacity(384 * 256 * 4);
++            for y in 0..256 {
++                for x in 0..384 {
++                    let mut rgb = [0u32; 3];
++                    for dy in 0..4 {
++                        for dx in 0..4 {
++                            let at = ((y*4+dy)*1536+x*4+dx)*4;
++                            for c in 0..3 {
++                                rgb[c] += data[at+c] as u32;
++                            }
++                        }
++                    }
++                    thumbnail.extend(rgb.map(|n| (n / 16) as u8));
++                    thumbnail.push(255);
++                }
++            }
++            images.push(("visual/studio".into(), 384, 256, thumbnail));
++        }
+         for i in 0..MAP_SLOTS {
+             images.push((format!("horizon/map{i}"), 128, 128, vec![0; 128 * 128 * 4]));
+         }
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index 545fc26..7d588d4 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -82,6 +82,7 @@ pub mod health;
+ pub mod heartbeat;
+ pub mod hotbar;
+ pub mod hud;
++pub mod studio_art;
+ pub mod hud_layout;
+ pub mod hud_overlays;
+ pub mod hunger;
+diff --git a/crates/horizon-client/src/lod.rs b/crates/horizon-client/src/lod.rs
+index d2f2b55..b2d3f59 100644
+--- a/crates/horizon-client/src/lod.rs
++++ b/crates/horizon-client/src/lod.rs
+@@ -348,6 +348,34 @@ pub fn zoom_ground_focus(eye: [f64; 3], ray: [f64; 3], distance: u32) -> Option<
+ }
+ 
+ impl Plan {
++    /// Sparse, aligned tiles only where the server actually sent chunks.
++    /// All cells in one 8x8 group pick the same stride, even west/north of 0.
++    /// Thus no missing samples, overlapping scales or iteration over empty space.
++    fn server_history(
++        keys: impl Iterator<Item = (i32, i32)>, center: [i32; 2], distance: u32,
++        reduced: bool, zoom: bool,
++    ) -> Self {
++        let mut plan = Self::default();
++        let radius = distance.min(crate::graphics::MAX_LOD_DISTANCE) as i32;
++        for (x, z) in keys {
++            let dx = x - center[0];
++            let dz = z - center[1];
++            if i64::from(dx).pow(2) + i64::from(dz).pow(2) > i64::from(radius).pow(2) {
++                continue;
++            }
++            let group = |v: i32, c: i32| (v.div_euclid(8) * 8 + 4 - c).abs();
++            let range = group(x, center[0]).max(group(z, center[1]));
++            let step = if zoom { 48 } else if reduced { 10 } else { 20 };
++            let level = if range < step { 0 } else if range < step * 2 { 1 }
++                else if range < step * 4 { 2 } else { 3 };
++            let key = TileKey { x: x >> level, z: z >> level, level };
++            if plan.nodes.insert(key) {
++                plan.roots.push(key);
++            }
++        }
++        plan
++    }
++
+     #[cfg(test)]
+     fn new(camera: [i32; 2], detail: i32, distance: u32) -> Self {
+         Self::with_previous(camera, detail, distance, &Self::default(), 0, false, None, None)
+@@ -565,6 +593,7 @@ struct Shared {
+ /// One background worker and at most two outstanding sample jobs. Only the
+ /// current view's quadtree and a bounded set of visited summaries are retained.
+ pub struct Lod {
++    server_history: bool,
+     shared: Arc<Shared>,
+     thread: Option<thread::JoinHandle<()>>,
+     results: mpsc::Receiver<Done>,
+@@ -775,6 +804,7 @@ impl Lod {
+             #[cfg(test)]
+             context,
+             meshing: false,
++            server_history: false,
+             reselect: true,
+             replanned: true,
+             invalidated: FxHashSet::default(),
+@@ -804,6 +834,14 @@ impl Lod {
+             saved_order: VecDeque::new(),
+         }
+     }
++    /// Activated before the first update. Use snapshots only, never ask a
++    /// generator for columns the server has not shared.
++    pub fn use_server_history(&mut self) {
++        self.server_history = true;
++    }
++    pub fn history_count(&self) -> usize {
++        self.saved.len()
++    }
+     /// The solid ground at block column (x, z): its top face's height and
+     /// its block, from the finest tile sampled there. For aiming past the
+     /// resident chunks (`game.raycast`); water is passed, as the view's ray
+@@ -924,11 +962,18 @@ impl Lod {
+                 if let Some(old) = self.saved_order.pop_front() {
+                     self.saved.remove(&old);
+                     self.reduced.remove(&old);
++                    if self.server_history { self.invalidate_chunk(old.0, old.1); }
+                 }
+             }
+             self.saved_order.push_back(key);
+         }
+         self.saved.insert(key, columns.columns.clone());
++        if self.server_history {
++            self.reduced.insert(key, Arc::new(columns));
++            self.area = None;
++            self.invalidate_chunk(key.0, key.1);
++            return;
++        }
+         self.finish_detail(key, columns);
+     }
+     fn apply_fine(&mut self, (cx, cz): (i32, i32), columns: &[Column; 256]) {
+@@ -1107,7 +1152,11 @@ impl Lod {
+         // Fill the view ahead first; a nearest-only ring spends most work out
+         // of sight while visible forests remain undecorated noise terrain.
+         let ahead = (detail * 16 + 128).max(elevation * 2).min(4096) as f32;
+-        let zoom_yaw_step = self.zoom_detail.then(|| (yaw.rem_euclid(360.0) / 5.0).round() as i32 % 72);
++        let zoom_yaw_step = self.zoom_detail.then(|| if self.server_history {
++            0
++        } else {
++            (yaw.rem_euclid(360.0) / 5.0).round() as i32 % 72
++        });
+         let yaw = yaw.to_radians();
+         let focus = self.zoom_focus.unwrap_or([
+             camera[0] - (yaw.sin() * ahead) as i32,
+@@ -1121,8 +1170,26 @@ impl Lod {
+             elevation,
+             self.reduced_detail,
+             zoom_yaw_step,
+-            self.zoom_focus,
++            if self.server_history { None } else { self.zoom_focus },
+         );
++        if self.server_history {
++            let mut meshes = Vec::new();
++            self.receive(&mut meshes);
++            if self.area != Some(area) {
++                self.area = Some(area);
++                self.plan = Plan::server_history(
++                    self.saved.keys().copied(), area.0, distance, self.reduced_detail, self.zoom_detail,
++                );
++                // Snapshot::visited_column supplies the real columns at mesh time.
++                // Share one transparent backing tile for unknown space.
++                let empty = Arc::new(vec![Column::default(); CELLS * CELLS]);
++                self.ready = self.plan.nodes.iter().map(|&k| (k, empty.clone())).collect();
++                self.reselect = true;
++            }
++            self.cover(covered);
++            if !self.meshing { self.select(); }
++            return meshes;
++        }
+         if self.area != Some(area) {
+             crate::spans::time("lod_plan", || {
+                 self.area = Some(area);
+@@ -1538,6 +1605,20 @@ impl Drop for Lod {
+ }
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn visual_history_stays_sparse_and_respects_range_and_zoom() {
++        let points = [(-1, -1), (-75, 4), (-76, 4), (0, 76), (90, 90)];
++        let nearby = super::Plan::server_history(points.into_iter(), [0, 0], 76, false, false);
++        assert_eq!(nearby.nodes.len(), 3);
++        assert!(nearby.nodes.contains(&super::TileKey { x: -1, z: -1, level: 0 }));
++        let far = super::Plan::server_history(points.into_iter(), [0, 0], 3_750_000, false, false);
++        assert_eq!(far.nodes.len(), 4);
++        let zoom = super::Plan::server_history(points.into_iter(), [0, 0], 3_750_000, false, true);
++        assert!(zoom.nodes.iter().all(|k| k.level <= 1));
++        assert!(far.nodes.iter().any(|k| k.level >= 2));
++        assert_eq!(super::Plan::server_history(std::iter::empty(), [0, 0], 999, false, true).nodes.len(), 0);
++    }
++
+     use super::*;
+     use crate::mesher::TerrainVertex;
+     #[test]
+diff --git a/crates/horizon-client/src/multiplayer.rs b/crates/horizon-client/src/multiplayer.rs
+index c3e29d9..1d0dd76 100644
+--- a/crates/horizon-client/src/multiplayer.rs
++++ b/crates/horizon-client/src/multiplayer.rs
+@@ -652,6 +652,9 @@ impl Screen {
+                 let (w, h) = (w.ceil(), h.ceil());
+                 let title = crate::lang::get_or("multiplayer.title", "Play Multiplayer");
+                 // The header's StringWidget, centred in its 33 pixels.
++                if cfg!(feature="visual-client"){
++                    crate::studio_art::heading(batch,atlas,&title,((HEADER-9.)/2.).floor());
++                }else{
+                 let tw = HudBatch::text_width(atlas, &title);
+                 let tx = ((w - tw.ceil()) / 2.0).floor();
+                 batch.text(
+@@ -662,6 +665,7 @@ impl Screen {
+                     u32::MAX,
+                     true,
+                 );
++                }
+                 let games = lan.games();
+                 let (top, bottom, left) = list_area(w, h);
+                 let content = content_height(servers.len(), games.len());
+diff --git a/crates/horizon-client/src/sound_events.rs b/crates/horizon-client/src/sound_events.rs
+index 2d7b2e2..e905e30 100644
+--- a/crates/horizon-client/src/sound_events.rs
++++ b/crates/horizon-client/src/sound_events.rs
+@@ -244,6 +244,8 @@ impl SoundRegistry {
+             let exists = |ns: &str, path: &str| assets.join(ns).join(path).is_file();
+             registry.add_file(&namespace, &text, &exists);
+         }
++        #[cfg(feature = "visual-client")]
++        registry.add_file("visualsfabric", include_bytes!(concat!(env!("VISUAL_ART"), "/sounds.json")), &|ns,_|ns=="visualsfabric");
+         registry
+     }
+     /// No sound event at all: the resources hold no `sounds.json` (sounds not
+diff --git a/crates/horizon-client/src/studio_art.rs b/crates/horizon-client/src/studio_art.rs
+new file mode 100644
+index 0000000..7ab2483
+--- /dev/null
++++ b/crates/horizon-client/src/studio_art.rs
+@@ -0,0 +1,579 @@
++//! Visual's embedded art. No external packs, vanilla particles or mod loader required.
++use crate::hud::{HudAtlas, HudBatch, rgba};
++use std::sync::LazyLock;
++
++struct Clip {
++    ticks: usize,
++    count: usize,
++    quads: Vec<([f32; 12], u32)>,
++}
++static CLIPS: LazyLock<Vec<Clip>> = LazyLock::new(|| {
++    #[cfg(not(feature = "visual-client"))]
++    return Vec::new();
++    #[cfg(feature = "visual-client")]
++    {
++        let data = include_bytes!(concat!(env!("VISUAL_ART"), "/visual-motion.bin"));
++        assert_eq!(&data[0..5], b"VFX1\x11");
++        let mut off = 5;
++        let mut clips = Vec::new();
++        for _ in 0..17 {
++            let ticks = data[off] as usize;
++            let count = data[off + 1] as usize;
++            assert!((1..=60).contains(&ticks) && (1..=180).contains(&count));
++            off += 2;
++            let mut quads = Vec::with_capacity((ticks + 1) * count);
++            for _ in 0..(ticks + 1) * count {
++                let p = std::array::from_fn(|_| {
++                    let n = i16::from_be_bytes([data[off], data[off + 1]]);
++                    off += 2;
++                    n as f32 / 4096.
++                });
++                let color = u32::from_be_bytes(data[off..off + 4].try_into().unwrap());
++                off += 4;
++                quads.push((p, color));
++            }
++            clips.push(Clip {
++                ticks,
++                count,
++                quads,
++            });
++        }
++        assert_eq!(off, data.len());
++        clips
++    }
++});
++pub fn duration(id: i32) -> u32 {
++    CLIPS
++        .get(id.wrapping_sub(1) as usize)
++        .map_or(0, |c| c.ticks as u32)
++}
++/// Linear interpolation in model space. Transparent fragments are omitted.
++pub fn sample(id: i32, t: f32, tint: [u8; 3], mut paint: impl FnMut([[f32; 3]; 4], u32)) {
++    let Some(c) = CLIPS.get(id.wrapping_sub(1) as usize) else {
++        return;
++    };
++    if !(0.0..c.ticks as f32).contains(&t) {
++        return;
++    }
++    let start = t as usize * c.count;
++    let f = t.fract();
++    for q in start..start + c.count {
++        let (a, color) = &c.quads[q];
++        let (b, next) = &c.quads[q + c.count];
++        let alpha = (*color >> 24) as f32;
++        let alpha = (alpha + ((*next >> 24) as f32 - alpha) * f).round() as u8;
++        if alpha <= 1 {
++            continue;
++        }
++        let [_, r, g, b0] = color.to_be_bytes();
++        let [r, g, b0] = if *color & 0xffffff == 0 {
++            tint
++        } else {
++            [r, g, b0]
++        };
++        let p = std::array::from_fn(|i| {
++            std::array::from_fn(|j| {
++                let d = 3 * i + j;
++                a[d] + f * (b[d] - a[d])
++            })
++        });
++        paint(p, rgba(r, g, b0, alpha))
++    }
++}
++#[test]
++#[cfg(feature = "visual-client")]
++fn visual_motion_frames() {
++    for id in 1..=17 {
++        let mut count = 0;
++        sample(id, duration(id) as f32 * 0.33, [255, 255, 255], |p, _| {
++            assert!(p.iter().flatten().all(|n| n.is_finite() && n.abs() < 8.));
++            count += 1
++        });
++        assert!((1..=180).contains(&count));
++        sample(id, duration(id) as f32, [0; 3], |_, _| panic!("expired"));
++    }
++}
++
++// Menu quads and labels use the same subpixel layout at every GUI scale.
++#[derive(serde::Deserialize)]
++struct Advance {
++    codes: Vec<usize>,
++    widths: Vec<u16>,
++}
++static METRICS: LazyLock<[(u8, f32); 9000]> = LazyLock::new(|| {
++    let mut m = [(31, 0.56); 9000];
++    #[cfg(feature = "visual-client")]
++    {
++        let map: Advance = serde_json::from_str(include_str!(concat!(
++            env!("VISUAL_ART"),
++            "/visual-face.json"
++        )))
++        .unwrap();
++        for (i, (c, w)) in map.codes.into_iter().zip(map.widths).enumerate() {
++            m[c] = (i as u8, w as f32 / 2600.);
++        }
++    }
++    m
++});
++pub fn width(s: &str, size: f32) -> f32 {
++    s.chars()
++        .map(|ch| METRICS.get(ch as usize).map_or(0.56, |g| g.1))
++        .sum::<f32>()
++        * size
++}
++pub const PAPER: u32 = 0xfff7f9ff;
++pub const DIM: u32 = 0xffc0b0ad;
++pub const INK: u32 = 0xff1b1417;
++pub const ACCENT: u32 = 0xff6a92ff;
++pub const HOT: u32 = 0xff87aeff;
++pub const SLOT: u32 = 0xff302524;
++pub const CARD: u32 = 0xf71b1313;
++pub const LINE: u32 = 0x18ffffff;
++pub const FACE: &str = "visual/face";
++
++pub struct Canvas<'a> {
++    pub a: &'a HudAtlas,
++    pub b: &'a mut HudBatch,
++    pub ox: f32,
++    pub oy: f32,
++    pub k: f32,
++}
++impl Canvas<'_> {
++    pub fn tex(
++        &mut self,
++        sheet: &str,
++        x: f32,
++        y: f32,
++        w: f32,
++        h: f32,
++        u: f32,
++        v: f32,
++        sw: f32,
++        sh: f32,
++        col: u32,
++    ) {
++        if w <= 0. || h <= 0. || col >> 24 == 0 {
++            return;
++        }
++        let Some(mut r) = self.a.sprites.get(sheet).copied() else {
++            return;
++        };
++        let dx = (r.u1 - r.u0) / r.w as f32;
++        let dy = (r.v1 - r.v0) / r.h as f32;
++        r.u0 += dx * u;
++        r.v0 += dy * v;
++        r.u1 = r.u0 + dx * sw;
++        r.v1 = r.v0 + dy * sh;
++        self.b.rect_uv(
++            self.ox + x * self.k,
++            self.oy + y * self.k,
++            w * self.k,
++            h * self.k,
++            r,
++            col,
++        );
++    }
++    pub fn face(
++        &mut self,
++        x: f32,
++        y: f32,
++        w: f32,
++        h: f32,
++        u: f32,
++        v: f32,
++        sw: f32,
++        sh: f32,
++        col: u32,
++    ) {
++        self.tex(FACE, x, y, w, h, u, v, sw, sh, col);
++    }
++    pub fn spin(
++        &mut self,
++        x: f32,
++        y: f32,
++        angle: f32,
++        dx: f32,
++        dy: f32,
++        w: f32,
++        h: f32,
++        u: f32,
++        v: f32,
++        sw: f32,
++        sh: f32,
++        col: u32,
++    ) {
++        let start = self.b.vertices.len();
++        self.face(x + dx, y + dy, w, h, u, v, sw, sh, col);
++        let (s, c) = angle.sin_cos();
++        let px = self.ox + x * self.k;
++        let py = self.oy + y * self.k;
++        for v in &mut self.b.vertices[start..] {
++            let ax = v.pos[0] - px;
++            let ay = v.pos[1] - py;
++            v.pos = [px + ax * c - ay * s, py + ax * s + ay * c];
++        }
++    }
++    pub fn icon(&mut self, i: usize, x: f32, y: f32, size: f32, col: u32) {
++        self.face(
++            x,
++            y,
++            size,
++            size,
++            (i % 16 * 64) as f32,
++            (256 + i / 16 * 64) as f32,
++            64.,
++            64.,
++            col,
++        );
++    }
++    pub fn disc(&mut self, x: f32, y: f32, r: f32, col: u32) {
++        self.face(x - r, y - r, 2. * r, 2. * r, 64., 384., 64., 64., col);
++    }
++    pub fn glow(&mut self, x: f32, y: f32, r: f32, col: u32) {
++        self.face(x - r, y - r, 2. * r, 2. * r, 272., 384., 128., 128., col);
++    }
++    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: u32) {
++        if w > 0. && h > 0. {
++            self.b.fill(
++                self.a,
++                self.ox + x * self.k,
++                self.oy + y * self.k,
++                w * self.k,
++                h * self.k,
++                col,
++            );
++        }
++    }
++    pub fn round(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, col: u32) {
++        let r = r.min(w / 2.).min(h / 2.);
++        if r <= 1. {
++            self.rect(x, y, w, h, col);
++            return;
++        }
++        self.face(x, y, r, r, 0., 384., 24., 24., col);
++        self.face(x + w - r, y, r, r, 40., 384., 24., 24., col);
++        self.face(x, y + h - r, r, r, 0., 424., 24., 24., col);
++        self.face(x + w - r, y + h - r, r, r, 40., 424., 24., 24., col);
++        self.rect(x + r, y, w - 2. * r, h, col);
++        self.rect(x, y + r, r, h - 2. * r, col);
++        self.rect(x + w - r, y + r, r, h - 2. * r, col);
++    }
++    pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, col: u32) {
++        self.round(x - 1., y - 1., w + 2., h + 2., r + 1., 0x24ffffff);
++        self.round(x, y, w, h, r, col);
++    }
++    pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, col: u32) {
++        let f = size / 26.;
++        let mut cursor = x;
++        for ch in s.chars() {
++            let (id, advance) = METRICS.get(ch as usize).copied().unwrap_or((31, 0.56));
++            if id != 0 {
++                self.face(
++                    cursor - 2. * f,
++                    y - 20.5 * f,
++                    32. * f,
++                    40. * f,
++                    (id % 32) as f32 * 32.,
++                    (id / 32) as f32 * 40.,
++                    32.,
++                    40.,
++                    col,
++                );
++            }
++            cursor += advance * size;
++        }
++    }
++    pub fn center(&mut self, s: &str, x: f32, y: f32, size: f32, col: u32) {
++        self.text(s, x - width(s, size) * 0.5, y, size, col)
++    }
++    pub fn right(&mut self, s: &str, x: f32, y: f32, size: f32, col: u32) {
++        self.text(s, x - width(s, size), y, size, col)
++    }
++    pub fn tab_art(&mut self, i: usize, x: f32, y: f32, w: f32, h: f32) {
++        let (sheet, u, v, sw, sh) = if i < 4 {
++            (
++                "visual/studio",
++                2. + (i % 2) as f32 * 192.,
++                35. + (i / 2) as f32 * 128.,
++                188.,
++                58.,
++            )
++        } else {
++            (
++                "visual/modes",
++                2.,
++                if i == 4 { 825. } else { 210. },
++                1250.,
++                386.,
++            )
++        };
++        self.cover_top(sheet, x, y, w, h, 11., u, v, sw, sh, 0xffffffff);
++    }
++    pub fn cover_top(
++        &mut self,
++        src: &str,
++        x: f32,
++        y: f32,
++        w: f32,
++        h: f32,
++        r: f32,
++        u: f32,
++        v: f32,
++        sw: f32,
++        sh: f32,
++        col: u32,
++    ) {
++        let r = r.min(h).min(w / 2.).max(0.);
++        let steps = (r * self.k).ceil().clamp(1., 24.) as usize;
++        let dh = r / steps as f32;
++        for i in 0..steps {
++            let top = i as f32 * dh;
++            let mid = r - top - dh * 0.5;
++            let pad = r - (r * r - mid * mid).max(0.).sqrt();
++            self.tex(
++                src,
++                x + pad,
++                y + top,
++                w - 2. * pad,
++                dh,
++                u + sw * pad / w,
++                v + sh * top / h,
++                sw * (1. - 2. * pad / w),
++                sh * dh / h,
++                col,
++            );
++        }
++        self.tex(
++            src,
++            x,
++            y + r,
++            w,
++            h - r,
++            u,
++            v + sh * r / h,
++            sw,
++            sh * (1. - r / h),
++            col,
++        );
++    }
++    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32) {
++        let sw = (1672f32).min(w * 941. / h) * 0.968;
++        let sh = (941f32).min(h * 1672. / w) * 0.968;
++        let sx = (1672. - sw)
++            * if w / h < 1.726 {
++                0.81
++            } else {
++                0.5 + 0.24 * (t * 0.105).sin()
++            };
++        let sy = (941. - sh) * (0.44 + 0.08 * (t * 0.162).sin());
++        self.tex("visual/summit", x, y, w, h, sx, sy, sw, sh, 0xffffffff);
++    }
++    pub fn petals(&mut self, w: f32, h: f32, t: f32) {
++        for i in 0..31 {
++            let f = (i as f32 * 0.618 + t * (0.034 + 0.007 * (i % 4) as f32)).fract();
++            let a = std::f32::consts::TAU * f + i as f32 * 3.41 + t * 0.41;
++            let x = w * (i as f32 * 0.374 + 0.64 - 0.29 * f + 0.061 * a.sin()).fract();
++            let sz = 6. + (i * 7 % 11) as f32;
++            let alpha = ((f.min(1. - f) * 10.).min(1.) * (122 + i % 4 * 29) as f32) as u8;
++            self.spin(
++                x,
++                f * (h + 60.) - 30.,
++                a * 1.1,
++                -sz / 2.,
++                -sz / 2.,
++                sz,
++                (sz * a.cos().abs()).max(3.),
++                164.,
++                514.,
++                64.,
++                64.,
++                if i % 2 == 0 {
++                    rgba(255, 190, 196, alpha)
++                } else {
++                    rgba(255, 156, 120, alpha)
++                },
++            );
++        }
++    }
++    pub fn motion(&mut self, id: i32, t: f32, x: f32, y: f32, scale: f32, tint: [u8; 3]) {
++        sample(id, t, tint, |p, c| {
++            self.b.fill_quad(
++                self.a,
++                p.map(|[dx, dy, dz]| {
++                    [
++                        self.ox + (x + dx * scale) * self.k,
++                        self.oy + (y + (-dy + 0.31 * dz) * scale) * self.k,
++                    ]
++                }),
++                c,
++            )
++        })
++    }
++}
++
++/// Renderer used by live buttons and sliders, retaining the native interaction and narration paths.
++pub fn widget(
++    batch: &mut HudBatch,
++    a: &HudAtlas,
++    rect: [f32; 4],
++    text: &str,
++    active: bool,
++    over: bool,
++    value: Option<f32>,
++) -> bool {
++    let [x, y, w, h] = rect;
++    let (w, h) = (w * 3., h * 3.);
++    let col = |key: &str| crate::lang::get(key) == text;
++    let main = active
++        && !text.is_empty()
++        && [
++            "menu.returnToGame",
++            "gui.done",
++            "gui.yes",
++            "selectServer.select",
++            "selectWorld.select",
++            "selectWorld.create",
++        ]
++        .iter()
++        .any(|k| col(k));
++    let danger = active
++        && (col("menu.disconnect")
++            || col("menu.returnToMenu")
++            || col("selectServer.delete")
++            || col("selectWorld.delete"));
++    let hot = active && over;
++    let border = if main || hot {
++        HOT
++    } else if active {
++        0xff514449
++    } else {
++        0xff392f31
++    };
++    let fill = if !active {
++        0xff291f20
++    } else if main {
++        if hot { HOT } else { ACCENT }
++    } else if danger {
++        if hot { 0xff393060 } else { 0xff2f2336 }
++    } else if hot {
++        0xff443640
++    } else {
++        0xff332727
++    };
++    let color = if !active {
++        0xffa09092
++    } else if main {
++        INK
++    } else if danger {
++        0xffa5a7ff
++    } else {
++        PAPER
++    };
++    let mut b = Canvas {
++        b: batch,
++        a,
++        ox: x,
++        oy: y,
++        k: 1. / 3.,
++    };
++    let r = (h / 3.).min(w / 3.).min(14.);
++    if r < 3. {
++        return false;
++    }
++    b.round(0., 0., w, h, r, border);
++    b.round(2., 2., w - 4., h - 4., r - 2., fill);
++    let mut cy = h / 2.;
++    if let Some(value) = value {
++        let d = (w - 24.) * value.clamp(0., 1.);
++        let y = h - 12.;
++        b.round(12., y - 2., w - 24., 4., 2., 0xff5d4e51);
++        if d > 0. {
++            b.round(12., y - 2., d, 4., 2., if active { ACCENT } else { DIM });
++        }
++        b.disc(
++            12. + d,
++            y,
++            if hot { 8. } else { 6. },
++            if active { PAPER } else { DIM },
++        );
++        cy -= 6.;
++    }
++    let text = text.replace(['‑', '‐'], "-").replace('\u{a0}', " ");
++    if text
++        .chars()
++        .any(|c| c != '?' && METRICS.get(c as usize).is_none_or(|m| m.0 == 31))
++    {
++        return false;
++    }
++    let mut font = (h * 0.49).min(if value.is_some() { 22. } else { 25. });
++    while font > 16. && width(&text, font) > w - 18. {
++        font -= 1.;
++    }
++    if width(&text, font) > w - 6. {
++        return false;
++    }
++    if main && width(&text, font) < w - 55. {
++        let start = (w - width(&text, font) - 36.) / 2.;
++        b.icon(
++            if col("gui.done") || col("gui.yes") {
++                22
++            } else {
++                16
++            },
++            start,
++            cy - 14.,
++            28.,
++            color,
++        );
++        b.text(&text, start + 36., cy, font, color);
++    } else {
++        b.center(&text, w / 2., cy, font, color);
++    }
++    true
++}
++
++pub fn heading(batch: &mut HudBatch, a: &HudAtlas, text: &str, y: f32) {
++    let cx = batch.width * 1.5;
++    let mut b = Canvas {
++        a,
++        b: batch,
++        ox: 0.,
++        oy: 0.,
++        k: 1. / 3.,
++    };
++    let wing = width(text, 29.) / 2. + 18.;
++    b.center(text, cx, y * 3. + 12., 29., PAPER);
++    if cx > wing + 32. {
++        b.round(cx - wing - 30., y * 3. + 11., 30., 3., 1., ACCENT);
++        b.round(cx + wing, y * 3. + 11., 30., 3., 1., ACCENT);
++    }
++}
++/// Extra translations also work with the minimal en_us-only prepared resources.
++/// Real language packs keep precedence, and no global setting is overwritten.
++pub fn language(sources: &[&dyn crate::lang::ResourceSource], code: &str) -> crate::lang::Language {
++    #[cfg(feature = "visual-client")]
++    {
++        struct Labels;
++        impl crate::lang::ResourceSource for Labels {
++            fn read(&self, path: &str) -> Option<Vec<u8>> {
++                match path {
++                    "assets/minecraft/lang/de_de.json" => Some(
++                        include_bytes!(concat!(env!("VISUAL_ART"), "/studio-de.json")).to_vec(),
++                    ),
++                    "assets/minecraft/lang/ru_ru.json" => Some(
++                        include_bytes!(concat!(env!("VISUAL_ART"), "/studio-ru.json")).to_vec(),
++                    ),
++                    "assets/minecraft/lang/en_us.json" => {
++                        Some(br#"{"visual.menu":"Quick menu"}"#.to_vec())
++                    }
++                    _ => None,
++                }
++            }
++        }
++        let mut all: Vec<&dyn crate::lang::ResourceSource> = vec![&Labels];
++        all.extend_from_slice(sources);
++        crate::lang::Language::load(&all, code)
++    }
++    #[cfg(not(feature = "visual-client"))]
++    crate::lang::Language::load(sources, code)
++}
+diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
+index 3961944..44a5c73 100644
+--- a/crates/horizon-client/src/title.rs
++++ b/crates/horizon-client/src/title.rs
+@@ -144,6 +144,7 @@ pub struct Title {
+     /// The prepared resource root: the flat preset list and block registry.
+     resources: PathBuf,
+     pub started: std::time::Instant,
++    visual_scene:u8,
+     search: String,
+     search_focused: bool,
+     /// The focused text field's cursor, selection and scroll.
+@@ -250,6 +251,7 @@ impl Title {
+             saves,
+             resources: resources.to_owned(),
+             started: now,
++            visual_scene:if cfg!(feature="visual-client"){std::fs::read_to_string("visual-scene.txt").ok().and_then(|s|s.trim().parse::<u8>().ok()).unwrap_or_default().min(2)}else{0},
+             search: String::new(),
+             search_focused: false,
+             caret: RefCell::default(),
+@@ -670,6 +672,86 @@ impl Title {
+         }
+         folder
+     }
++    fn visual_frame(w:f32,h:f32)->(f32,f32,f32){
++        let k=(w/1216.).min(h/800.);
++        (k,(w*0.065).clamp(72.*k,185.*k),(h-452.*k)*0.5)
++    }
++    fn visual_height(id:u8,k:f32)->f32{
++        k*match id{1|4=>216.,2|7=>54.,80..=82=>48.,_=>68.}
++    }
++    fn visual_home(&self,atlas:&HudAtlas,batch:&mut HudBatch,cursor:(f32,f32),w:f32,h:f32){
++        use crate::studio_art::*;
++        let (k,l,y)=Self::visual_frame(w,h);
++        let mut b=Canvas{a:atlas,b:batch,ox:0.,oy:0.,k};
++        let t=self.started.elapsed().as_secs_f32();
++        let vw=w/k;let vh=h/k;
++        if self.visual_scene==0{
++            b.image(-1.,-1.,vw+2.,vh+2.,t);
++        }else{
++            let u=(1254f32).min(vw*627./vh)*0.97;
++            let v=(627f32).min(vh*1254./vw)*0.97;
++            let start=if self.visual_scene==1{0.}else{627.};
++            b.tex("visual/modes",-1.,-1.,vw+2.,vh+2.,(1254.-u)*(0.5+0.12*(t*0.11).sin()),start+(627.-v)*0.5,u,v,0xffffffff);
++        }
++        b.face(0.,0.,vw*0.68,vh,144.,384.,64.,64.,0xb0190709);
++        b.face(0.,vh*2./3.,vw,vh/3.,208.,384.,64.,64.,0xbd18090b);
++        b.petals(vw,vh,t);
++        let x=l/k;let y=y/k;
++        b.glow(x+64.,y+55.,190.,0x334669ff);
++        b.icon(0,x-10.,y-5.,110.,ACCENT);
++        b.face(x+99.,y+13.,275.,68.,403.,384.,400.,99.,PAPER);
++        b.rect(x+5.,y+104.,90.,2.,0x75bed0ff);
++        b.rect(x+282.,y+104.,90.,2.,0x75bed0ff);
++        b.center("C   L   I   E   N   T",x+189.,y+104.,19.,0xffd4deff);
++        let v=format!("Rust  /  {}  /  Beta",horizon_core::VANILLA_VERSION);
++        b.panel(x,37.,width(&v,17.)+60.,44.,20.,0xce281e21);
++        b.disc(x+22.,59.,5.,0xffbbe877);
++        b.text(&v,x+38.,59.,17.,PAPER);
++        b.panel(x,y+383.,620.,76.,19.,0xe3271b20);
++        b.panel(vw-340.,vh-93.,294.,66.,14.,0xe3271b20);
++        let lang=lang::code();
++        let hint=if lang.starts_with("de"){("Shift rechts","Schnellmenü im Spiel")}else if lang.starts_with("ru"){("Правый Shift","Быстрое меню в игре")}else{("Right Shift","Quick menu in game")};
++        let hw=width(hint.0,16.)+30.;
++        b.round(x,vh-79.,hw,38.,10.,0xdf312325);
++        b.center(hint.0,x+hw/2.,vh-60.,16.,HOT);
++        b.text(hint.1,x+hw+14.,vh-60.,17.,PAPER);
++        for button in self.buttons(w,h){
++            let id=button.id;
++            let bh=Self::visual_height(id,k);
++            let over=cursor.0>=button.x&&cursor.0<button.x+button.w&&cursor.1>=button.y&&cursor.1<button.y+bh;
++            let x=button.x/k;let y=button.y/k-if over&&matches!(id,1|4){5.}else{0.};
++            let w=button.w/k;let h=bh/k;
++            let cy=y+h/2.;
++            let label=button.label.trim_end_matches(['.','…']);
++            let icon=match id{1=>1,4=>2,5=>4,2=>6,3=>3,6=>5,_=>15};
++            if id==1||id==4{
++                b.round(x-2.,y-2.,w+4.,h+4.,20.,if over{ACCENT}else{0x60ffe3e3});
++                b.round(x,y,w,h,18.,if over{0xff372831}else{0xff251a1b});
++                let v=if id==1{1.}else{628.};
++                b.cover_top("visual/modes",x,y,w,150.,18.,2.,v,1250.,625.,0xffffffff);
++                b.icon(icon,x+18.,y+169.,28.,if id==1{HOT}else{0xffffb3ca});
++                b.text(label,x+55.,y+183.,if width(label,22.)>180.{18.}else{22.},PAPER);
++                b.disc(x+w-34.,y+183.,19.,if over{HOT}else{0x24ffffff});
++                b.icon(16,x+w-46.,y+171.,24.,if over{INK}else{PAPER});
++            }else if id>=80{
++                let selected=id-80==self.visual_scene;
++                b.round(x-2.,y-2.,w+4.,h+4.,9.,if selected{ACCENT}else if over{PAPER}else{0x14ffffff});
++                if id==80{b.image(x,y,w,h,t);}else{b.tex("visual/modes",x,y,w,h,1.,if id==81{1.}else{628.},1252.,625.,0xffffffff);}
++                if selected{b.disc(x+w-13.,y+h-12.,10.,ACCENT);b.icon(22,x+w-21.,y+h-20.,16.,INK);}
++            }else if id==7||id==2{
++                b.panel(x,y,w,h,14.,if over{0xff463346}else{0xcd241213});
++                b.icon(icon,x+11.,y+11.,32.,if over{HOT}else{PAPER});
++            }else{
++                if over{b.round(x,y,w,h,14.,0x22ffffff);}
++                if id!=5{b.rect(x,cy-17.,1.,34.,LINE);}
++                let mut font=18.;while width(label,font)>w-48.&&font>14.{font-=1.;}
++                let a=x+(w-width(label,font)-34.)/2.;
++                b.icon(icon,a,cy-13.,26.,if over{HOT}else{PAPER});
++                b.text(label,a+34.,cy,font,if over{HOT}else{PAPER});
++            }
++        }
++    }
++
+     fn buttons(&self, w: f32, h: f32) -> Vec<Button> {
+         // The game rules draw and press their own.
+         if self.rules.borrow().is_some() {
+@@ -686,17 +768,21 @@ impl Title {
+             icon: None,
+         };
+         match &self.mode {
+-            Mode::Main if cfg!(feature = "visual-client") => {
+-                let cx = (w / 2.0).floor();
+-                let y = (h / 2.0).floor() - 12.0;
+-                vec![
+-                    b(cx - 100.0, y, 200.0, &lang::get_or("menu.singleplayer", "Singleplayer"), true, 1),
+-                    b(cx - 100.0, y + 26.0, 200.0, &lang::get_or("menu.multiplayer", "Multiplayer"), true, 4),
+-                    b(cx - 100.0, y + 52.0, 98.0, &lang::get_or("menu.options", "Options..."), true, 3),
+-                    b(cx + 2.0, y + 52.0, 98.0, &lang::get_or("gui.friends.open", "Friends"), true, 5),
+-                    b(cx - 100.0, y + 78.0, 98.0, &lang::get_or("options.language", "Language..."), true, 6),
+-                    b(cx + 2.0, y + 78.0, 98.0, &lang::get_or("menu.quit", "Quit Game"), true, 2),
+-                ]
++            Mode::Main if cfg!(feature="visual-client") => {
++                let (k,x,y)=Self::visual_frame(w,h);
++                let mut buttons=vec![
++                    b(x,y+140.*k,301.*k,&lang::get_or("menu.singleplayer","Singleplayer"),true,1),
++                    b(x+319.*k,y+140.*k,301.*k,&lang::get_or("menu.multiplayer","Multiplayer"),true,4),
++                    b(x+4.*k,y+387.*k,204.*k,&lang::get_or("gui.friends.open","Friends"),true,5),
++                    b(x+208.*k,y+387.*k,204.*k,&lang::get_or("options.language","Language"),true,6),
++                    b(x+412.*k,y+387.*k,204.*k,&lang::get_or("menu.options","Options"),true,3),
++                    b(w-98.*k,38.*k,54.*k,&lang::get_or("menu.quit","Quit Game"),true,2),
++                    b(w-164.*k,38.*k,54.*k,&lang::get_or("options.accessibility","Accessibility"),true,7),
++                ];
++                let lang=lang::code();
++                let title=if lang.starts_with("de"){"Hintergrund"}else if lang.starts_with("ru"){"Фон"}else{"Background"};
++                for i in 0..3{buttons.push(b(w-(331.-95.*i as f32)*k,h-84.*k,86.*k,&format!("{title} {}",i+1),true,80+i));}
++                buttons
+             }
+             Mode::Main => {
+                 let cx = (w / 2.0).floor();
+@@ -940,24 +1026,8 @@ impl Title {
+             return rules.draw(batch, atlas, cursor);
+         }
+         match &self.mode {
+-            Mode::Main if cfg!(feature = "visual-client") => {
+-                batch.fill(atlas, 0.0, 0.0, w, h, rgba(7, 13, 26, 180));
+-                let cx = (w / 2.0).floor();
+-                let y = (h / 2.0).floor() - 12.0;
+-                batch.fill(atlas, cx - 116.0, y - 76.0, 232.0, 184.0, rgba(13, 21, 38, 210));
+-                let pulse = (self.started.elapsed().as_secs_f32() * 0.6).sin() * 0.5 + 0.5;
+-                batch.fill(atlas, cx - 36.0, y - 61.0, 72.0, 2.0, rgba(174, 130, 255, (190.0 + pulse * 65.0) as u8));
+-                let label = "VISUAL CLIENT";
+-                let width = HudBatch::text_width(atlas, label);
+-                let start = batch.vertices.len();
+-                batch.text(atlas, label, 0.0, 0.0, rgba(235, 241, 255, 255), false);
+-                for v in &mut batch.vertices[start..] {
+-                    v.pos = [cx - width + v.pos[0] * 2.0, y - 47.0 + v.pos[1] * 2.0];
+-                }
+-                centered(atlas, batch, "RUST EDITION / BETA", y - 21.0, rgba(167, 190, 216, 255));
+-                let version = format!("Visual Client / Minecraft {}", horizon_core::VANILLA_VERSION);
+-                batch.text(atlas, &version, 8.0, h - 22.0, rgba(173, 187, 209, 255), false);
+-                batch.text(atlas, "Based on Horizon / MIT", 8.0, h - 10.0, rgba(126, 143, 166, 255), false);
++            Mode::Main if cfg!(feature="visual-client") => {
++                self.visual_home(atlas,batch,cursor,w,h);
+             }
+             Mode::Main => {
+                 // LogoRenderer: the logo's top 44 of 64 rows, then the edition
+@@ -1275,12 +1345,20 @@ impl Title {
+             ),
+         }
+         for b in self.buttons(w, h) {
++            if cfg!(feature="visual-client") && matches!(self.mode,Mode::Main) {
++                crate::widgets::record(&b.label, [b.x,b.y,b.w,Self::visual_height(b.id,Self::visual_frame(w,h).0)], b.enabled);
++                continue;
++            }
+             crate::widgets::record(&b.label, [b.x, b.y, b.w, 20.0], b.enabled);
+             let hover = b.enabled
+                 && cursor.0 >= b.x
+                 && cursor.0 < b.x + b.w
+                 && cursor.1 >= b.y
+                 && cursor.1 < b.y + 20.0;
++            if cfg!(feature="visual-client") && b.icon.is_none(){
++                crate::ui::button(batch,atlas,b.x,b.y,b.w,20.,&crate::text::Text::literal(&b.label),b.enabled,hover);
++                continue;
++            }
+             let sprite = if !b.enabled {
+                 "gui/sprites/widget/button_disabled"
+             } else if hover {
+@@ -1289,12 +1367,7 @@ impl Title {
+                 "gui/sprites/widget/button"
+             };
+             // Nine-slice approximation: left and right halves of the 200-wide sprite.
+-            if cfg!(feature = "visual-client") && matches!(self.mode, Mode::Main) {
+-                let fill = if b.id == 1 { rgba(117, 78, 190, 255) }
+-                    else if hover { rgba(51, 66, 94, 255) } else { rgba(28, 40, 62, 255) };
+-                batch.fill(atlas, b.x, b.y, b.w, 20.0, fill);
+-                if hover { batch.fill(atlas, b.x, b.y, 2.0, 20.0, rgba(114, 226, 236, 255)); }
+-            } else if let Some(r) = atlas.sprites.get(sprite).copied() {
++            if let Some(r) = atlas.sprites.get(sprite).copied() {
+                 let half = b.w / 2.0;
+                 let mut left = r;
+                 left.u1 = r.u0 + (r.u1 - r.u0) * (half / r.w as f32);
+@@ -1381,7 +1454,12 @@ impl Title {
+         let hit = self
+             .buttons(w, h)
+             .into_iter()
+-            .find(|b| b.enabled && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + 20.0)
++            .find(|b| {
++                let bh=if cfg!(feature="visual-client") && matches!(self.mode,Mode::Main){
++                    Self::visual_height(b.id,Self::visual_frame(w,h).0)
++                }else{20.};
++                b.enabled && x>=b.x && x<b.x+b.w && y>=b.y && y<b.y+bh
++            })
+             .map(|b| b.id);
+         if matches!(self.mode, Mode::CreateFlat { .. }) {
+             self.flat_click(x, y, (w, h), hit);
+@@ -1394,6 +1472,11 @@ impl Title {
+     }
+     fn click_action(&mut self, x: f32, y: f32, (w, h): (f32, f32), hit: Option<u8>) -> Action {
+         match (&mut self.mode, hit) {
++            (Mode::Main,Some(n @ 80..=82)) if cfg!(feature="visual-client")=>{
++                self.visual_scene=n-80;
++                if let Err(e)=std::fs::write("visual-scene.txt",self.visual_scene.to_string()){log::warn!("Visual: cannot save background {e}");}
++                Action::None
++            }
+             (Mode::Main, Some(1)) => {
+                 self.enter_singleplayer();
+                 Action::None
+diff --git a/crates/horizon-client/src/ui.rs b/crates/horizon-client/src/ui.rs
+index 49ce950..deadfde 100644
+--- a/crates/horizon-client/src/ui.rs
++++ b/crates/horizon-client/src/ui.rs
+@@ -326,9 +326,7 @@ pub fn button(
+         "gui/sprites/widget/button"
+     };
+     if cfg!(feature = "visual-client") {
+-        let background = if !active { rgba(22, 25, 35, 220) } else if hover { rgba(65, 48, 100, 245) } else { rgba(32, 35, 51, 240) };
+-        batch.fill(atlas, x, y, w, h, background);
+-        batch.fill(atlas, x, y + h - 1.0, w, 1.0, if hover && active { rgba(105, 225, 240, 255) } else { rgba(89, 73, 125, 200) });
++        if crate::studio_art::widget(batch,atlas,[x,y,w,h],&label.plain(),active,hover,None){return;}
+     } else {
+         nine_slice(batch, atlas, sprite, x, y, w, h, u32::MAX);
+     }
+@@ -369,6 +367,12 @@ pub fn slider(
+         // A controller's D-pad can focus it (Horizon's controller support).
+         crate::widgets::target_as([x, y, w, 20.0], kind);
+     }
++    if cfg!(feature="visual-client"){
++        if !crate::studio_art::widget(batch,atlas,[x,y,w,20.],&label.plain(),active,hover,Some(value)){
++            centered_text(batch, atlas, label, x+2.,y+4.,w-4.,if active{u32::MAX}else{0xffa0a0a0});
++        }
++        return;
++    }
+     let track = if hover && active {
+         "gui/sprites/widget/slider_highlighted"
+     } else {
+@@ -413,8 +417,11 @@ pub fn menu_background(
+     in_world: bool,
+ ) {
+     if cfg!(feature = "visual-client") {
+-        batch.fill(atlas, x, y, w, h, rgba(12, 16, 28, if in_world { 210 } else { 250 }));
+-        batch.fill(atlas, x, y, w, 2.0, rgba(115, 79, 190, 220));
++        if !in_world && w>0. && h>0.{
++            let mut canvas=crate::studio_art::Canvas{a:atlas,b:batch,ox:x,oy:y,k:1.};
++            canvas.image(0.,0.,w,h,0.);
++        }
++        batch.fill(atlas,x,y,w,h,if in_world{0x9b15090a}else{0xbd1d0d11});
+         return;
+     }
+     let sprite = if in_world {
+@@ -436,6 +443,11 @@ pub fn separators(
+     footer_top: f32,
+     in_world: bool,
+ ) {
++    if cfg!(feature="visual-client"){
++        batch.fill(atlas,0.,header_bottom,batch.width,0.5,0x24ffffff);
++        batch.fill(atlas,0.,footer_top,batch.width,0.5,0x24ffffff);
++        return;
++    }
+     let (header, footer) = if in_world {
+         (
+             "gui/inworld_header_separator",
+@@ -476,6 +488,10 @@ pub fn list_background(
+     bottom: f32,
+     in_world: bool,
+ ) {
++    if cfg!(feature="visual-client"){
++        batch.fill(atlas,0.,top,batch.width,bottom-top,0xce1d1415);
++        return;
++    }
+     let sprite = if in_world {
+         "gui/inworld_menu_list_background"
+     } else {

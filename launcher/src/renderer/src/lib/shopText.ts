@@ -1,0 +1,116 @@
+import { companions,hats } from '../../../shared/client-preferences'
+import { useLang } from './i18n'
+// Position in these lists is the stable numeric ID used by existing profiles.
+export const options = {
+  de: {
+    companions, hats, positions: ['Auf dem Kopf','Linke Schulter','Rechte Schulter','Folgt mir'],
+    motions: ['Passend zum Begleiter','Laufen','Fliegen'], scarves: ['Keiner','Rosa','Blau','Mint'],
+    shoes: ['Keine','Rosa','Blau','Hasenpantoffeln']
+  },
+  en: {
+    companions: ['Mini-Me','Kitten','Puppy','Fox cub','Bunny','Bird','Chick','Crystal dragon','Cloud spirit','Panda','Red panda','Penguin','Mochi','Forest spirit','Bumblebee','Axolotl','Turtle','Enderling'],
+    hats: ['None','Gold','Turtle','Pumpkin','Cake','Flower','Dragon','Beanie','Cat ears','Bunny ears','Red cap'],
+    positions: ['On my head','Left shoulder','Right shoulder','Follow me'],
+    motions: ['Automatic','Walk','Fly'], scarves: ['None','Pink','Blue','Mint'],
+    shoes: ['None','Pink','Blue','Bunny slippers']
+  },
+  ru: {
+    companions: ['Мини-я','Котёнок','Щенок','Лисёнок','Зайчик','Птичка','Цыплёнок','Кристальный дракон','Дух облаков','Панда','Красная панда','Пингвин','Моти','Дух леса','Шмель','Аксолотль','Черепаха','Эндерлинг'],
+    hats: ['Нет','Золото','Черепаха','Тыква','Торт','Цветок','Дракон','Шапка','Кошачьи ушки','Заячьи ушки','Красная шапка'],
+    positions: ['На голове','Левое плечо','Правое плечо','Следовать за мной'],
+    motions: ['Автоматически','Ходить','Летать'], scarves: ['Нет','Розовый','Синий','Мятный'],
+    shoes: ['Нет','Розовые','Синие','Тапочки-зайцы']
+  }
+}
+
+const copy = {
+  free:['Gratis','Free','Бесплатно'],
+  shop:['Cosmetics','Cosmetics','Косметика'],
+  all:['Alle','All','Все'],
+  allFree:['Alles gratis','All free','Всё бесплатно'],
+  find:['Suchen','Search','Поиск'],
+  favorites:['Favoriten','Favorites','Избранное'],
+  favorite:['Als Favorit markieren','Add to favorites','В избранное'],
+  unfavorite:['Aus Favoriten entfernen','Remove from favorites','Из избранного'],
+  equipped:['Ausgerüstet','Equipped','Надето'],
+  equip:['Ausrüsten','Equip','Надеть'],
+  unequip:['Ablegen','Unequip','Снять'],
+  configure:['Anpassen','Customize','Настроить'],
+  edit:['Bearbeiten','Edit skin','Изменить'],
+  capeStudio:['Cape-Studio','Cape studio','Плащи'],
+  importSkin:['Skin importieren','Import skin','Импорт скина'],
+  studio:['Skin-Studio','Skin studio','Редактор скинов'],
+  blank:['Eigenen Skin erstellen','Create a skin','Создать скин'],
+  library:['Meine Skins','My skins','Мои скины'],
+  more:['Weitere Aktionen','More actions','Ещё'],
+  nothing:['Keine Treffer','Nothing found','Ничего не найдено'],
+  tryAgain:['Alle anzeigen','Show all','Показать все'],
+  emptyStars:['Deine Favoriten erscheinen hier.','Your favorites will appear here.','Здесь появится избранное.'],
+  clear:['Standard-Skin','Default skin','Стандартный скин'],
+  local:['Lokal','Local','Локально'],
+  file:['Eigener Skin','Your skin','Мой скин'],
+  saved:['Als Kopie gespeichert','Saved a copy','Копия сохранена'],
+  export:['PNG exportieren','Export PNG','Скачать PNG'],
+  applyLocal:['Lokal anziehen','Wear locally','Надеть локально'],
+  applyOnline:['Auf Minecraft hochladen','Upload to Minecraft','Загрузить в Minecraft'],
+  onlineHint:['Diesen Skin auf das aktive Microsoft-Konto hochladen? Andere Spieler können ihn sehen.','Upload this skin to your active Microsoft account? Other players can see it.','Загрузить скин в активный аккаунт Microsoft? Его увидят другие игроки.'],
+  localHint:['Nur auf diesem Gerät. Im Spiel ab dem nächsten Start.','Only on this device. In game on next launch.','Только на этом устройстве. В игре со следующего запуска.'],
+  java:['Java mit Visual-Erweiterung','Java with Visual extension','Java с дополнением Visual'],
+  help:['Wer sieht das?','Who can see it?','Кто это увидит?'],
+  helpSkin:['Offline-Skins sind im Launcher und beim nächsten Spielstart lokal sichtbar. Java verwendet dafür ab 1.8 ein Ressourcenpaket. Andere Figuren mit derselben Standardtextur können auf deinem Gerät gleich aussehen. Java bestimmt die Armbreite. Rust übernimmt das gewählte Modell.','Offline skins are visible locally in the launcher and on the next game launch. Java 1.8+ uses a resource pack. Other players with the same default texture may look like you on this device. Java determines arm width. Rust uses the selected model.','Офлайн-скины видны локально в лаунчере и со следующего запуска игры. В Java 1.8+ используется набор ресурсов. Другие игроки с такой же базовой текстурой могут выглядеть так же. Ширину рук определяет Java. Rust использует выбранную модель.'],
+  helpAccount:['Ein Upload auf ein Microsoft-Konto erfolgt nur nach Bestätigung.','Uploading to a Microsoft account always requires confirmation.','Загрузка в аккаунт Microsoft требует подтверждения.'],
+  helpCape:['Capes und Begleiter gelten für alle Profile.','Capes and companions are shared across your profiles.','Плащи и спутники общие для всех профилей.'],
+  rotation:['Figur drehen','Turn player','Повернуть'],
+  seeBack:['Rückseite','Back','Сзади'],
+  front:['Vorne','Front','Спереди'],
+  back:['Hinten','Back','Сзади'],
+  left:['Links','Left','Слева'],
+  right:['Rechts','Right','Справа'],
+  top:['Oben','Top','Сверху'],
+  bottom:['Unten','Bottom','Снизу'],
+  head:['Kopf','Head','Голова'],
+  body:['Oberkörper','Body','Тело'],
+  rightArm:['Rechter Arm','Right arm','Правая рука'],
+  leftArm:['Linker Arm','Left arm','Левая рука'],
+  rightLeg:['Rechtes Bein','Right leg','Правая нога'],
+  leftLeg:['Linkes Bein','Left leg','Левая нога'],
+  part:['Körperteil','Body part','Часть тела'],
+  side:['Seite','Side','Сторона'],
+  base:['Grundfarbe','Base','Основа'],
+  overlay:['Zweite Ebene','Outer layer','Второй слой'],
+  primary:['Farbe','Color','Цвет'],
+  draw:['Stift','Pencil','Карандаш'],
+  erase:['Radierer','Eraser','Ластик'],
+  pick:['Pipette','Eyedropper','Пипетка'],
+  fill:['Füllen','Fill','Заливка'],
+  replace:['Farbe überall ersetzen','Replace color everywhere','Заменить цвет везде'],
+  replaceHint:['Wähle die neue Farbe und klicke im Raster auf die alte.','Choose a new color and click the old color on the grid.','Выбери новый цвет и нажми на старый в сетке.'],
+  undo:['Rückgängig','Undo','Отменить'],
+  redo:['Wiederholen','Redo','Повторить'],
+  paint:['Zeichenfläche','Paint area','Холст'],
+  skinName:['Skin-Name','Skin name','Название скина'],
+  copy:['Kopie speichern','Save a copy','Сохранить копию'],
+  discard:['Änderungen verwerfen?','Discard changes?','Отменить изменения?'],
+  lose:['Ungespeicherte Änderungen gehen verloren.','Unsaved edits will be lost.','Несохранённые изменения пропадут.'],
+  discardBtn:['Verwerfen','Discard','Сбросить'],
+  custom:['Eigene Farbe','Custom color','Свой цвет'],
+  skinColors:['Farben im Skin','Skin palette','Цвета скина'],
+  changeHint:['Klicken und ziehen oder mit Pfeiltasten und Leertaste malen.','Click and drag or paint with the arrow keys and Space.','Рисуйте мышью или используйте стрелки и пробел.'],
+  hideLayer:['Obere Ebene ausblenden','Hide outer layer','Скрыть второй слой'],
+  removeWarning:['Auch die lokale Auswahl für diesen Skin wird zurückgesetzt.','Accounts wearing this local skin will return to the default.','Выбор этого локального скина также будет сброшен.'],
+  current:['Aktueller Skin','Current skin','Текущий скин'],
+  editProfile:['Aktuellen Skin bearbeiten','Edit current skin','Изменить текущий скин'],
+  selected:['Auswahl','Selection','Выбор'],
+  added:['Zur Sammlung hinzugefügt','Added to collection','Добавлено в коллекцию'],
+  removePet:['Begleiter ablegen','Remove companion','Снять спутника'],
+  emptyMine:['Hier findest du deine importierten und bearbeiteten Skins.','Your imports and edited skins will appear here.','Здесь будут импортированные и изменённые скины.'],
+  morePet:['Schal, Schuhe und Flügel gibt es für Mini-Me.','Scarves, shoes and wings are available for Mini-Me.','Шарфы, обувь и крылья доступны для Мини-я.'],
+  wearCopy:['Speichern & anziehen','Save & wear','Сохранить и надеть'],
+  helpPaint:['Die zweite Ebene liegt über der Grundfarbe. Mit dem Radierer legst du die Grundfarbe frei.','The outer layer covers the base. Erase pixels to reveal the base.','Второй слой поверх основы. Сотрите пиксели, чтобы увидеть основу.']
+} as const
+export type ShopKey = keyof typeof copy
+export function useShopText() {
+  const language = useLang()
+  const i = language === 'de' ? 0 : language === 'en' ? 1 : 2
+  return (key:ShopKey):string => copy[key][i]
+}

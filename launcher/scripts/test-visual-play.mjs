@@ -1,0 +1,175 @@
+// Optional local integration test using the engine's own control API.
+// node scripts/test-visual-play.mjs <prepared 26.3 resources> [visual-client binary]
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const resources=path.resolve(process.argv[2]||'')
+const exe=process.argv[3] || path.resolve(import.meta.dirname,'../build/rust/visual-client'+(process.platform==='win32'?'.exe':''))
+assert.ok(fs.existsSync(path.join(resources,'horizon-resources.json')), 'Need prepared resources')
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'visual-play-'))
+console.log('Test files',root)
+const clients=[]
+async function until(get,ok,what,ms=105_000){
+  const limit=Date.now()+ms
+  let value
+  do {
+    value=await get()
+    if(ok(value)) return value
+    await delay(120)
+  } while(Date.now()<limit)
+  throw new Error('Timed out waiting for '+what+' ('+JSON.stringify(value)?.slice(0,200)+')')
+}
+async function start(name,args) {
+  const cwd=path.join(root,name)
+  fs.mkdirSync(cwd)
+  const endpoint=path.join(cwd,'control.json')
+  const env={...process.env,VISUAL_LOOPBACK_ONLY:'1',HORIZON_NO_AUDIO:'1',HORIZON_LAUNCHER_NO_SELF_UPDATE:'1'}
+  for(const key of ['HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME','HORIZON_LAUNCHER_TRASH','HORIZON_LAUNCHER_CLIPBOARD','HORIZON_LAUNCHER_DESKTOP']) env[key]=cwd
+  for(const key of ['HORIZON_SESSION_FILE','HORIZON_COMMAND_SCRIPT','HORIZON_NET_REPORT','VISUAL_LOCAL_SKIN']) delete env[key]
+  fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?'de_de':'ru_ru')+'\nmaxFps:60\n')
+  fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),'lodDistance:64\nfarDetail:reduced\nfog:false\n')
+  const log=fs.openSync(path.join(cwd,'engine.log'),'w')
+  const child=spawn(exe,['--resources',resources,'--name',name,'--control-socket',endpoint,
+    '--no-pause','--offscreen','--width','960','--height','540','--render-distance','4',
+    '--frames','400000','--timeout-seconds','340',...args],{cwd,env,windowsHide:true,stdio:['ignore',log,log]})
+  fs.closeSync(log)
+  const c={child,cwd}
+  clients.unshift(c)
+  c.end=new Promise(resolve=>child.once('exit',resolve))
+  const info=await until(()=>{
+    if(child.exitCode!==null) throw Error(name+' exited '+child.exitCode+' (check log)')
+    try{return JSON.parse(fs.readFileSync(endpoint,'utf8'))}catch{return null}
+  },x=>x?.port,'local test control')
+  const socket=c.socket=net.connect({host:'127.0.0.1',port:info.port})
+  socket.setTimeout(240000,()=>socket.destroy())
+  socket.on('error',()=>socket.destroy())
+  const lines=createInterface({input:socket})[Symbol.asyncIterator]()
+  const run=c.run=async text=>{
+    socket.write(text+'\n')
+    const {value}=await lines.next()
+    if(!value) throw Error(name+' stopped before replying')
+    const result=JSON.parse(value)
+    if(result.error) throw Error(name+' '+text.split(' ')[0]+': '+result.error)
+    return result
+  }
+  assert.equal((await run('auth '+info.token)).ok,true)
+  const status=await until(()=>run('status'),v=>v.screen==='playing'&&v.player&&(!v.server || v.server.loaded),name+' playable world')
+  console.log(name,'in world',status.server?.joined,status.server?.name,status.server?.chunks)
+  c.shot=async label=>{
+    await run('screenshot '+path.join(cwd,label+'.png'))
+    await until(()=>fs.existsSync(path.join(cwd,label+'.png')),Boolean,'screenshot')
+  }
+  return c
+}
+
+try {
+  const host=await start('VisualHost',['--test-terrain','--world','MenuTest','--seed','128','--creative','--in-frame'])
+  const h=host.run
+  await h('key rshift tap')
+  assert.equal((await h('status')).screen,'visual')
+  await h('key rshift repeat')
+  assert.equal((await h('status')).screen,'visual')
+  await host.shot('menu')
+  for(const n of [1,2,3,4,6]) await h('key '+n+' tap')
+  assert.deepEqual((await h('visual-status')).hud,Array(6).fill(true))
+  for (const [page, keys] of [[1,[1,2,3,5,6]],[2,[1,1,1,2,6]],[3,[1,2,3,4,6]]]) {
+    await h('key tab tap')
+    assert.equal((await h('visual-status')).page,page)
+    for (const n of keys) await h('key '+n+' tap')
+    await host.shot(['menu','style','sword','effects'][page])
+  }
+  const studio=(await h('visual-status')).studio
+  assert.deepEqual(studio,[[1,1,1,2,1,1],[15,105,0,0,0,1],[1,1,1,1,50,1],[100,100,100,100,0,0],[1,0,0,0,0,16]])
+  await h('key tab tap')
+  assert.equal((await h('visual-status')).page,4)
+  await h('key 1 tap')
+  await h('key 6 tap')
+  assert.deepEqual((await h('visual-status')).gain,[1.05,1.05])
+  await host.shot('focus')
+  await h('key tab tap')
+  assert.equal((await h('visual-status')).page,5)
+  await h('key e tap')
+  assert.equal((await h('status')).screen,'playing')
+  await h('key b tap')
+  assert.equal((await h('visual-status')).pins,1)
+  await h('key rshift tap')
+  await h('key 1 tap')
+  await host.shot('map')
+  await h('key rshift tap')
+  assert.equal((await h('status')).screen,'playing')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(host.cwd,'visual-tools.json'))).cps,true)
+  await h('key t tap')
+  await h('key rshift tap')
+  assert.equal((await h('status')).screen,'chat')
+  await h('key esc tap')
+  await h('key esc tap')
+  assert.equal((await h('status')).screen,'paused')
+  await h('key rshift tap')
+  assert.equal((await h('status')).screen,'visual')
+  await h('key esc tap')
+  assert.equal((await h('status')).screen,'paused')
+  await h('resume')
+  await delay(1100)
+  await host.shot('hud')
+  await h('chat /item replace entity @s weapon.mainhand with minecraft:diamond_sword')
+  await delay(700)
+  await host.shot('blade')
+  await h('key f5 tap')
+  await h('key f5 tap')
+  await delay(600)
+  await host.shot('hat')
+  await h('key f5 tap')
+  console.log('Right Shift, held key, Escape, chat, pause, HUD and persistence OK')
+  const {port}=await h('lan open 0 commands')
+  assert.ok(port>0)
+  const guest=await start('VisualVisitor',['--server','127.0.0.1:'+port])
+  const g=guest.run
+  const joined=await g('status')
+  assert.equal(joined.server.name,'VisualVisitor')
+  assert.ok(joined.server.loaded&&joined.server.joined&&joined.server.chunks>0)
+  await g('key rshift tap')
+  assert.equal((await g('status')).screen,'visual')
+  await guest.shot('online')
+  await g('key esc tap')
+  await g('render-distance 32')
+  const limited=await g('visual-status')
+  console.log('Server view',limited)
+  assert.equal(limited.target,32)
+  assert.ok(limited.near<32 && limited.near>=2)
+  assert.equal(limited.far,64)
+  await delay(900)
+  await g('chat /tp @s 180 95 8')
+  const moved=await until(()=>g('visual-status'),v=>v.history>0 && v.tiles?.[0]>0,'server terrain history',12000)
+  console.log('Server terrain after moving',moved)
+  await delay(1000)
+  await g('look 90 18')
+  await guest.shot('distant')
+  await g('key b tap')
+  assert.equal((await g('visual-status')).pins,1)
+  await g('disconnect')
+  await until(()=>g('visual-status'),v=>v.history===0,'history cleared')
+  await until(()=>g('status'),v=>v.screen==='title','back to title')
+  await delay(350)
+  assert.equal((await g('visual-status')).pins,0)
+  await guest.shot('servers')
+  await g('key esc tap')
+  await delay(500)
+  await guest.shot('title')
+  console.log('Direct join, server limit, visited terrain and disconnect OK')
+} finally {
+  for (const c of clients) {
+    if(c.child.exitCode===null){
+      try { c.socket?.write('quit\n') } catch {}
+      const timed=await Promise.race([c.end.then(()=>false),delay(5000,true,{ref:false})])
+      if(timed) c.child.kill()
+      await c.end
+    }
+    c.socket?.destroy()
+  }
+}

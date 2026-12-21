@@ -1,8 +1,13 @@
 plugins {
-    id 'fabric-loom' version '1.17.20'
+    id 'fabric-loom' version '1.17.21'
+    // OneConfigs Menue ist Kotlin + Jetpack Compose. Wer seine Bausteine
+    // aufrufen will, muss in derselben Sprache schreiben - deshalb Kotlin
+    // und der Compose-Compiler hier, obwohl der Rest des Mods Java ist.
+    id 'org.jetbrains.kotlin.jvm' version '2.4.20'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.4.20'
 }
 
-version = '1.0.0'
+version = '1.1.0'
 group = 'dev.visual'
 
 // Zielversion per -PmcVer=1.21.4 wählbar. Nur die wenigen Klassen mit
@@ -10,8 +15,8 @@ group = 'dev.visual'
 // gemeinsam.
 def mcVer = project.findProperty('mcVer') ?: '1.21.9'
 def versions = [
-        '1.21.2': [yarn: '1.21.2+build.1', api: '0.106.1+1.21.2', compat: '1.21.4', depends: '1.21.2', oneconfig: '1.21.4-fabric'],
-        '1.21.3': [yarn: '1.21.3+build.2', api: '0.114.1+1.21.3', compat: '1.21.4', depends: '1.21.3', oneconfig: '1.21.4-fabric'],
+        '1.21.2': [yarn: '1.21.2+build.1', api: '0.106.1+1.21.2', compat: '1.21.2', depends: '1.21.2', oneconfig: '1.21.4-fabric'],
+        '1.21.3': [yarn: '1.21.3+build.2', api: '0.114.1+1.21.3', compat: '1.21.2', depends: '1.21.3', oneconfig: '1.21.4-fabric'],
         '1.21.4': [yarn: '1.21.4+build.8', api: '0.119.4+1.21.4', compat: '1.21.4', depends: '1.21.4', oneconfig: '1.21.4-fabric'],
         '1.21.5': [yarn: '1.21.5+build.1', api: '0.128.2+1.21.5', compat: '1.21.5', depends: '1.21.5', oneconfig: '1.21.5-fabric'],
         '1.21.6': [yarn: '1.21.6+build.1', api: '0.128.2+1.21.6', compat: '1.21.6', depends: '1.21.6', oneconfig: '1.21.8-fabric'],
@@ -29,6 +34,11 @@ base {
 }
 
 sourceSets.main.java.srcDir "src/compat/${cfg.compat}/java"
+// Keyboard and mouse callbacks started using the input records in 1.21.9.
+sourceSets.main.java.srcDir "src/input/${cfg.compat in ['1.21.9','1.21.11'] ? 'records' : 'legacy'}/java"
+sourceSets.main.java.srcDir "src/drawing/${mcVer == '1.21.11' ? 'layers' : 'classic'}/java"
+sourceSets.main.java.srcDir "src/controls/${cfg.compat in ['1.21.2','1.21.4','1.21.5'] ? 'old' : 'modern'}/java"
+sourceSets.main.kotlin.srcDir 'src/main/kotlin'
 
 // OneConfig (Polyfrost) liefert das Menue, das wir wollen. Es ist LGPL-3.0
 // mit Zusatzbedingungen - Einbinden ist genau der Fall, fuer den die LGPL
@@ -53,8 +63,23 @@ dependencies {
     mappings "net.fabricmc:yarn:${cfg.yarn}:v2"
     modImplementation "net.fabricmc:fabric-loader:0.19.3"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${cfg.api}"
+    // Ship the matching API as a nested runtime dependency. Fabric resolves
+    // any root copy installed by the player first.
+    include("net.fabricmc.fabric-api:fabric-api:${cfg.api}") { transitive = false }
     if (oneconfig) {
-        modCompileOnly "org.polyfrost.oneconfig:${oneconfig}:1.2.1"
+        // Build-API 1.2.2; bestehende Profile enthalten auch OneConfig 1.0.x.
+        // Factory und Screen-Lebenszyklus beruecksichtigen beide Fassungen.
+        //
+        // Bewusst compileOnly statt modCompileOnly: modCompileOnly schickt
+        // das Jar durch Looms Remapper, und der scheitert an OneConfig 1.2.2
+        // ("kotlinx-metadata-jvm cannot write metadata for future compiler
+        // versions. Requested 2.4.0, highest known 2.3.0"). Remappen braucht
+        // es hier auch gar nicht: wir rufen nur OneConfigs eigene Klassen
+        // auf, und in deren Signaturen steht keine Minecraft-Klasse.
+        modCompileOnly "org.polyfrost.oneconfig:${oneconfig}:1.2.2"
+        compileOnly 'org.jetbrains.compose.runtime:runtime-desktop:1.12.0'
+        compileOnly 'org.jetbrains.compose.foundation:foundation-desktop:1.12.0'
+        compileOnly 'org.jetbrains.compose.ui:ui-desktop:1.12.0'
     }
 }
 
@@ -68,10 +93,45 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
+kotlin {
+    jvmToolchain(21)
+}
+
 processResources {
+    from('../launcher/src/shared/studio-catalog.json') { into 'assets/visualsfabric' }
+    from('../launcher/src/renderer/src/assets/visual-studio.png') { into 'assets/visualsfabric/textures/gui' }
+    from('../launcher/src/shared/art') {
+        into 'assets/visualsfabric'
+        exclude 'visual-face.png','studio-de.json','studio-ru.json'
+    }
+    from('../launcher/src/shared/art/visual-face.png') { into 'assets/visualsfabric/textures/gui' }
+    from('../launcher/src/renderer/src/assets/visual-summit.png') { into 'assets/visualsfabric/textures/gui' }
+    from('../launcher/src/renderer/src/assets/visual-modes.png') { into 'assets/visualsfabric/textures/gui' }
+    inputs.property 'mcVer', mcVer
+    filesMatching('visualsfabric.mixins.json') {
+        if (mcVer == '1.21.9') filter { line -> line.replace('"StudioNetworkMixin",', '"StudioNetworkMixin", "StudioWorldMixin",') }
+    }
     inputs.property 'version', project.version
     inputs.property 'mcDepends', cfg.depends
     filesMatching(['fabric.mod.json', 'visualsfabric.mixins.json']) {
         expand version: project.version, mcDepends: cfg.depends
     }
+}
+// Standalone model regression; Minecraft's model classes need no window here.
+tasks.register('compilePetModelCheck', JavaCompile) {
+    dependsOn tasks.named('classes')
+    source file('tools/PetModelCheck.java')
+    classpath = sourceSets.main.output + sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('pet-model-check')
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.register('petModelCheck', JavaExec) {
+    description = 'Standalone pet pose checks for -PmcVer=1.21.11 (older states require the game bootstrap).'
+    doFirst {
+        if (mcVer != '1.21.11') throw new GradleException('Use -PmcVer=1.21.11 for the standalone model check; other versions need a running game.')
+    }
+    dependsOn tasks.named('compilePetModelCheck')
+    classpath = files(layout.buildDirectory.dir('pet-model-check')) + sourceSets.main.output + sourceSets.main.compileClasspath
+    mainClass = 'dev.visual.fabric.ui.PetModelCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
 }

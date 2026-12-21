@@ -1,11 +1,77 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/one-click-updates-1.10.3]
+    branches: [codex/visual-studio-1.10.5]
 permissions:
   contents: read
 jobs:
+  runtimes:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: classic
+            versions: '2 3 4 5 6'
+          - group: modern
+            versions: '7 8 9 10 11'
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.1'
+          cache-disabled: true
+      - name: Validate coordinates and compile Visual for this set of Java versions
+        working-directory: fabricmod
+        env:
+          VERSIONS: ${{ matrix.versions }}
+        run: |
+          set -eu
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/NavigationData.java tools/NavigationCheck.java
+          java -cp "$RUNNER_TEMP/nav" NavigationCheck
+          for v in $VERSIONS; do
+            gradle --daemon --console=plain --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process "-PmcVer=1.21.$v" remapJar
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: java-${{ matrix.group }}
+          compression-level: 0
+          path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
+          if-no-files-found: error
+  engine:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile the Apple Silicon game
+        working-directory: launcher
+        run: |
+          test "$(uname -m)" = arm64
+          npm run build:rust
+          file build/rust/visual-client | grep 'Mach-O.*arm64'
+          build/rust/visual-client --help >/dev/null
+        env:
+          CARGO_BUILD_JOBS: 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: visual-engine-apple
+          path: launcher/build/rust/
+          if-no-files-found: error
   package:
+    needs: [runtimes, engine]
     strategy:
       fail-fast: false
       matrix:
@@ -39,16 +105,19 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: node --test scripts/test-launcher.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: java-*
+          merge-multiple: true
+          path: fabricmod/build/libs
+      - run: node scripts/stage-visual-runtime.cjs
       - if: matrix.arch == 'arm64'
-        uses: dtolnay/rust-toolchain@stable
+        uses: actions/download-artifact@v4
+        with:
+          name: visual-engine-apple
+          path: launcher/build/rust
       - if: matrix.arch == 'arm64'
-        run: |
-          test "$(uname -m)" = arm64
-          npm run build:rust
-          file build/rust/visual-client | grep 'Mach-O.*arm64'
-          build/rust/visual-client --help >/dev/null
-        env:
-          CARGO_BUILD_JOBS: 2
+        run: chmod +x build/rust/visual-client
       - run: npm run build
       - name: Package application and create disk image
         if: matrix.platform == 'darwin'

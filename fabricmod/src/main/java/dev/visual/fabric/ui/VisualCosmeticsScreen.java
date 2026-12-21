@@ -1,5 +1,6 @@
 package dev.visual.fabric.ui;
 
+import dev.visual.fabric.VConfig;
 import dev.visual.fabric.CapeManager;
 import dev.visual.fabric.Compat;
 import net.minecraft.client.MinecraftClient;
@@ -30,6 +31,36 @@ import java.util.List;
  * Textur selbst — besser als ein leeres Feld.
  */
 public class VisualCosmeticsScreen extends VMouseScreen {
+
+    /**
+     * Den Cosmetics-Bildschirm oeffnen - moeglichst den, den OneConfigs
+     * Renderer zeichnet.
+     *
+     * Ueber Class.forName und nicht per new: VCosmeticsScreen erbt eine
+     * Klasse aus OneConfig. Fehlt OneConfig im Profil, wirft schon das
+     * Aufloesen der Klasse einen NoClassDefFoundError - bei einem
+     * direkten new kann das noch beim Pruefen dieser Methode passieren,
+     * also bevor irgendein Fang greift. Der Umweg holt den Fehler
+     * garantiert in den try-Block.
+     */
+    public static net.minecraft.client.gui.screen.Screen oeffnen() {
+        return oeffnen(null);
+    }
+
+    static net.minecraft.client.gui.screen.Screen oeffnen(net.minecraft.client.gui.screen.Screen parent) {
+        if (!VConfig.get().composeUi) {
+            return new VisualCosmeticsScreen(parent);
+        }
+        try {
+            return (net.minecraft.client.gui.screen.Screen)
+                    Class.forName("dev.visual.fabric.ui.VCosmeticsScreen")
+                            .getDeclaredConstructor(boolean.class, net.minecraft.client.gui.screen.Screen.class)
+                            .newInstance(false, parent);
+        } catch (Throwable fehler) {
+            return new VisualCosmeticsScreen(parent);
+        }
+    }
+
     private static final int NAV_H = 48;
     private static final int PAD = 28;
     private static final int ZU = 24;
@@ -50,9 +81,16 @@ public class VisualCosmeticsScreen extends VMouseScreen {
     private String angelegt;
     private int gewaehlt = 0;
     private int scroll = 0;
+    private final Spiegel spiegel = new Spiegel();
+    private final net.minecraft.client.gui.screen.Screen parent;
 
     public VisualCosmeticsScreen() {
+        this(null);
+    }
+
+    private VisualCosmeticsScreen(net.minecraft.client.gui.screen.Screen parent) {
         super(Text.literal("Visual Client"));
+        this.parent = parent;
     }
 
     @Override
@@ -302,7 +340,7 @@ public class VisualCosmeticsScreen extends VMouseScreen {
                 VStyle.roundOutline(ctx, bx, pilleY(), bw, pilleH(), pilleH() / 2, 0x1AFFFFFF);
             }
             VFont.zeichneMittig(ctx, textRenderer, VText.t(RUBRIKEN[i]), bx + bw / 2,
-                    pilleY() + (pilleH() - 8) / 2, aktiv ? 0xFFFFFFFF : VStyle.TEXT_DIM);
+                    pilleY() + (pilleH() - 8) / 2, aktiv ? 0xFF17141B : VStyle.TEXT_DIM);
         }
 
         if (rubrik == 0) capeRaster(ctx, mouseX, mouseY);
@@ -325,7 +363,8 @@ public class VisualCosmeticsScreen extends VMouseScreen {
         VStyle.roundRect(ctx, x, y, b, h, VStyle.R_SMALL, 0x14FFFFFF);
         VStyle.roundOutline(ctx, x, y, b, h, VStyle.R_SMALL, 0x14FFFFFF);
 
-        VAvatar.zeichne(ctx, x + b / 2, y + Math.round(h * 0.16f), Math.round(h * 0.62f));
+        spiegel.zeichne(ctx, x, y + Math.round(h * 0.16f), x + b,
+                y + Math.round(h * 0.78f), 0, 0, 0f);
 
         String name = MinecraftClient.getInstance().getSession().getUsername();
         VFont.zeichneMittig(ctx, textRenderer, name, x + b / 2,
@@ -453,7 +492,8 @@ public class VisualCosmeticsScreen extends VMouseScreen {
     public void close() {
         MinecraftClient mc = MinecraftClient.getInstance();
         BlurGuard.restore();
-        if (mc.world == null) mc.setScreen(new VisualTitleScreen());
+        if (parent != null) mc.setScreen(parent);
+        else if (mc.world == null) mc.setScreen(VisualTitleScreen.oeffnen());
         else mc.setScreen(null);
     }
 

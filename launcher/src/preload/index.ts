@@ -8,6 +8,10 @@ const api = {
   listWorlds: (id: string) => ipcRenderer.invoke('worlds:list', id),
   clientPreferences: { get: () => ipcRenderer.invoke('client-preferences:get'), save: (input: unknown) => ipcRenderer.invoke('client-preferences:save', input) },
   panorama: () => ipcRenderer.invoke('panorama:faces'),
+  gameTools: {
+    get: (id: string) => ipcRenderer.invoke('game-tools:get',id),
+    save: (id: string, input: unknown) => ipcRenderer.invoke('game-tools:save',id,input),
+  },
   shaders: {
     listZips: (id: string) => ipcRenderer.invoke('shaders:listZips', id),
     copyZip: (from: string, to: string, name: string) => ipcRenderer.invoke('shaders:copyZip', from, to, name)
@@ -76,7 +80,11 @@ const api = {
     list: () => ipcRenderer.invoke('skins:list'),
     add: (titel: string) => ipcRenderer.invoke('skins:add', titel),
     remove: (name: string) => ipcRenderer.invoke('skins:remove', name),
-    apply: (name: string, variant: string) => ipcRenderer.invoke('skins:apply', name, variant),
+    local: (id: string) => ipcRenderer.invoke('skins:local', id),
+    select: (id: string, name: string | null, variant: string) => ipcRenderer.invoke('skins:select', id, name, variant),
+    save: (name: string, data: string, variant: string) => ipcRenderer.invoke('skins:save', name, data, variant),
+    export: (name: string, data: string) => ipcRenderer.invoke('skins:export', name, data),
+    apply: (id: string, name: string, variant: string) => ipcRenderer.invoke('skins:apply', id, name, variant),
     rename: (oldName: string, newName: string) =>
       ipcRenderer.invoke('skins:rename', oldName, newName),
     textures: () => ipcRenderer.invoke('skins:textures')
@@ -117,8 +125,8 @@ const api = {
     active: () => ipcRenderer.invoke('capes:active')
   },
   launch: {
-    start: (profileId: string, lang: string, worldId?: string) =>
-      ipcRenderer.invoke('launch:start', profileId, lang, worldId),
+    start: (profileId: string, lang: string, worldId?: string, server?: string) =>
+      ipcRenderer.invoke('launch:start', profileId, lang, worldId, server),
     instances: () => ipcRenderer.invoke('launch:instances'),
     onStatus: (cb: (s: { key: string; vars?: Record<string, string | number>; progress: number }) => void) => {
       const listener = (_e: unknown, s: { key: string; vars?: Record<string, string | number>; progress: number }) => cb(s)

@@ -2,7 +2,17 @@ import type { CSSProperties } from 'react'
 
 export type LauncherIconName = keyof typeof paths
 const paths = {
+  crosshair: <><circle cx="12" cy="12" r="7"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></>,
+  mouse: <><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v8m-7 0h14"/></>,
+  compass: <><circle cx="12" cy="12" r="9"/><path d="m16 8-2 6-6 2 2-6 6-2Z"/></>,
+  wave: <path d="M2 12h5l3-9 4 18 3-9h5"/>,
   play: <path fill="currentColor" stroke="none" d="M5 4.7a2 2 0 0 1 3-1.74l12.1 7.3a2 2 0 0 1 0 3.48L8 21.04a2 2 0 0 1-3-1.74Z"/>,
+  undo: <path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/>,
+  redo: <path d="m15 5 6 6-6 6m6-6H10a6 6 0 0 0-6 6v2"/>,
+  eraser: <path d="m3 13 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-10 10H8l-5-5a2 2 0 0 1 0-3Zm5-5 8 8m-6 5h11"/>,
+  fill: <path d="m3 11 8-8 9 9-8 8a2 2 0 0 1-3 0l-6-6a2 2 0 0 1 0-3ZM3 12h16M6 3l6 6m9 7-2 3a2 2 0 0 0 4 0z"/>,
+  pick: <path d="m14 5 4-3a3 3 0 0 1 4 4l-3 4m-7-6 8 8M9 20l9-10-4-4L4 16l-1 5z"/>,
+  swap: <path d="M3 7h17m-5-5 5 5-5 5M21 17H4l5 5m-5-5 5-5"/>,
   down: <path d="m6 9 6 6 6-6"/>,
   more: <g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g>,
   star: <path d="m12 2.5 2.95 6 6.55.95-4.75 4.63 1.12 6.56L12 17.55l-5.87 3.09 1.12-6.56L2.5 9.45l6.55-.95Z"/>,

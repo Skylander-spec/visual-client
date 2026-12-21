@@ -19,7 +19,7 @@ public abstract class EntryListWidgetMixin {
     private static boolean visualsfabric$aus() {
         try {
             MinecraftClient mc = MinecraftClient.getInstance();
-            return VConfig.get().clientMenues && mc != null && mc.world == null;
+            return VConfig.get().clientMenues && mc != null && mc.currentScreen != null;
         } catch (Throwable t) {
             return false;
         }

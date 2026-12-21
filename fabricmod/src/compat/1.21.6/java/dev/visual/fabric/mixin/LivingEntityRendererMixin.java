@@ -21,11 +21,25 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(LivingEntityRenderer.class)
 @SuppressWarnings("unchecked")
 public abstract class LivingEntityRendererMixin {
+    @org.spongepowered.asm.mixin.Unique
+    private dev.visual.fabric.ui.StudioHat visualsfabric$hat;
+
     @Inject(method = "render(Lnet/minecraft/client/render/entity/state/LivingEntityRenderState;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/VertexConsumerProvider;I)V",
             at = @At("TAIL"))
     private void visualsfabric$miniMe(LivingEntityRenderState zustand, MatrixStack matrizen,
                                       VertexConsumerProvider abnehmer, int licht,
                                       CallbackInfo ci) {
+        if (MiniMe.showHat(zustand)) {
+            if (visualsfabric$hat == null) visualsfabric$hat = new dev.visual.fabric.ui.StudioHat();
+            var hat = visualsfabric$hat;
+            matrizen.push();
+            try {
+                hat.place(zustand, matrizen);
+                hat.setAngles(hat.pose);
+                hat.render(matrizen, abnehmer.getBuffer(hat.getLayer(dev.visual.fabric.ui.MiniAccessories.TEXTURE)),
+                        licht, net.minecraft.client.render.OverlayTexture.DEFAULT_UV);
+            } finally { matrizen.pop(); }
+        }
         if (!MiniMe.beginnen(zustand)) return;
         // push vor dem try, pop im finally: wirft das innere Rendern,
         // bliebe die Matrix sonst verschoben - und zwar fuer alles,
@@ -33,12 +47,20 @@ public abstract class LivingEntityRendererMixin {
         matrizen.push();
         try {
             MiniMe.platzieren(matrizen, zustand.bodyYaw);
+            if (dev.visual.fabric.Begleiter.custom(MiniMe.config().miniMeArt)) {
+                var model = visualsfabric$models.computeIfAbsent(zustand, key -> new dev.visual.fabric.ui.FantasyModel[dev.visual.fabric.Begleiter.NAMEN.length]);
+                int index = MiniMe.config().miniMeArt;
+                if (model[index] == null) model[index] = new dev.visual.fabric.ui.FantasyModel(index);
+                visualsfabric$fantasy(model[index], zustand, matrizen, abnehmer, licht);
+                return;
+            }
             MiniMe.anziehen(zustand);
             // Roher Typ mit Absicht: mit ? statt Typvariable lehnt der
             // Compiler den Zustand ab, obwohl es derselbe ist.
             @SuppressWarnings("rawtypes")
             LivingEntityRenderer roh = (LivingEntityRenderer) (Object) this;
             roh.render(zustand, matrizen, abnehmer, licht);
+            visualsfabric$accessories(zustand, matrizen, abnehmer, licht);
         } catch (Throwable t) {
             // Ein Fehler hier wuerde jeden Frame kommen - lieber ohne Mini
         } finally {
@@ -46,5 +68,39 @@ public abstract class LivingEntityRendererMixin {
             matrizen.pop();
             MiniMe.beenden();
         }
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private final java.util.Map<LivingEntityRenderState, dev.visual.fabric.ui.FantasyModel[]> visualsfabric$models = new java.util.WeakHashMap<>();
+
+    @org.spongepowered.asm.mixin.Unique
+    private void visualsfabric$fantasy(dev.visual.fabric.ui.FantasyModel model, LivingEntityRenderState zustand,
+            MatrixStack matrizen, VertexConsumerProvider abnehmer, int licht) {
+        model.capture(zustand);
+        matrizen.multiply(net.minecraft.util.math.RotationAxis.POSITIVE_Y.rotationDegrees(
+                dev.visual.fabric.MiniAnimation.modelYaw(zustand.bodyYaw)));
+        matrizen.scale(-1f, -1f, 1f);
+                model.setAngles(model.pose);
+                model.render(matrizen, abnehmer.getBuffer(model.getLayer(model.texture)), licht,
+                        net.minecraft.client.render.OverlayTexture.DEFAULT_UV);
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private final java.util.Map<LivingEntityRenderState, dev.visual.fabric.ui.MiniAccessories> visualsfabric$accessoryModels = new java.util.WeakHashMap<>();
+    @org.spongepowered.asm.mixin.Unique
+    private void visualsfabric$accessories(LivingEntityRenderState state, MatrixStack matrices, VertexConsumerProvider consumers, int light) {
+        var c = MiniMe.config();
+        if (c.miniMeHut == 0 && c.miniMeScarf == 0 && c.miniMeShoes == 0 && !c.miniMeFluegel) return;
+        var model = visualsfabric$accessoryModels.computeIfAbsent(state, key -> new dev.visual.fabric.ui.MiniAccessories());
+        model.capture(state);
+        matrices.push();
+        try {
+            matrices.multiply(net.minecraft.util.math.RotationAxis.POSITIVE_Y.rotationDegrees(dev.visual.fabric.MiniAnimation.modelYaw(state.bodyYaw)));
+            matrices.scale(-1,-1,1);
+            matrices.translate(0,-1.501,0);
+        model.setAngles(model.pose);
+        model.render(matrices, consumers.getBuffer(model.getLayer(dev.visual.fabric.ui.MiniAccessories.TEXTURE)),
+                light, net.minecraft.client.render.OverlayTexture.DEFAULT_UV);
+        } finally { matrices.pop(); }
     }
 }

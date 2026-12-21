@@ -32,6 +32,7 @@ public final class HudOverlay {
     private static final int TEXT = 0xFFE2E8F0;
     private static final int TEXT_DARK = 0xFF06222A;
     private static final int ACCENT = 0xFF22D3EE;
+    private static final String[] COMPASS_POINTS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
     private static PlayerEntity lastTarget;
     private static long lastTargetAt;
@@ -113,7 +114,7 @@ public final class HudOverlay {
         }
         if (c.cps) {
             int[] p = HudElements.pos("cps", w, h);
-            infoLine(ctx, mc, ClickTracker.left() + " cps", p[0], p[1]);
+            infoLine(ctx, mc, ClickTracker.left() + " | " + ClickTracker.right() + " cps", p[0], p[1]);
         }
         if (c.combatTimer && CombatTimer.imKampf()) {
             int[] p = HudElements.pos("combat", w, h);
@@ -158,6 +159,10 @@ public final class HudOverlay {
             infoLine(ctx, mc, java.time.LocalTime.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), p[0], p[1]);
         }
+        if (c.compass) {
+            int[] p = HudElements.pos("compass", w, h);
+            drawCompass(ctx, mc, p[0], p[1]);
+        }
         if (c.targetHud) {
             int[] p = HudElements.pos("target", w, h);
             drawTargetHud(ctx, mc, p[0], p[1]);
@@ -167,6 +172,8 @@ public final class HudOverlay {
             drawItemCounter(ctx, mc, p[0], p[1]);
         }
         CombatOverlay.render(ctx, mc);
+        dev.visual.fabric.ui.StudioNavDraw.hud(ctx,w,h);
+        StudioEffects.render(ctx, w, h);
     }
 
     /**
@@ -182,6 +189,7 @@ public final class HudOverlay {
             case "ping" -> infoLine(ctx, mc, ping(mc) + " ms", x, y);
             case "clock" -> infoLine(ctx, mc, java.time.LocalTime.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), x, y);
+            case "compass" -> drawCompass(ctx, mc, x, y);
             case "coords" -> infoLine(ctx, mc, mc.player == null ? "0 0 0  N"
                     : String.format("%.0f %.0f %.0f  %s", mc.player.getX(), mc.player.getY(),
                     mc.player.getZ(), facing(mc.player.getYaw())), x, y);
@@ -219,6 +227,33 @@ public final class HudOverlay {
             case "vanilla_status" -> placeholder(ctx, mc, x, y, 182, 20, VText.t("hud.status"));
             default -> {
             }
+        }
+    }
+
+    private static void drawCompass(DrawContext ctx, MinecraftClient mc, int x, int y) {
+        VConfig config = VConfig.get();
+        float heading = mc.player == null ? 0 : MathHelper.wrapDegrees(mc.player.getYaw() + 180);
+        int w = HudElements.COMPASS_WIDTH;
+        int h = HudElements.COMPASS_HEIGHT;
+        int center = x + w / 2;
+        int first = (int) Math.ceil((heading - 60) / 15) * 15;
+        ctx.fill(x, y, x + w, y + h, PANEL);
+        ctx.enableScissor(x, y, x + w, y + h);
+        try {
+            for (int angle = first; angle <= heading + 60; angle += 15) {
+                int bearing = Math.floorMod(angle, 360);
+                int tick = center + Math.round((angle - heading) * w / 120);
+                boolean named = bearing % (config.compassIntercardinal ? 45 : 90) == 0;
+                ctx.fill(tick, y + (named ? 13 : 15), tick + 1, y + 18, TEXT);
+                String label = named ? COMPASS_POINTS[bearing / 45]
+                        : config.compassDegrees ? Integer.toString(bearing) : null;
+                if (label != null) {
+                    ctx.drawCenteredTextWithShadow(mc.textRenderer, label, tick, y + 3, TEXT);
+                }
+            }
+            ctx.fill(center, y + 17, center + 1, y + h, ACCENT);
+        } finally {
+            ctx.disableScissor();
         }
     }
 

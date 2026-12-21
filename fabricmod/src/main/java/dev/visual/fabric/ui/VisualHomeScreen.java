@@ -1,9 +1,11 @@
 package dev.visual.fabric.ui;
 
+import dev.visual.fabric.VConfig;
 import dev.visual.fabric.HudEditorScreen;
 import dev.visual.fabric.ModBrowserScreen;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
@@ -21,6 +23,42 @@ import java.util.List;
  * auf jeder Fenstergröße stimmen.
  */
 public class VisualHomeScreen extends VMouseScreen {
+
+    /**
+     * Den Modul-Bildschirm oeffnen - moeglichst den, den OneConfigs
+     * Renderer zeichnet.
+     *
+     * Ueber Class.forName statt new, wie bei Titel und Cosmetics:
+     * VModulesScreen erbt von OneConfig, und ohne OneConfig wirft schon
+     * das Aufloesen der Klasse.
+     */
+    public static net.minecraft.client.gui.screen.Screen oeffnen() {
+        if (VConfig.get().composeUi) {
+            var original = dev.visual.fabric.OneConfigBruecke.bildschirm();
+            if (original != null) return original;
+        }
+        return eigeneModule();
+    }
+
+    /** All project-specific options remain reachable from the original OneConfig menu. */
+    public static net.minecraft.client.gui.screen.Screen eigeneModule() {
+        return eigeneModule(null);
+    }
+
+    static Screen eigeneModule(Screen parent) {
+        if (!VConfig.get().composeUi) {
+            return new VisualHomeScreen(0, parent);
+        }
+        try {
+            return (net.minecraft.client.gui.screen.Screen)
+                    Class.forName("dev.visual.fabric.ui.VModulesScreen")
+                            .getDeclaredConstructor(String.class, Screen.class)
+                            .newInstance(null, parent);
+        } catch (Throwable fehler) {
+            return new VisualHomeScreen(0, parent);
+        }
+    }
+
     /** Reiter der oberen Leiste. Leer = alle Module. */
     private static final String[] REITER =
             {"tab.all", "tab.hud", "tab.combat", "tab.view", "tab.cosmetics"};
@@ -30,6 +68,7 @@ public class VisualHomeScreen extends VMouseScreen {
     private List<VModule> shown = new ArrayList<>();
     private TextFieldWidget search;
     private int scroll = 0;
+    private final Screen parent;
 
     public VisualHomeScreen() {
         this(0);
@@ -37,8 +76,13 @@ public class VisualHomeScreen extends VMouseScreen {
 
     /** Mit vorgewähltem Reiter öffnen — der Startbildschirm nutzt das für Cosmetics. */
     public VisualHomeScreen(int reiter) {
+        this(reiter, null);
+    }
+
+    private VisualHomeScreen(int reiter, Screen parent) {
         super(Text.literal("Visual Client"));
         this.reiter = reiter;
+        this.parent = parent;
     }
 
     @Override
@@ -84,7 +128,7 @@ public class VisualHomeScreen extends VMouseScreen {
         return switch (reiter) {
             case 1 -> id.contains("hud") || id.equals("keystrokes") || id.equals("counters")
                     || id.equals("armorhud") || id.equals("potions") || id.equals("scoreboard")
-                    || id.equals("clock") || id.equals("watermark") || id.equals("items");
+                    || id.equals("clock") || id.equals("compass") || id.equals("watermark") || id.equals("items");
             case 2 -> id.equals("hitmarker") || id.equals("damage") || id.equals("armor")
                     || id.equals("target") || id.equals("radar") || id.equals("crosshair");
             case 3 -> id.equals("zoom") || id.equals("freelook") || id.equals("fullbright")
@@ -216,7 +260,7 @@ public class VisualHomeScreen extends VMouseScreen {
         List<Nav> l = new ArrayList<>();
         l.add(new Nav("ui.secsettings", "ui.modules", "\u25a4", null));
         l.add(new Nav(null, "ui.hudedit", "\u25a6", () -> mc.setScreen(new HudEditorScreen(this))));
-        l.add(new Nav("ui.seclook", "ui.cosmetics", "\u25c8", () -> mc.setScreen(new VisualCosmeticsScreen())));
+        l.add(new Nav("ui.seclook", "ui.cosmetics", "\u25c8", () -> mc.setScreen(VisualCosmeticsScreen.oeffnen())));
         l.add(new Nav("ui.secmore", "ui.modbrowser", "\u2699",
                 () -> mc.setScreen(new ModBrowserScreen(this, "mod"))));
         return l;
@@ -374,7 +418,7 @@ public class VisualHomeScreen extends VMouseScreen {
                 VStyle.roundOutline(ctx, bx, pilleY(), bw, pilleH(), pilleH() / 2, 0x1AFFFFFF);
             }
             VFont.zeichneMittig(ctx, textRenderer, VText.t(REITER[i]), bx + bw / 2,
-                    pilleY() + (pilleH() - 8) / 2, aktiv ? 0xFFFFFFFF : VStyle.TEXT_DIM);
+                    pilleY() + (pilleH() - 8) / 2, aktiv ? 0xFF17141B : VStyle.TEXT_DIM);
         }
 
         ctx.enableScissor(inhaltX(), gridTop(), inhaltX() + inhaltW(), py + ph - 6);
@@ -512,7 +556,8 @@ public class VisualHomeScreen extends VMouseScreen {
     public void close() {
         MinecraftClient mc = MinecraftClient.getInstance();
         BlurGuard.restore();
-        if (mc.world == null) mc.setScreen(new VisualTitleScreen());
+        if (parent != null) mc.setScreen(parent);
+        else if (mc.world == null) mc.setScreen(VisualTitleScreen.oeffnen());
         else mc.setScreen(null);
     }
 

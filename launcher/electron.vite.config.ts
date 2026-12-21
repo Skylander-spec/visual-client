@@ -27,6 +27,8 @@ export default defineConfig({
     esbuild: { drop: ['console', 'debugger'], legalComments: 'none' },
     build: {
       ...shared,
+      // The dynamically loaded studio chunk must also work in packaged file:// windows.
+      assetsInlineLimit: file => file.endsWith('visual-motion.bin') ? true : undefined,
       chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
