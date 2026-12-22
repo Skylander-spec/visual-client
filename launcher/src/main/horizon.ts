@@ -1,3 +1,4 @@
+import type { FriendLaunch } from './friend-hub'
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
@@ -310,6 +311,8 @@ export async function setupHorizon(id: string, status: StatusFn = () => {}): Pro
 }
 
 interface RustLaunch {
+  friend?:FriendLaunch
+  lookDir?: string
   server?: string
   name?: string
   session?: () => ReturnType<typeof rustSession>
@@ -385,15 +388,22 @@ export async function playHorizon(id: string, status: StatusFn, onStarted: () =>
     if (player.session && !session) throw new VError('engine.sessionExpired')
     if (session) args.push('--visual-session-stdin')
     else if (player.name) args.push('--name', player.name)
-    const env: NodeJS.ProcessEnv = { ...process.env, HORIZON_HOME: home, VISUAL_LOCAL_SKIN: localSkin }
+    const env: NodeJS.ProcessEnv = { ...process.env, HORIZON_HOME: home, VISUAL_LOCAL_SKIN: localSkin, VISUAL_LOOK_DIR: player.lookDir }
+    delete env.VISUAL_FRIEND_HOST
+    if (player.friend && !player.friend.active()) throw new VError('friends.invalid')
+    if (player.friend?.signal) {
+      env.VISUAL_FRIEND_HOST=player.friend.signal
+      env.VISUAL_LOOPBACK_ONLY='1'
+    }
     delete env.HORIZON_SESSION_FILE
     delete env.HORIZON_PLAYER_NAME
     status('engine.starting')
     await new Promise<void>((resolve, reject) => {
       const child = spawn(executable, args, {
         cwd: home, env, windowsHide: true, shell: false,
-        stdio: [session ? 'pipe' : 'ignore', 'ignore', 'ignore']
+        stdio: [session ? 'pipe' : 'ignore', player.friend?.signal?'pipe':'ignore', 'ignore']
       })
+      child.stdout?.on('data',chunk=>player.friend?.output(chunk.toString('utf8')))
       child.once('error', reject)
       // Only a private pipe to the verified process carries the Minecraft session.
       // No token in arguments, environment, renderer, profiles, or temporary files.

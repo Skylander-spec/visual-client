@@ -2,6 +2,7 @@ import fs from 'fs'
 import crypto from 'crypto'
 import { safeStorage } from 'electron'
 import { Auth } from 'msmc'
+import { existingOfflineAccount, offlineNameOf } from '../shared/local-account'
 import { ACCOUNT_FILE, ACCOUNTS_FILE } from './paths'
 
 export interface Account {
@@ -140,9 +141,15 @@ export async function loginMicrosoft(): Promise<Account> {
 }
 
 export function loginOffline(name: string): Account {
-  const clean = name.replace(/[^A-Za-z0-9_]/g, '').slice(0, 16) || 'Spieler'
-  upsert({ id: crypto.randomUUID().slice(0, 8), type: 'offline', name: clean })
-  return getActiveAccount()!
+  const clean=offlineNameOf(name)
+  const data=read()
+  if (!clean || existingOfflineAccount(data.accounts,clean)) throw new Error('Invalid or already saved local name')
+  // Only an explicit switch using a saved account ID may open its local vault.
+  const account:Account={id:crypto.randomUUID(),type:'offline',name:clean}
+  data.accounts.push(account)
+  data.active=account.id
+  write(data)
+  return account
 }
 
 /** MS-Session eines Accounts aus gespeichertem Refresh-Token herstellen. */

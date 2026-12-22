@@ -1,3 +1,4 @@
+import { existingOfflineAccount, offlineNameOf } from '../../shared/local-account'
 import { detectModel, expandLegacy } from '../../shared/skin-layout'
 import { clientDefaults } from '../../shared/client-preferences'
 import { normalizeTools } from '../../shared/game-tools'
@@ -39,6 +40,12 @@ export function installMockApi(): void {
   }
   window.visual = {
     platform: 'win32',
+    friends: {
+      enable: async()=>false,
+      get: async()=>({status:'locked', mode:'lan', relay:false, error:'helper', contacts:[]}),
+      act: async()=>({status:'locked', mode:'lan', relay:false, error:'helper', contacts:[]}),
+      onChanged: ()=>()=>{}
+    },
     arch: 'x64',
     openDataFolder: async () => '',
     gameTools: {
@@ -89,7 +96,9 @@ export function installMockApi(): void {
       },
       offline: async (name: string) => {
         const list = JSON.parse(localStorage.getItem('mock-accounts') ?? '[]')
-        const account = { id: Math.random().toString(36).slice(2, 8), type: 'offline' as const, name }
+        const clean=offlineNameOf(name)
+        if (!clean || existingOfflineAccount(list,clean)) throw new Error('Invalid or already saved local name')
+        const account = { id: crypto.randomUUID(), type: 'offline' as const, name:clean }
         list.push(account)
         localStorage.setItem('mock-accounts', JSON.stringify(list))
         localStorage.setItem('mock-active', account.id)

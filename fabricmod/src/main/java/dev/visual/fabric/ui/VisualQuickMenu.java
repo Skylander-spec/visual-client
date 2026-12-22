@@ -61,6 +61,7 @@ public final class VisualQuickMenu extends VMouseScreen {
 
     public boolean hotkey(int key) {
         if(key>=GLFW_KEY_1 && key<=GLFW_KEY_6){toggle(key-GLFW_KEY_1);return true;}
+        if(key==GLFW_KEY_L && drag<0){LauncherLook.toggle();return true;}
         if(key==GLFW_KEY_ESCAPE || key==GLFW_KEY_E){close();return true;}
         if(key==GLFW_KEY_Q || key==GLFW_KEY_TAB){
             select(Math.floorMod(page+(key==GLFW_KEY_Q?-1:1),StudioSettings.PAGES.length));return true;
@@ -119,6 +120,7 @@ public final class VisualQuickMenu extends VMouseScreen {
         if(button>2||scale<=0)return false;
         focus=-1;
         double x=(mx-ox)/scale,y=(my-oy)/scale;
+        if(button==0 && drag<0 && inside(x,y,0,622,310,54)){LauncherLook.toggle();return true;}
         int i=row(x,y);
         if(i>=0) {
             if(page==0){toggle(i);return true;}
@@ -245,11 +247,14 @@ public final class VisualQuickMenu extends VMouseScreen {
             }
             b.rect(30,157,552,1,LINE);
             for(int i=0;i<6;i++) drawRow(b,i,speed);
-            b.round(0,621,1008,35,12,0xd913121f);
+            LauncherLook.button(b,0,622,310,54,b.hit(0,622,310,54),true);
+            b.round(320,622,688,54,14,0xe3201b27);
+            b.round(904,634,88,30,8,SLOT);
+            b.center("Esc / E",948,649,16,DIM);
             if(page==5)StudioNavDraw.mapWindow(b);
             else if(page==4)StudioNavDraw.focusWindow(b);
             else StudioPreview.draw(b,page,enabled(),t,testStart,kill,client.world!=null);
-            if(page==5){b.right("Esc / E",978,636,15,DIM);return;}
+            if(page==5)return;
             for(int i=0;i<6;i++){
                 int x=18+162*i;
                 boolean over=b.hit(x,543,160,52);
@@ -260,9 +265,8 @@ public final class VisualQuickMenu extends VMouseScreen {
                 b.icon(ICONS[i],start,555,28,over&&!dim?ACCENT:dim?0xff626375:DIM);
                 b.text(name,start+33,569,size,dim?0xff737480:PAPER);
             }
-            b.right(StudioNavigation.tr("close"),982,638,15,PAPER);
-            if(page==0)b.center(ui("hudTip"),504,638,16,PAPER);
-            else b.center(ui("scroll")+"     /     R   "+ui("reset"),504,638,16,PAPER);
+            String tip=b.hit(0,622,310,54)?ui("lookHint"):page==0?ui("hudTip"):ui("scroll")+"     /     R   "+ui("reset");
+            b.center(tip,612,649,Math.min(16,16*548/Math.max(1,measure(tip,16))),PAPER);
         }finally{zurueckskalieren(ctx);}
     }
     private void drawRow(StudioCanvas b,int i,float speed) {

@@ -8,7 +8,9 @@ test('panorama accepts classic 256px faces and prefers higher resolution',t=>{co
 test('missing panorama is retried after assets become available',t=>{const root=temp(t);const api=load('panorama.ts',{'electron':{app:{getPath:()=>root}},'./paths':{MC_ROOT:root}});assert.equal(api.panoramaFaces(),null);panorama(root,'1.8.9',256);assert.equal(api.panoramaFaces().length,6)});
 test('prepared Rust starts the engine directly without a launcher or account call',async t=>{const root=temp(t);const bundled=path.join(root,'build/rust');fs.mkdirSync(bundled,{recursive:true});const binary=Buffer.from('visual fixture');fs.writeFileSync(path.join(bundled,process.platform==='win32'?'visual-client.exe':'visual-client'),binary);fs.writeFileSync(path.join(bundled,'build.json'),JSON.stringify({sha256:require('crypto').createHash('sha256').update(binary).digest('hex')}));const dir=path.join(root,'horizon-launcher/versions/v0.2.97');fs.mkdirSync(path.join(dir,'.local/horizon-client/26.3'),{recursive:true});fs.writeFileSync(path.join(dir,process.platform==='win32'?'horizon-client.exe':'horizon-client'),'fixture');fs.writeFileSync(path.join(dir,'.local/horizon-client/26.3/horizon-resources.json'),'{}');const calls=[];let played=false;const api=load('horizon.ts',{'electron':{app:{getAppPath:()=>root}},'child_process':{execFile:require('child_process').execFile,spawn:(exe,args,opts)=>{calls.push({exe,args,opts});const p=new EventEmitter();queueMicrotask(()=>{p.emit('spawn');p.emit('close',0)});return p}},'./paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},'./profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'}),touchLastPlayed:()=>{played=true}},'./modrinth':{downloadFile:()=>{throw Error('unexpected download')}},'./errors':{VError:Error}});await api.playHorizon('test',()=>{});assert.equal(calls.length,1);assert.match(calls[0].exe,/visual-client(?:\.exe)?$/);assert.deepEqual(Array.from(calls[0].args),['--resources',path.join(dir,'.local/horizon-client/26.3')]);assert.equal(played,true);assert.match(fs.readFileSync(path.join(root,'horizon/options.txt'),'utf8'),/lang:en_us/);assert.equal(calls[0].opts.cwd,path.join(root,'horizon'));assert.equal(calls[0].opts.env.HORIZON_HOME,path.join(root,'horizon'));
   assert.equal(calls[0].opts.env.VISUAL_LOCAL_SKIN,undefined)
-  await api.playHorizon('test',()=>{},()=>{},'en','slim:Zml4dHVyZQ==')
+  const lookDir = path.join(root,'Стили проекта')
+  await api.playHorizon('test',()=>{},()=>{},'en','slim:Zml4dHVyZQ==',{lookDir})
+  assert.equal(calls[1].opts.env.VISUAL_LOOK_DIR,lookDir)
   assert.equal(calls[1].opts.env.VISUAL_LOCAL_SKIN,'slim:Zml4dHVyZQ==')
   assert.deepEqual([...calls[1].args],[...calls[0].args])
   const graphics=path.join(root,'horizon/horizon-graphics.txt');assert.match(fs.readFileSync(graphics,'utf8'),/lodDistance:256/);assert.match(fs.readFileSync(graphics,'utf8'),/fog:false/);fs.writeFileSync(graphics,'lodDistance:64\nfarDetail:full\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:64\nfarDetail:full\n');fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));fs.writeFileSync(graphics,'lodDistance:96\nfog:true\n');fs.writeFileSync(path.join(root,'horizon/horizon.txt'),'lodDistance:512\n');await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:96\nfog:false\n');fs.unlinkSync(graphics);fs.unlinkSync(path.join(root,'horizon/.visual-clear-distance-v2'));await api.playHorizon('test',()=>{});assert.equal(fs.readFileSync(graphics,'utf8'),'lodDistance:512\nfog:false\n')});
@@ -238,7 +240,7 @@ test('launcher ready never provisions profiles and retains only manual download 
   const requests = []
   const handlers = new Map()
   class Window {
-    webContents = { setWindowOpenHandler() {}, isLoading: () => false, send(name) { requests.push(name) } }
+    webContents = { on() {}, setWindowOpenHandler() {}, isLoading: () => false, send(name) { requests.push(name) } }
     once() {}
     loadFile() {}
     loadURL() {}
@@ -246,14 +248,16 @@ test('launcher ready never provisions profiles and retains only manual download 
   const app = { isPackaged: false, whenReady: async () => {}, on() {}, getAppPath: () => __dirname }
   load('index.ts', {
     electron: { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (name, fn) => handlers.set(name, fn) } },
-    './paths': { ensureDirs() {} }, './profiles': {}, './modrinth': {}, './auth': {},
-    './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {},
+    './paths': { ensureDirs() {} }, './profiles': {}, './modrinth': {}, './auth': { getActiveAccount:()=>null },
+    './friend-hub': { FriendHub:class { activate(a){assert.equal(a,null)} shutdown(){} } }, './visual-runtime': {},
+    './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {}, './launcher-look': {},
     './launch': { setInstanceListener() {} }, './client-preferences': {}, './game-tools': {},
     './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
     './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}), setUpdateProgressListener() {} },
     './discord': { initDiscord() {} }
   }, { __dirname })
   await new Promise(resolve => setImmediate(resolve))
+  assert.ok(handlers.has('friends:get') && handlers.has('friends:act'))
   assert.deepEqual(requests, [])
   for (const id of ['mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check', 'game-tools:get', 'game-tools:save']) assert.ok(handlers.has(id), id)
   for (const id of ['game-tools:pick', 'pack:install', 'visuals:install', 'perf:apply']) assert.ok(!handlers.has(id), id)
@@ -273,7 +277,7 @@ test('five Java loaders leave empty, existing and disabled mod files alone even 
   fs.writeFileSync(path.join(root, 'forge-installers', 'forge-1.21.11-42-installer.jar'), 'fixture')
   const profile = { id: 'old', name: 'World', autoVisuals: true, ramGb: 4, javaPath: process.execPath, forgeVersion: '42', mcVersion: version, mods: [] }
   const api = load('launch.ts', {
-    './visual-runtime': { visualRuntimeArgs: () => [] },
+    './visual-runtime': { visualRuntimeArgs: p => p.loader==='fabric'?['-Dfabric.addMods=visual']:[] },
     './skin-pack': { prepareJavaSkin() {} }, './local-skin': { currentSkin: () => null },
     'minecraft-launcher-core': { Client }, './paths': { DATA_DIR: root, MC_ROOT: root, instanceDir: () => path.join(root, profile.loader) },
     './profiles': { getProfile: () => profile, touchLastPlayed() {} },
@@ -287,7 +291,13 @@ test('five Java loaders leave empty, existing and disabled mod files alone even 
   for (const loader of ['fabric', 'quilt', 'neoforge', 'forge', 'vanilla']) {
     profile.loader = loader
     const mods = path.join(root, loader, 'mods')
-    await api.launchProfile(win, profile.id, 'en')
+    const look = path.join(root,'Стили проекта')
+    await api.launchProfile(win, profile.id, 'en',undefined,undefined,look)
+    const opt = launches.at(-1).customArgs?.find(s => s.startsWith('-Dvisual.lookDir64='))
+    if (loader === 'fabric') {
+      assert.match(opt,/^-Dvisual\.lookDir64=[A-Za-z0-9_-]+$/)
+      assert.equal(Buffer.from(opt.split('=')[1],'base64url').toString(),look)
+    } else assert.equal(opt,undefined)
     assert.ok(!fs.existsSync(mods) || fs.readdirSync(mods).length === 0)
     fs.mkdirSync(mods, { recursive: true })
     const keep = ['visuals-fabric.jar', 'visual-branding.jar.disabled', 'fabric-api.jar.disabled', 'custom.jar']

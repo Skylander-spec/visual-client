@@ -1,0 +1,160 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 8be3775..ba2ba2b 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1874,6 +1874,7 @@ struct Game<'a> {
+     serving: Option<integrated::Serving>,
+     /// The open world is shared behind an invite code (game/friends.rs).
+     friends: Option<friends::Sharing>,
++    visual_share: Option<friends::VisualShare>,
+     world_options: Option<lan_screen::WorldOptions>,
+     /// Chat Settings opened from RestrictionsScreen: Done returns to World Options.
+     options_to_world_options: bool,
+@@ -5132,6 +5133,7 @@ impl Game<'_> {
+         self.tick_debug_keys()?;
+         self.tick_debug_charts();
+         self.visual_tick();
++        self.visual_friend_tick();
+         if self.remote.is_some() {
+             return self.tick_remote();
+         }
+@@ -9488,6 +9490,7 @@ impl Game<'_> {
+     }
+ 
+     pub(super) fn save_for_exit(&mut self) -> Result<()> {
++        self.visual_share = None;
+         // Native application termination can bypass CloseRequested. Finish any
+         // save screen synchronously here, before the process can go away.
+         while self.pending_save.is_some() {
+@@ -14160,6 +14163,7 @@ impl<'a> Game<'a> {
+             options_to_world_options: false,
+             command_block_screen: None,
+             friends: None,
++            visual_share: None,
+             debug_keys: Default::default(),
+             debug_charts: Default::default(),
+             show_hitboxes: false,
+diff --git a/crates/horizon-client/src/game/friends.rs b/crates/horizon-client/src/game/friends.rs
+index b6d1ad6..2da4fb4 100644
+--- a/crates/horizon-client/src/game/friends.rs
++++ b/crates/horizon-client/src/game/friends.rs
+@@ -17,6 +17,77 @@ use horizon_friends::{Host, HostConfig, HostEvent, PathMode, host::DEFAULT_PORT,
+ use horizon_protocol::{GAME_VERSION, PROTOCOL_VERSION};
+ use std::time::{Duration, Instant};
+ 
++/// One particular process launch may open one local world. Player names
++/// never grant access. The launcher owns the authenticated transport.
++pub(super) struct VisualShare(String);
++
++impl Drop for VisualShare {
++    fn drop(&mut self) {
++        use std::io::Write as _;
++        let _ = writeln!(std::io::stdout(), "VISUAL_FRIEND_{} END", self.0);
++    }
++}
++
++fn visual_signal() -> Option<&'static str> {
++    static SIGNAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
++    SIGNAL.get_or_init(|| {
++        if !cfg!(feature = "visual-client") || std::env::var_os("VISUAL_LOOPBACK_ONLY").is_none() {
++            return None;
++        }
++        std::env::var("VISUAL_FRIEND_HOST").ok().filter(|s|
++            s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
++    }).as_deref()
++}
++
++impl Game<'_> {
++    pub(super) fn visual_friend_tick(&mut self) {
++        use std::io::Write as _;
++        use std::sync::atomic::{AtomicBool, Ordering};
++        static CLAIMED: AtomicBool = AtomicBool::new(false);
++        if !self.options.execution_role.is_client() {
++            return;
++        }
++        let Some(signal) = visual_signal() else { return };
++        if self.visual_share.is_some() {
++            if self.title.is_some() || self.lan_port().is_none() {
++                self.visual_share = None;
++            }
++            return;
++        }
++        if CLAIMED.load(Ordering::Relaxed) || self.title.is_some() || self.player.is_none()
++            || self.pending_save.is_some() || self.saved_for_exit
++            || (self.remote.is_some() && self.integrated.is_none())
++            || self.loading_reason().is_some() || self.screen != super::Screen::Playing {
++            return;
++        }
++        if CLAIMED.swap(true, Ordering::Relaxed) { return; }
++        let settings = LanSettings {
++            port: if self.integrated.is_some() { 0 } else { horizon_client::lan::available_port() },
++            guest_commands: false,
++            force_game_mode: true,
++        };
++        let port = if self.lan_port().is_some() {
++            None
++        } else if let Some(server) = &self.integrated {
++            server.call(move |game| game.publish(settings)).and_then(|r| r.ok())
++        } else {
++            self.lan_start(settings).ok().and_then(|_| self.lan_port())
++        };
++        if let Some(port) = port.filter(|p| *p >= 1024) {
++            self.visual_share = Some(VisualShare(signal.to_owned()));
++            let _ = writeln!(std::io::stdout(), "VISUAL_FRIEND_{signal} {port}");
++            let msg = match self.settings.language.get(..2) {
++                Some("de") => "Friend Hub bereit • Lade Freunde im Launcher ein.",
++                Some("ru") => "Friend Hub готов • Пригласи друзей в лаунчере.",
++                _ => "Friend Hub ready • Invite friends from the launcher.",
++            };
++            self.system_message(Text::literal(msg.to_owned()));
++        } else {
++            let _ = writeln!(std::io::stdout(), "VISUAL_FRIEND_{signal} ERROR");
++        }
++    }
++}
++
+ pub(super) struct Sharing {
+     host: Host,
+     /// Sharing opened the world to LAN, so stopping closes it again.
+@@ -55,6 +126,9 @@ fn env_flag(name: &str, default: bool) -> bool {
+ impl Game<'_> {
+     /// Start sharing the open world.
+     pub(super) fn friends_start(&mut self) -> Result<()> {
++        if visual_signal().is_some() {
++            return Err("Visual Friend Hub".into());
++        }
+         if self.friends.is_some() {
+             return Ok(());
+         }
+@@ -127,6 +201,7 @@ impl Game<'_> {
+ 
+     /// The LAN server is closing: the code goes with it.
+     pub(super) fn friends_lan_closed(&mut self) {
++        self.visual_share = None;
+         if let Some(mut sharing) = self.friends.take() {
+             sharing.host.stop();
+         }
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 06021b8..a9c85ae 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -538,6 +538,7 @@ impl Game<'_> {
+ 
+     /// Disconnect and return to the multiplayer screen (DisconnectedScreen).
+     pub(super) fn leave_server(&mut self, reason: Option<String>) -> Result<()> {
++        self.visual_share = None;
+         if reason.is_none() && self.integrated.as_ref().is_some_and(|s| !s.stopped()) {
+             return self.begin_closing_save(false);
+         }
+diff --git a/crates/horizon-client/src/game/saving.rs b/crates/horizon-client/src/game/saving.rs
+index a4bfae5..7a027f5 100644
+--- a/crates/horizon-client/src/game/saving.rs
++++ b/crates/horizon-client/src/game/saving.rs
+@@ -29,6 +29,7 @@ const SNAPSHOT_BUDGET: Duration = Duration::from_millis(2);
+ 
+ impl Game<'_> {
+     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
++        self.visual_share = None;
+         if let Some(save) = &mut self.pending_save {
+             save.quit |= quit;
+             return Ok(());

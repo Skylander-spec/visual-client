@@ -1,4 +1,5 @@
 {
+  "vc.friends.ready": "Friend Hub ready • Invite friends from the launcher.",
   "vc.nav.refresh": "Run /rg info to refresh bounds",
   "vc.nav.jump": "Pins",
   "vc.nav.prev": "Back",
@@ -34,6 +35,9 @@
   "vc.nav.full": "24 targets saved. Remove one first.",
   "vc.nav.error": "Could not save your map",
   "vc.nav.close": "Esc / E  Close",
+  "vc.studio.launcherLook": "Launcher look",
+  "vc.studio.lookHint": "Match launcher colors, backgrounds and menus",
+  "vc.studio.lookError": "Save failed",
   "vc.studio.scene0": "Cherry blossoms",
   "vc.studio.scene1": "Mountain lake",
   "vc.studio.scene2": "Sky castle",

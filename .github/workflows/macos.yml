@@ -1,7 +1,7 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/visual-loading-1.10.6]
+    branches: [codex/visual-friends-1.10.8]
 permissions:
   contents: read
 jobs:
@@ -73,8 +73,52 @@ jobs:
           name: visual-engine-apple
           path: launcher/build/rust/
           if-no-files-found: error
+  transport:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: macos-15
+            platform: darwin
+            arch: x64
+          - os: ubuntu-24.04
+            platform: linux
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - if: matrix.platform == 'darwin' && matrix.arch == 'x64'
+        run: rustup target add x86_64-apple-darwin
+      - name: Compile the private network transport and verify its CPU type
+        working-directory: launcher
+        env:
+          VISUAL_FRIENDS_ARCH: ${{ matrix.arch }}
+          CARGO_BUILD_JOBS: 3
+        run: |
+          set -eu
+          node scripts/build-friends.mjs
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            darwin-x64) file build/friends/visual-friends | grep 'Mach-O.*x86_64' ;;
+            darwin-arm64) file build/friends/visual-friends | grep 'Mach-O.*arm64' ;;
+            linux-x64) file build/friends/visual-friends | grep 'ELF 64-bit.*x86-64' ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: friends-${{ matrix.platform }}-${{ matrix.arch }}
+          path: launcher/build/friends/
+          if-no-files-found: error
   package:
-    needs: [runtimes, engine]
+    needs: [runtimes, engine, transport]
     strategy:
       fail-fast: false
       matrix:
@@ -121,7 +165,13 @@ jobs:
           path: launcher/build/rust
       - if: matrix.arch == 'arm64'
         run: chmod +x build/rust/visual-client build/rust/visual-prepare
-      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: friends-${{ matrix.platform }}-${{ matrix.arch }}
+          path: launcher/build/friends
+      - run: chmod +x build/friends/visual-friends
+      - run: node --test scripts/test-friends.cjs
+      - run: npx --no-install electron-vite build
       - name: Package application and create disk image
         if: matrix.platform == 'darwin'
         run: |

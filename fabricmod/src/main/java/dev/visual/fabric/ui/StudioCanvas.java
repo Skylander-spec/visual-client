@@ -41,7 +41,7 @@ final class StudioCanvas {
     boolean hit(int x,int y,int w,int h){return inside(mx,my,x,y,w,h);}
     void tex(Identifier id,int x,int y,int w,int h,int u,int v,int sw,int sh,int tw,int th,int color){
         if(w<=0||h<=0||(color>>>24)==0)return;
-        Compat.drawTexAusschnitt(ctx,id,x,y,w,h,u,v,sw,sh,tw,th,color);
+        Compat.drawTexAusschnitt(ctx,id,x,y,w,h,u,v,sw,sh,tw,th,LauncherLook.color(color));
     }
     void face(int x,int y,int w,int h,int u,int v,int sw,int sh,int color){
         tex(FACE,x,y,w,h,u,v,sw,sh,1024,640,color);
@@ -122,6 +122,12 @@ final class StudioCanvas {
         }
     }
     void backdrop(int scene,int w,int h,double t){
+        if(LauncherLook.enabled()){
+            image(-1,-1,w+2,h+2,t,true);
+            face(0,0,(int)(w*.77),h,144,384,64,64,0xd0101018);
+            face(0,h*2/3,w,h-h*2/3,208,384,64,64,0xcf101018);
+            return;
+        }
         if(scene==0)image(-1,-1,w+2,h+2,t,true);
         else landscape(scene,-1,-1,w+2,h+2,t,0,0,false);
         face(0,0,(int)(w*.77),h,144,384,64,64,scene==0?0xc4090719:0xe3090719);
@@ -167,6 +173,27 @@ final class StudioCanvas {
         tex(ART,x,y+11,w,h-22,u,v+sh*11/h,sw,sh*(h-22)/h,1536,1024,PAPER);
     }
     void image(int x,int y,int w,int h,double t,boolean drift){
+        if(!LauncherLook.motion()){drift=false;t=0;}
+        Identifier picture=LauncherLook.image();
+        if(picture!=null && w>0 && h>0){
+            if(LauncherLook.panoramic()){
+                // One turn in 180 s. Sample across the edge with two adjacent rectangles.
+                int sw=Math.max(1,(int)Math.min(1440,w*810.0/h));
+                int sh=Math.max(1,(int)Math.min(810,h*1440.0/w));
+                int sx=Math.floorMod((int)Math.floor(480-sw*.5-(drift?t%180:0)*3840/180),3840);
+                int sy=(810-sh)/2,first=Math.min(sw,3840-sx);
+                int split=Math.round(w*(first/(float)sw));
+                tex(picture,x,y,split,h,sx,sy,first,sh,3840,810,0xffffffff);
+                if(first<sw)tex(picture,x+split,y,w-split,h,0,sy,sw-first,sh,3840,810,0xffffffff);
+                return;
+            }
+            int pw=(int)(Math.min(1440,w*810.0/h)*(drift?.96:1));
+            int ph=(int)(Math.min(810,h*1440.0/w)*(drift?.96:1));
+            int px=(int)((1440-pw)*(.5+.33*Math.sin(t*.105)));
+            int py=(int)((810-ph)*(.5+.12*Math.sin(t*.14)));
+            tex(picture,x,y,w,h,px,py,pw,ph,1440,810,0xffffffff);
+            return;
+        }
         double ratio=1672.0/941.0;
         int sw=(int)(Math.min(1672,w*941.0/h)*(drift?.968:1));
         int sh=(int)(Math.min(941,h*1672.0/w)*(drift?.968:1));

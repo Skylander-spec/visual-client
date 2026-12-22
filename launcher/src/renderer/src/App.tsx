@@ -1,7 +1,9 @@
+import type { HubState } from '../../shared/friends'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { Account, Profile } from './env'
 import { LangContext, getLang, langChosen, Lang, translate } from './lib/i18n'
 import { applyAppearance, loadAppearance, type Appearance } from './lib/appearance'
+import { previewPanorama } from './lib/gameAppearance'
 import { readProfileFavorites, writeProfileFavorites, selectLibraryProfiles } from './lib/profileLibrary'
 import { useGameStart } from './lib/useGameStart'
 import { directUpdate, type DirectUpdateView } from './lib/directUpdate'
@@ -13,6 +15,7 @@ import Login from './pages/Login'
 import LanguagePicker from './components/LanguagePicker'
 import Home from './pages/Home'
 
+const FriendHub = lazy(() => import('./pages/FriendHub'))
 const Profiles = lazy(() => import('./pages/Profiles'))
 const Mods = lazy(() => import('./pages/Mods'))
 const Skins = lazy(() => import('./pages/Skins'))
@@ -28,6 +31,7 @@ export default function App(): JSX.Element {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [boot, setBoot] = useState<'pending' | 'ready' | 'failed'>('pending')
   const [page, setPage] = useState<Page>('home')
+  const [hub, setHub] = useState<HubState>()
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem(currentKey))
   const [favorites, setFavorites] = useState(() => readProfileFavorites())
@@ -55,6 +59,15 @@ export default function App(): JSX.Element {
   const [updater] = useState(() => directUpdate(window.visual.update, setUpdateView, setUpdate, () => gameActive.current))
   const preparingUpdate = updateView.stage === 'preparing'
   const busy = gameBusy || preparingUpdate
+  useEffect(()=>{
+    if (!account || !chosen) { setHub(undefined);return }
+    let live=true,changed=false
+    const off=window.visual.friends.onChanged(s=>{changed=true;setHub(s)})
+    void window.visual.friends.get().then(s=>{if(live && !changed)setHub(s)})
+      .catch(()=>{if(live)setHub({status:'locked',relay:false,mode:'lan',contacts:[],error:'helper'})})
+    return ()=>{live=false;off()}
+  },[account?.id,chosen,page==='friends'])
+  const notices=(hub?.pending?1:0)+(hub?.contacts.filter(c=>c.offer && hub.game?.id!==c.id).length??0)
   const reloadAccounts = useCallback(async () => {
     const [active, list] = await Promise.all([window.visual.auth.get(), window.visual.auth.list()])
     setAccount(active)
@@ -92,6 +105,11 @@ export default function App(): JSX.Element {
     else localStorage.removeItem(currentKey)
   }, [activeId, boot])
   useEffect(() => { applyAppearance(appearance) }, [appearance])
+  useEffect(() => {
+    if (appearance.scene !== 'panorama') return
+    // Prepare the selected panorama off the UI thread, even on a busy first launch.
+    void previewPanorama()
+  }, [appearance.scene])
   function change(values: Partial<Appearance>) { setAppearance(prev => ({ ...prev, ...values })) }
   function changeLang(l: Lang) { localStorage.setItem('lang', l); setLangState(l) }
   function navigate(next: Page, tab: 'installed' | 'browse' = 'browse') {
@@ -105,7 +123,7 @@ export default function App(): JSX.Element {
       if (k === 'k') setModal('search')
       else if (k === ',') setModal('settings')
       else if (k === 'n') setModal('new')
-      else if (/^[1-5]$/.test(k)) navigate(NAV[Number(k) - 1].id)
+      else if (/^[1-6]$/.test(k)) navigate(NAV[Number(k) - 1].id)
       else return
       event.preventDefault()
     }
@@ -141,7 +159,7 @@ export default function App(): JSX.Element {
     <div className="app">
       {loggedIn ? <Titlebar updates={() => openUpdate()} available={!!update} version={version} account={account} accounts={accounts} instances={instances}
         onHome={() => navigate('home')} refresh={reloadAccounts} settings={() => setModal('settings')} search={() => setModal('search')}>
-        <Navigation page={page} onNavigate={navigate}/>
+        <Navigation page={page} onNavigate={navigate} notices={notices}/>
       </Titlebar> : <Titlebar updates={() => openUpdate()} available={!!update} version={version}/>}
       {updated && version && !activity && <div className="job" role="status">
         <Icon name="check" size={20}/><b className="grow">{t('update.success', {version})}</b>
@@ -173,6 +191,8 @@ export default function App(): JSX.Element {
                   onSelect={select} onEdit={p => setModal(p)} onCreate={create} onLibrary={() => navigate('profiles')}
                   onAppearance={() => setModal('appearance')} onSearch={() => setModal('search')}
                   appearance={appearance} change={change} busy={busy} start={start} pause={motionPaused || !!modal}/>
+                : page === 'friends' ? <FriendHub key={account.id} state={hub} active={active} profiles={profiles}
+                    start={start} busy={busy} onCreate={create} onEdit={p=>setModal(p)} onSelect={select}/>
                 : page === 'profiles' ? <Profiles profiles={profiles} activeId={activeId} favorites={favorites}
                     onFavorite={toggleFavorite} onChanged={reloadProfiles} onCreate={create} onEdit={p => setModal(p)}
                     onSelect={p => { select(p.id); navigate('home') }}

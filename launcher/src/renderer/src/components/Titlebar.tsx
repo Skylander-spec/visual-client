@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Account } from '../env'
 import { useT } from '../lib/i18n'
+import { existingOfflineAccount, offlineNameOf } from '../../../shared/local-account'
 import { avatarUrl } from '../lib/loaders'
 import Icon from './LauncherIcon'
 import { Portrait } from './SkinArt'
@@ -69,10 +70,14 @@ function AccountMenu({ account, accounts, refresh }: {
       </button>
       <form className="account-form" onSubmit={e => {
         e.preventDefault()
-        if (offlineName.trim()) void perform(() => api.offline(offlineName.trim()), 'welcome.offlineFailed')
+        if (pending) return
+        const name=offlineNameOf(offlineName)
+        if (!name) return setError(t('login.enterName'))
+        if (existingOfflineAccount(accounts,name)) return setError(t('acct.savedLocal'))
+        void perform(() => api.offline(name), 'welcome.offlineFailed')
       }}>
         <label htmlFor="account-new">{t('top.addOffline')}</label>
-        <input id="account-new" value={offlineName} onChange={e => setOfflineName(e.target.value)} placeholder={t('top.offlineName')} maxLength={16}/>
+        <input id="account-new" value={offlineName} onChange={e => { setOfflineName(e.target.value); setError('') }} placeholder={t('top.offlineName')} maxLength={16}/>
         <button className="btn" disabled={pending || !offlineName.trim()}>{t('top.add')}</button>
       </form>
       {error && <p role="alert" className="error">{error}</p>}

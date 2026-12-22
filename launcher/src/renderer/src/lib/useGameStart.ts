@@ -1,11 +1,14 @@
+import type { FriendStart } from '../../../shared/friends'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Profile } from '../env'
+import { gameAppearance } from './gameAppearance'
+import { builtInVersions } from '../../../shared/game-tools'
 import { errorText } from './fehler'
 import { translate, type Lang } from './i18n'
 
 type Status = { key: string; vars?: Record<string, string | number>; progress: number }
 export type Activity = { id: string; name: string; status: Status; error?: string; done?: boolean }
-export type Start = (profile: Profile, worldId?: string, setup?: boolean, server?: string) => void
+export type Start = (profile: Profile, worldId?: string, setup?: boolean, server?: string, friend?: FriendStart) => void
 
 // Keep start progress above the page router. Leaving Home must never unlock a second start.
 export function useGameStart(lang: Lang, reloadProfiles: () => Promise<void>) {
@@ -36,7 +39,7 @@ export function useGameStart(lang: Lang, reloadProfiles: () => Promise<void>) {
     return () => clearTimeout(timeout)
   }, [activity])
 
-  const start: Start = async (profile, worldId, setup = false, server) => {
+  const start: Start = async (profile, worldId, setup = false, server, friend) => {
     if (starting.current) return
     starting.current = true
     const request = ++sequence.current
@@ -55,7 +58,10 @@ export function useGameStart(lang: Lang, reloadProfiles: () => Promise<void>) {
         })
         finish({ key: 'engine.setupOpened', progress: 100 })
       } else {
-        const res = await window.visual.launch.start(profile.id, lang, worldId, server)
+        const supportsLook = profile.engine === 'horizon' ||
+          ((profile.loader === 'vanilla' || profile.loader === 'fabric') && builtInVersions.includes(profile.mcVersion))
+        const look = supportsLook ? await gameAppearance() : undefined
+        const res = await window.visual.launch.start(profile.id, lang, worldId, server, look, friend)
         if (!res.ok) fail(tr(res.errorKey ?? 'home.launchFailed', res.errorVars))
         else if (starting.current && request === sequence.current) finish({ key: 'launch.started', progress: 100 })
       }

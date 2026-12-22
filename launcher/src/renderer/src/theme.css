@@ -208,3 +208,17 @@ button.danger:hover:not(:disabled), .actions-menu button.danger:hover:not(:disab
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important }
 }
+
+/* Leave the native window controls and update action visible in all locales. */
+.navigation .hub-badge { display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;position:absolute;top:3px;right:0;font:700 10px var(--font);color:#17131f;background:var(--accent-2);border-radius:8px }
+@media(max-width:1160px) {
+  .navigation button { gap:5px;padding:0 7px }
+  .account-trigger > span:nth-child(2) { display:none }
+}
+@media(max-width:1050px) {
+  .navigation button svg { display:none }
+  .navigation button { padding:0 8px }
+}
+@media(max-width:1010px) {
+  .titlebar .navigation button { padding-inline:7px }
+}

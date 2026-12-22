@@ -199,7 +199,8 @@ public final class StudioNavDraw {
             b.icon(undo?14:ICONS[i],start,557,24,over?ACCENT:DIM);
             b.text(label,start+30,569,font,PAPER);
         }
-        b.center(tr("zoneTip"),504,638,15,PAPER);
+        String tip=b.hit(0,622,310,54)?VText.t("studio.lookHint"):tr("zoneTip");
+        b.center(tip,612,649,Math.min(16,16*548/Math.max(1,measure(tip,16))),PAPER);
     }
     static void focusWindow(StudioCanvas b){
         var c=VConfig.get();

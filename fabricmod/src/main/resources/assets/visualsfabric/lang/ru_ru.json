@@ -1,4 +1,5 @@
 {
+  "vc.friends.ready": "Friend Hub готов • Пригласи друзей в лаунчере.",
   "vc.nav.refresh": "Обнови границы через /rg info",
   "vc.nav.jump": "Метки",
   "vc.nav.prev": "Назад",
@@ -34,6 +35,9 @@
   "vc.nav.full": "Уже 24 метки. Удали одну.",
   "vc.nav.error": "Не удалось сохранить карту",
   "vc.nav.close": "Esc / E  Закрыть",
+  "vc.studio.launcherLook": "Стиль лаунчера",
+  "vc.studio.lookHint": "Цвет, фон и меню как в лаунчере",
+  "vc.studio.lookError": "Ошибка сохранения",
   "vc.studio.scene0": "Сакура",
   "vc.studio.scene1": "Горное озеро",
   "vc.studio.scene2": "Небесный замок",

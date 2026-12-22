@@ -1,4 +1,5 @@
 {
+  "vc.friends.ready": "Friend Hub bereit • Lade Freunde im Launcher ein.",
   "vc.nav.refresh": "Grenzen erneut mit /rg info abfragen",
   "vc.nav.jump": "Ziele",
   "vc.nav.prev": "Zurück",
@@ -34,6 +35,9 @@
   "vc.nav.full": "24 Ziele gespeichert. Entferne zuerst eins.",
   "vc.nav.error": "Karte konnte nicht gespeichert werden",
   "vc.nav.close": "Esc / E  Schließen",
+  "vc.studio.launcherLook": "Launcher-Look",
+  "vc.studio.lookHint": "Farbe, Hintergrund und Menüs wie im Launcher",
+  "vc.studio.lookError": "Speichern fehlgeschlagen",
   "vc.studio.scene0": "Kirschblüten",
   "vc.studio.scene1": "Bergsee",
   "vc.studio.scene2": "Himmelsburg",

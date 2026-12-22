@@ -1,5 +1,8 @@
 package dev.visual.fabric;
 
+import dev.visual.fabric.ui.LauncherLook;
+import dev.visual.fabric.ui.StudioWidgets;
+
 import dev.visual.fabric.ui.VText;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -31,7 +34,7 @@ public final class HudOverlay {
     private static final int PANEL_ACTIVE = 0xE022D3EE;
     private static final int TEXT = 0xFFE2E8F0;
     private static final int TEXT_DARK = 0xFF06222A;
-    private static final int ACCENT = 0xFF22D3EE;
+    private static int accent(){return LauncherLook.enabled()?LauncherLook.accent():0xFF22D3EE;}
     private static final String[] COMPASS_POINTS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
     private static PlayerEntity lastTarget;
@@ -237,7 +240,7 @@ public final class HudOverlay {
         int h = HudElements.COMPASS_HEIGHT;
         int center = x + w / 2;
         int first = (int) Math.ceil((heading - 60) / 15) * 15;
-        ctx.fill(x, y, x + w, y + h, PANEL);
+        StudioWidgets.hudPanel(ctx,x,y,w,h,PANEL);
         ctx.enableScissor(x, y, x + w, y + h);
         try {
             for (int angle = first; angle <= heading + 60; angle += 15) {
@@ -251,7 +254,7 @@ public final class HudOverlay {
                     ctx.drawCenteredTextWithShadow(mc.textRenderer, label, tick, y + 3, TEXT);
                 }
             }
-            ctx.fill(center, y + 17, center + 1, y + h, ACCENT);
+            ctx.fill(center, y + 17, center + 1, y + h, accent());
         } finally {
             ctx.disableScissor();
         }
@@ -284,7 +287,7 @@ public final class HudOverlay {
     private static void placeholder(DrawContext ctx, MinecraftClient mc, int x, int y,
                                     int w, int h, String label) {
         ctx.fill(x, y, x + w, y + h, 0x66101820);
-        ctx.fill(x, y, x + 1, y + h, ACCENT);
+        ctx.fill(x, y, x + 1, y + h, accent());
         ctx.drawText(mc.textRenderer, "§8" + label, x + 5, y + (h - 8) / 2, 0xFF6C7C88, false);
     }
 
@@ -294,10 +297,10 @@ public final class HudOverlay {
         String b = "CLIENT";
         int wa = mc.textRenderer.getWidth(a);
         int total = wa + mc.textRenderer.getWidth(b) + 12;
-        ctx.fill(x, y, x + total, y + 15, PANEL);
-        ctx.fill(x, y, x + 1, y + 15, ACCENT);
+        StudioWidgets.hudPanel(ctx,x,y,total,15,PANEL);
+        ctx.fill(x, y, x + 1, y + 15, accent());
         ctx.drawText(mc.textRenderer, a, x + 5, y + 4, TEXT, false);
-        ctx.drawText(mc.textRenderer, b, x + 5 + wa, y + 4, ACCENT, false);
+        ctx.drawText(mc.textRenderer, b, x + 5 + wa, y + 4, accent(), false);
     }
 
     /**
@@ -314,8 +317,8 @@ public final class HudOverlay {
         PlayerEntity t = lastTarget;
         int w = 118;
         int h = 40;
-        ctx.fill(x, y, x + w, y + h, PANEL);
-        ctx.fill(x, y, x + 1, y + h, ACCENT);
+        StudioWidgets.hudPanel(ctx,x,y,w,h,PANEL);
+        ctx.fill(x, y, x + 1, y + h, accent());
 
         String name = t.getName().getString();
         ctx.drawText(mc.textRenderer, name, x + 6, y + 5, TEXT, false);
@@ -354,7 +357,7 @@ public final class HudOverlay {
             }
             if (count == 0) continue;
             int row = y + drawn * 20;
-            ctx.fill(x, row, x + 52, row + 18, PANEL);
+            StudioWidgets.hudPanel(ctx,x,row,52,18,PANEL);
             ctx.drawItem(new ItemStack(item), x + 2, row + 1);
             ctx.drawText(mc.textRenderer, String.valueOf(count), x + 24, row + 5, TEXT, false);
             drawn++;
@@ -388,7 +391,7 @@ public final class HudOverlay {
 
         ctx.fill(x, y, x + width, y + height, 0x66000000);
         ctx.fill(x, y, x + width, y + 12, 0x88000000);
-        ctx.fill(x, y, x + 1, y + height, ACCENT);
+        ctx.fill(x, y, x + 1, y + height, accent());
         ctx.drawText(mc.textRenderer, title, x + (width - mc.textRenderer.getWidth(title)) / 2,
                 y + 2, TEXT, false);
         int ly = y + 15;
@@ -436,8 +439,8 @@ public final class HudOverlay {
 
     private static void infoLine(DrawContext ctx, MinecraftClient mc, String text, int x, int y) {
         int w = mc.textRenderer.getWidth(text) + 8;
-        ctx.fill(x, y, x + w, y + 14, PANEL);
-        ctx.fill(x, y, x + 1, y + 14, ACCENT);
+        StudioWidgets.hudPanel(ctx,x,y,w,14,PANEL);
+        ctx.fill(x, y, x + 1, y + 14, accent());
         ctx.drawText(mc.textRenderer, text, x + 4, y + 3, TEXT, false);
     }
 
@@ -464,7 +467,7 @@ public final class HudOverlay {
 
     private static void key(DrawContext ctx, MinecraftClient mc, int x, int y, int w, int h,
                             String label, boolean down) {
-        ctx.fill(x, y, x + w, y + h, down ? PANEL_ACTIVE : PANEL);
+        StudioWidgets.hudPanel(ctx,x,y,w,h,down ? PANEL_ACTIVE : PANEL);
         int tw = mc.textRenderer.getWidth(label);
         ctx.drawText(mc.textRenderer, label, x + (w - tw) / 2, y + (h - 8) / 2,
                 down ? TEXT_DARK : TEXT, false);
@@ -521,7 +524,7 @@ public final class HudOverlay {
         }
         String label = count + VText.t("hud.players");
         ctx.drawText(mc.textRenderer, label, cx - r + 2, cy + r - 10,
-                count > 0 ? ACCENT : 0xFF52756B, false);
+                count > 0 ? accent() : 0xFF52756B, false);
     }
 
     /**

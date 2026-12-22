@@ -10,26 +10,26 @@ import net.minecraft.client.gui.DrawContext;
 public final class VStyle {
     // ── Flächen ──────────────────────────────────────────────────────────
     /** Abdunklung hinter einem Panel (page_overlay). */
-    public static final int BG = 0xC414131D;
+    public static int BG;
     /** Grundfläche der Seite. */
-    public static final int PAGE = 0xFF14131D;
+    public static int PAGE;
     /** Angehobene Fläche, z. B. Seitenleiste (page_elevated). */
-    public static final int PANEL = 0xFF1B1A26;
+    public static int PANEL;
     /** Bauteil-Hintergrund (component_bg). */
-    public static final int CARD = 0xFF252431;
-    public static final int CARD_HOVER = 0xFF332E3C;
-    public static final int CARD_PRESSED = 0xFF44343C;
-    public static final int CARD_DISABLED = 0xFF15141C;
+    public static int CARD;
+    public static int CARD_HOVER;
+    public static int CARD_PRESSED;
+    public static int CARD_DISABLED;
 
     // ── Ränder: sehr schwaches Weiß, keine gezeichneten Linien ───────────
-    public static final int BORDER = 0x0CFFFFFF;
-    public static final int BORDER_HI = 0x19FFFFFF;
+    public static int BORDER;
+    public static int BORDER_HI;
     public static final int BORDER_PRESSED = 0x26FFFFFF;
 
     // ── Schrift ──────────────────────────────────────────────────────────
-    public static final int TEXT = 0xFFFFF6F4;
-    public static final int TEXT_DIM = 0xFFB6B2C4;
-    public static final int TEXT_FAINT = 0xFF858298;
+    public static int TEXT;
+    public static int TEXT_DIM;
+    public static int TEXT_FAINT;
 
     // ── Knopfmasse, aus button.rs size_layout() ──────────────────
     /** Klein: Polster 4/8, Radius 6, Schrift 12. */
@@ -53,14 +53,14 @@ public final class VStyle {
     public static final int SEITENPOLSTER = 48;
 
     // ── Marke und Zustände ───────────────────────────────────────────────
-    public static final int ACCENT = 0xFFFF936B;
-    public static final int ACCENT_HOVER = 0xFFFFB18A;
-    public static final int ACCENT_PRESSED = 0xFFE6785A;
-    public static final int ACCENT_DIM = 0xFF693C38;
-    public static final int ACCENT_BG = 0x33FF936B;
-    public static final int DANGER = 0xFFFF817C;
+    public static int ACCENT;
+    public static int ACCENT_HOVER;
+    public static int ACCENT_PRESSED;
+    public static int ACCENT_DIM;
+    public static int ACCENT_BG;
+    public static int DANGER;
     public static final int DANGER_HOVER = 0xFFFA6365;
-    public static final int OK = 0xFF49CBA4;
+    public static int OK;
     /** Kaum sichtbarer Schleier für Hover-Zustände (ghost_overlay). */
     public static final int GHOST = 0x0CFFFFFF;
     public static final int GHOST_HOVER = 0x1AFFFFFF;
@@ -177,5 +177,29 @@ public final class VStyle {
             int b = Math.min(w - 12, 24);
             roundRect(ctx, x + (w - b) / 2, y + h - 3, b, 2, 1, ACCENT);
         }
+    }
+    // Secondary dialogs use the same live palette as the quick menu.
+    static { refreshPalette(); }
+    static void refreshPalette() {
+        boolean on = LauncherLook.enabled();
+        BG = on ? 0xc4101018 : 0xC414131D;
+        PAGE = on ? 0xff101018 : 0xFF14131D;
+        PANEL = on ? 0xff171721 : 0xFF1B1A26;
+        CARD = on ? 0xff20202d : 0xFF252431;
+        CARD_HOVER = on ? 0xff2a293a : 0xFF332E3C;
+        CARD_PRESSED = on ? 0xff383849 : 0xFF44343C;
+        CARD_DISABLED = on ? 0xff171721 : 0xFF15141C;
+        BORDER = on ? 0x1bd7d7ff : 0x0CFFFFFF;
+        BORDER_HI = on ? 0x36d7d7ff : 0x19FFFFFF;
+        TEXT = on ? 0xfff7f6fb : 0xFFFFF6F4;
+        TEXT_DIM = on ? 0xffb6b5c7 : 0xFFB6B2C4;
+        TEXT_FAINT = on ? 0xff9291a7 : 0xFF858298;
+        ACCENT = on ? LauncherLook.accent() : 0xFFFF936B;
+        ACCENT_HOVER = on ? LauncherLook.bright() : 0xFFFFB18A;
+        ACCENT_PRESSED = on ? LauncherLook.bright() : 0xFFE6785A;
+        ACCENT_DIM = on ? LauncherLook.tint(150) : 0xFF693C38;
+        ACCENT_BG = on ? LauncherLook.tint(47) : 0x33FF936B;
+        DANGER = on ? 0xffff8e9f : 0xFFFF817C;
+        OK = on ? 0xff84e2b8 : 0xFF49CBA4;
     }
 }

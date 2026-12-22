@@ -39,12 +39,19 @@ function verifyPackage(file, platform) {
   }
   const forbidden = files.filter(f => (/\.(jar|hmod|mrpack)$/i.test(f) && !allowed.has(f)) || /(^|\/)(__preview|\.env|profiles\.json|accounts?\.json|horizon-mod\.toml)(\/|$)/i.test(f))
   assert.deepEqual(forbidden, [], 'Unrelated mod files, previews and private data do not belong in the launcher')
+  const friends = JSON.parse(read('build/friends/manifest.json'))
+  const transport = read('build/friends/visual-friends'+(platform.startsWith('win32-')?'.exe':''))
+  assert.equal(friends.platform,platform)
+  assert.equal(friends.protocol,1)
+  assert.equal(crypto.createHash('sha256').update(transport).digest('hex'),friends.sha256)
+  assert.ok(!files.some(f=>/(^|\/)friend-hub\/|\.vault$/i.test(f)), 'Private friends data must stay local')
   const main = read(pkg.main).toString('utf8')
+  for(const marker of ['launcher-look','appearance.json','-Dvisual.lookDir64=','VISUAL_LOOK_DIR'])assert.ok(main.includes(marker), 'Missing game look configuration '+marker)
   const preload = read('out/preload/index.js').toString('utf8')
   for (const script of [main,preload]) {
     assert.doesNotMatch(script, /\brequire\(["']\.{1,2}\//, 'local modules in the main and preload bundles must be statically linked')
     assert.doesNotMatch(script, /modcheck:|pack:install|perf:apply|visuals:install|oneconfig|visuals-fabric-/i)
-    for (const channel of ['mods:install','update:check','update:apply','worlds:list','launch:start',
+    for (const channel of ['friends:get','friends:enable','friends:act','friends:changed','mods:install','update:check','update:apply','worlds:list','launch:start',
       'game-tools:get','game-tools:save','skins:local','skins:select','skins:save','skins:export','skins:apply','capes:setActive']) {
       assert.ok(script.includes(channel), 'missing IPC channel '+channel)
     }
@@ -55,6 +62,13 @@ function verifyPackage(file, platform) {
   assert.doesNotMatch(main, /visual-client-update\.cmd|\bping(?:\.exe)?\s+[-/]n\s+\d/i)
   assert.ok(main.includes('VISUAL_UPDATE_PLAN') && main.includes('UPDATE_TIMEOUT'), 'missing Windows updater')
   assert.ok(files.some(f=>/^out\/renderer\/assets\/sakura-.*\.png$/.test(f)))
+  assert.ok(files.some(f => /^out\/renderer\/assets\/launcherPanorama\.worker-.*\.js$/.test(f)), 'missing panorama worker')
+  for (const scene of ['sakura', 'sunset', 'village']) {
+    const bytes = read('out/renderer/launcher-look/' + scene + '.png')
+    assert.equal(bytes.readUInt32BE(16), 1440)
+    assert.equal(bytes.readUInt32BE(20), 810)
+    assert.ok(bytes.equals(fs.readFileSync(path.resolve(__dirname, '../src/renderer/public/launcher-look/' + scene + '.png'))))
+  }
   for (const resource of ['build/icon.png','build/visual.ico','out/renderer/index.html','out/renderer/licenses/HORIZON-LICENSE.txt']) assert.ok(read(resource).length)
   const rust = ['darwin-arm64','win32-x64'].includes(platform)
   if (rust) {
@@ -85,9 +99,10 @@ function verifyPackage(file, platform) {
     // Optimized string comparisons may be divided across machine words.
     // These runtime messages and storage names stay intact. The game smoke
     // test exercises visual-status and both shortcuts through the actual binary.
-    for (const marker of ['Visual: cannot read the launcher session', 'visual-tools.json', 'visual-markers', 'visual-scene.txt']) {
+    for (const marker of ['Visual: cannot read the launcher session', 'visual-tools.json', 'visual-markers', 'visual-scene.txt','VISUAL_LOOK_DIR','enabled.txt','Launcher-Look']) {
       assert.ok(binary.includes(marker), 'Rust executable missing ' + marker)
     }
+    assert.ok(binary.includes('VISUAL_FRIEND_HOST'), 'Missing private Rust world support')
     assert.ok(binary.includes('VISUAL_LOCAL_SKIN'), 'Rust executable does not include visual-skin.patch')
     const loading = fs.readFileSync(path.resolve(__dirname, '../../rust-engine/art/visual-loading.png'))
     assert.ok(binary.includes(loading), 'Visual loading art missing from native client')

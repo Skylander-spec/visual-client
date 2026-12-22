@@ -25,7 +25,7 @@ if (!fs.existsSync(EXE)) {
 }
 
 console.log('› Baue Code + Paket (electron-builder) …')
-run('npx electron-vite build && npx electron-builder --win --dir')
+run('npm run build && npx electron-builder --win --dir')
 
 if (!fs.existsSync(BUILT_ASAR)) {
   console.error('Gebautes app.asar nicht gefunden:', BUILT_ASAR)

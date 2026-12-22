@@ -2,6 +2,10 @@ import type { CSSProperties } from 'react'
 
 export type LauncherIconName = keyof typeof paths
 const paths = {
+  friends: <><path d="M2 20v-1.6C2 15.9 4.1 14 6.6 14h4.8c2.5 0 4.6 1.9 4.6 4.4V20"/><circle cx="9" cy="7" r="4"/><path d="M16 3.4a4 4 0 0 1 0 7.3M18 14a5 5 0 0 1 4 5v1"/></>,
+  shield: <><path d="M12 2c-2.7 2-6 2.8-9 3.4V11c0 5 4 9 9 11 5-2 9-6 9-11V5.4C18 4.8 14.7 4 12 2Z"/><path d="m8 12 2.5 2.5L16 9"/></>,
+  wifi: <><path d="M2 8a16 16 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r=".7"/></>,
+  link: <><path d="m10 14 4-4M7.5 10 5 12.5a4.6 4.6 0 0 0 6.5 6.5l2.5-2.5M10 7.5 12.5 5a4.6 4.6 0 0 1 6.5 6.5L16.5 14"/></>,
   crosshair: <><circle cx="12" cy="12" r="7"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></>,
   mouse: <><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v8m-7 0h14"/></>,
   compass: <><circle cx="12" cy="12" r="9"/><path d="m16 8-2 6-6 2 2-6 6-2Z"/></>,

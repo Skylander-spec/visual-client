@@ -22,7 +22,7 @@ public class TitleScreenMixin {
     @Inject(method = "init", at = @At("TAIL"))
     private void visualsfabric$ersetzen(CallbackInfo ci) {
         try {
-            if (!VConfig.get().customTitle) return;
+            if (!VConfig.get().customTitle && !dev.visual.fabric.ui.LauncherLook.enabled()) return;
             MinecraftClient mc = MinecraftClient.getInstance();
             // Der Wachposten muss beide Fassungen kennen: der Bildschirm
             // ist entweder VisualTitleScreen oder der von OneConfig

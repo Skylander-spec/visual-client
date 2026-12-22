@@ -82,6 +82,7 @@ public class VisualsFabric implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             dev.visual.fabric.ui.WelcomeScreen.tick(client);
+            FriendWorld.tick(client);
             // Keyboard events are handled immediately. Keep custom mouse bindings working.
             while (MENU_KEY.wasPressed()) {
                 if (KeyBindingHelper.getBoundKeyOf(MENU_KEY).getCategory()

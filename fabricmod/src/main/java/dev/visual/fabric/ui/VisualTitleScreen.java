@@ -67,7 +67,7 @@ public final class VisualTitleScreen extends VMouseScreen {
             case 2,3,4,5 -> new Area(left+7+(id-2)*152,top+397,148,64);
             case 6 -> new Area(w-98,38,54,54);
             case 7 -> new Area(w-370,38,260,54);
-            case 8,9,10 -> new Area(w-328+(id-8)*95,h-91,87,48);
+            case 8,9,10 -> LauncherLook.enabled()?new Area(w-328,h-91,277,48):new Area(w-328+(id-8)*95,h-91,87,48);
             default -> new Area(left+(id-11)*207,h-93,198,52);
         };
     }
@@ -108,6 +108,7 @@ public final class VisualTitleScreen extends VMouseScreen {
             b.panel(w-337,h-100,295,66,17,0xe7191624);
             int hover=hit(mx/scale,my/scale);
             for(int id=0;id<11+servers.size();id++){
+                if(LauncherLook.enabled() && (id==9||id==10))continue;
                 Area a=area(id);
                 boolean hot=open?id==7:hover==id||focus==id;
                 glow[id]+=((hot?1f:0f)-glow[id])*speed;
@@ -128,6 +129,8 @@ public final class VisualTitleScreen extends VMouseScreen {
                     b.icon(17,x+11,y+10,34,ACCENT);
                     b.fit(user,x+55,cy,19,167,PAPER);
                     b.icon(open?8:7,x+a.w-34,cy-11,22,DIM);
+                }else if(id==8 && LauncherLook.enabled()){
+                    LauncherLook.button(b,x,y,a.w,a.h,hot,false);
                 }else if(id<11){
                     int n=id-8;
                     if(n==scene||hot)b.round(x-2,y-2,a.w+4,a.h+4,11,n==scene?ACCENT:PAPER);
@@ -174,10 +177,14 @@ public final class VisualTitleScreen extends VMouseScreen {
             }
         }finally{zurueckskalieren(ctx);}
     }
+    private void focusStep(int delta){
+        do {focus=Math.floorMod((focus<0 && delta<0?0:focus)+delta,11+servers.size());}
+        while(LauncherLook.enabled() && (focus==9||focus==10));
+    }
     public boolean hotkey(int key){
         if(open)return false;
-        if(key==GLFW_KEY_TAB||key==GLFW_KEY_DOWN||key==GLFW_KEY_RIGHT){focus=(focus+1)%(11+servers.size());return true;}
-        if(key==GLFW_KEY_UP||key==GLFW_KEY_LEFT){focus=Math.floorMod((focus<0?0:focus)-1,11+servers.size());return true;}
+        if(key==GLFW_KEY_TAB||key==GLFW_KEY_DOWN||key==GLFW_KEY_RIGHT){focusStep(1);return true;}
+        if(key==GLFW_KEY_UP||key==GLFW_KEY_LEFT){focusStep(-1);return true;}
         if(key==GLFW_KEY_ENTER||key==GLFW_KEY_KP_ENTER||key==GLFW_KEY_SPACE){
             var box=area(focus<0?0:focus);
             return handlePress((box.x+box.w*.5)*scale,(box.y+box.h*.5)*scale,0);
@@ -207,6 +214,7 @@ public final class VisualTitleScreen extends VMouseScreen {
             case 6 -> client.scheduleStop();
             case 7 -> {updateAccounts();open=true;}
             case 8,9,10 -> {
+                if(LauncherLook.enabled()){LauncherLook.toggle();return true;}
                 if(VConfig.get().titleScene!=id-8){
                     VConfig.get().titleScene=id-8;
                     VConfig.save();

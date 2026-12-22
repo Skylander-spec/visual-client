@@ -11,6 +11,8 @@ export const LANGS: { id: Lang; label: string; flag: string }[] = [
 type Dict = Record<string, string>
 
 const de: Dict = {
+  'nav.friends': 'Freunde',
+  "friends.invalid": "Prüfe die Einladung, die Spielversion und ob das Visual-Menü im Profil aktiviert ist.",
   "engine.invalidServer": "Gib eine Serveradresse mit gültigem Port ein.",
   "engine.invalidName": "Wähle einen gültigen Spielernamen.",
   "engine.sessionExpired": "Melde dich für Online-Server erneut mit Microsoft an. Für lokales Spielen kannst du ein Offline-Profil wählen.",
@@ -505,6 +507,7 @@ const de: Dict = {
   'top.add': 'Hinzufügen',
   'acct.microsoft': 'Microsoft',
   'acct.offline': 'Offline',
+  'acct.savedLocal': 'Dieses lokale Konto ist bereits gespeichert. Wähle es in der Kontoliste aus.',
   'play.welcome': 'Willkommen zurück',
   'play.launch': 'Starten',
   'play.starting': 'Startet …',
@@ -554,6 +557,8 @@ const de: Dict = {
 }
 
 const en: Dict = {
+  'nav.friends': 'Friends',
+  "friends.invalid": "Check the invitation, game version and whether the Visual menu is enabled for this profile.",
   "engine.invalidServer": "Enter a server address with a valid port.",
   "engine.invalidName": "Choose a valid player name.",
   "engine.sessionExpired": "Sign in again with Microsoft for online servers. You can use an offline account for local play.",
@@ -1048,6 +1053,7 @@ const en: Dict = {
   'top.add': 'Add',
   'acct.microsoft': 'Microsoft',
   'acct.offline': 'Offline',
+  'acct.savedLocal': 'This local account is already saved. Select it from the account list.',
   'play.welcome': 'Welcome back',
   'play.launch': 'Launch',
   'play.starting': 'Starting …',
@@ -1097,6 +1103,8 @@ const en: Dict = {
 }
 
 const ru: Dict = {
+  'nav.friends': 'Друзья',
+  "friends.invalid": "Проверь приглашение, версию игры и включено ли меню Visual в профиле.",
   "engine.invalidServer": "Введите адрес сервера и допустимый порт.",
   "engine.invalidName": "Выберите допустимое имя игрока.",
   "engine.sessionExpired": "Снова войдите в Microsoft для игры на онлайн-серверах. Для локальной игры можно выбрать офлайн-аккаунт.",
@@ -1591,6 +1599,7 @@ const ru: Dict = {
   'top.add': 'Добавить',
   'acct.microsoft': 'Microsoft',
   'acct.offline': 'Офлайн',
+  'acct.savedLocal': 'Этот локальный аккаунт уже сохранён. Выбери его в списке аккаунтов.',
   'play.welcome': 'С возвращением',
   'play.launch': 'Запуск',
   'play.starting': 'Запуск …',

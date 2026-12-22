@@ -23,12 +23,14 @@ function validate(bytes,version) {
   assert.ok(apiInfo.version.endsWith('+'+version))
   assert.ok(api.getEntries().some(file=>/LICENSE/i.test(file.entryName)))
   assert.deepEqual(zip.getEntries().filter(entry=>entry.entryName.endsWith('.jar')).map(e=>e.entryName),[meta.jars[0].file])
+  const look = zip.readFile('dev/visual/fabric/ui/LauncherLook.class')
+  assert.ok(look?.includes('visual.lookDir64') && look.includes('enabled.txt'), 'Launcher look missing from '+version)
   const mixins = JSON.parse(zip.readAsText('visualsfabric.mixins.json')).client
-  for (const name of ['StudioNetworkMixin','MenuKeyboardMixin','ZoomFovMixin','VisualMouseMixin','HeldItemRendererMixin','StudioHeadingMixin','StudioPauseMixin','StudioMouseLookMixin','PressableWidgetMixin']) {
+  for (const name of ['FriendWorldAccess','StudioNetworkMixin','MenuKeyboardMixin','ZoomFovMixin','VisualMouseMixin','HeldItemRendererMixin','StudioHeadingMixin','StudioPauseMixin','StudioMouseLookMixin','PressableWidgetMixin','LauncherContainerMixin','LauncherContainerTitleMixin','LauncherChatRowsMixin','LauncherChatInputMixin','LauncherLoadingMixin','LauncherTerrainMixin','StudioTextureMixin']) {
     assert.ok(mixins.includes(name))
     assert.ok(zip.getEntry('dev/visual/fabric/mixin/'+name+'.class'))
   }
-  for(const name of ['StudioEffects','StudioMotion','StudioSettings','ui/StudioCanvas','ui/VisualQuickMenu','ui/StudioHat','NavigationData','ui/StudioNavigation','ui/StudioNavDraw','ui/StudioWidgets','ui/VisualTitleScreen']) {
+  for(const name of ['FriendWorld','StudioEffects','StudioMotion','StudioSettings','ui/StudioCanvas','ui/VisualQuickMenu','ui/StudioHat','NavigationData','ui/StudioNavigation','ui/StudioNavDraw','ui/StudioWidgets','ui/VisualTitleScreen']) {
     assert.ok(zip.getEntry('dev/visual/fabric/'+name+'.class'))
   }
   assert.equal(sha(zip.readFile('assets/visualsfabric/textures/gui/visual-studio.png')),
@@ -44,7 +46,7 @@ function validate(bytes,version) {
     require('../src/shared/studio-catalog.json'))
   for (const lang of ['en_us','de_de','ru_ru']) {
     const messages=JSON.parse(zip.readAsText('assets/visualsfabric/lang/'+lang+'.json'))
-    for(const key of ['vc.quick.tryKill','vc.nav.refresh','vc.nav.request','vc.nav.radius','vc.studio.menu']) assert.ok(messages[key],lang+' '+key)
+    for(const key of ['vc.friends.ready','vc.quick.tryKill','vc.nav.refresh','vc.nav.request','vc.nav.radius','vc.studio.menu','vc.studio.launcherLook','vc.studio.lookError']) assert.ok(messages[key],lang+' '+key)
   }
   return {size:bytes.length,sha256:sha(bytes),version:meta.version,api:apiInfo.version}
 }

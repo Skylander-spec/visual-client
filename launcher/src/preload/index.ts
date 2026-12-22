@@ -1,3 +1,5 @@
+import type { HubAction, HubState, FriendStart } from '../shared/friends'
+import type { LauncherLook } from '../shared/launcher-look'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { UpdateProgress } from '../shared/launcher-update'
 
@@ -124,9 +126,19 @@ const api = {
     setActive: (name: string | null) => ipcRenderer.invoke('capes:setActive', name),
     active: () => ipcRenderer.invoke('capes:active')
   },
+  friends: {
+    get: ()=>ipcRenderer.invoke('friends:get'),
+    enable: (id:string)=>ipcRenderer.invoke('friends:enable',id),
+    act: (action:HubAction)=>ipcRenderer.invoke('friends:act',action),
+    onChanged: (cb:(state:HubState)=>void)=>{
+      const listener=(_e:unknown,state:HubState)=>cb(state)
+      ipcRenderer.on('friends:changed',listener)
+      return ()=>ipcRenderer.removeListener('friends:changed',listener)
+    }
+  },
   launch: {
-    start: (profileId: string, lang: string, worldId?: string, server?: string) =>
-      ipcRenderer.invoke('launch:start', profileId, lang, worldId, server),
+    start: (profileId: string, lang: string, worldId?: string, server?: string, look?: LauncherLook, friend?: FriendStart) =>
+      ipcRenderer.invoke('launch:start', profileId, lang, worldId, server, look, friend),
     instances: () => ipcRenderer.invoke('launch:instances'),
     onStatus: (cb: (s: { key: string; vars?: Record<string, string | number>; progress: number }) => void) => {
       const listener = (_e: unknown, s: { key: string; vars?: Record<string, string | number>; progress: number }) => cb(s)

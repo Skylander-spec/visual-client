@@ -30,7 +30,7 @@ async function start(name,args) {
   const cwd=path.join(root,name)
   fs.mkdirSync(cwd)
   const endpoint=path.join(cwd,'control.json')
-  const env={...process.env,VISUAL_LOOPBACK_ONLY:'1',HORIZON_NO_AUDIO:'1',HORIZON_LAUNCHER_NO_SELF_UPDATE:'1'}
+  const env={...process.env,VISUAL_LOOK_DIR:path.join(root,'Стили проекта'),VISUAL_LOOPBACK_ONLY:'1',HORIZON_NO_AUDIO:'1',HORIZON_LAUNCHER_NO_SELF_UPDATE:'1'}
   for(const key of ['HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME','HORIZON_LAUNCHER_TRASH','HORIZON_LAUNCHER_CLIPBOARD','HORIZON_LAUNCHER_DESKTOP']) env[key]=cwd
   for(const key of ['HORIZON_SESSION_FILE','HORIZON_COMMAND_SCRIPT','HORIZON_NET_REPORT','VISUAL_LOCAL_SKIN']) delete env[key]
   fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?'de_de':'ru_ru')+'\nmaxFps:60\n')
@@ -87,6 +87,15 @@ try {
   await h('key rshift repeat')
   assert.equal((await h('status')).screen,'visual')
   await host.shot('menu')
+  const base=(await h('visual-status')).hud
+  const flag=path.join(root,'Стили проекта','enabled.txt')
+  assert.equal((await h('visual-status')).launcherLook,false)
+  await h('key l tap')
+  await h('key l repeat')
+  assert.equal((await h('visual-status')).launcherLook,true)
+  assert.equal(fs.readFileSync(flag,'utf8'),'1')
+  assert.deepEqual((await h('visual-status')).hud,base)
+  await host.shot('launcher-look')
   for(const n of [1,2,3,4,6]) await h('key '+n+' tap')
   assert.deepEqual((await h('visual-status')).hud,Array(6).fill(true))
   for (const [page, keys] of [[1,[1,2,3,5,6]],[2,[1,1,1,2,6]],[3,[1,2,3,4,6]]]) {
@@ -112,6 +121,11 @@ try {
   await h('key rshift tap')
   await h('key 1 tap')
   await host.shot('map')
+  await h('key l tap')
+  assert.equal((await h('visual-status')).launcherLook,false)
+  assert.equal(fs.readFileSync(flag,'utf8'),'0')
+  await h('key l tap')
+  assert.equal((await h('visual-status')).launcherLook,true)
   await h('key rshift tap')
   assert.equal((await h('status')).screen,'playing')
   assert.equal(JSON.parse(fs.readFileSync(path.join(host.cwd,'visual-tools.json'))).cps,true)
@@ -146,6 +160,7 @@ try {
   assert.ok(joined.server.loaded&&joined.server.joined&&joined.server.chunks>0)
   await g('key rshift tap')
   assert.equal((await g('status')).screen,'visual')
+  assert.equal((await g('visual-status')).launcherLook,true)
   await guest.shot('online')
   await g('key esc tap')
   await g('render-distance 32')

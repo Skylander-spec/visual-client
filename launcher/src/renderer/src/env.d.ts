@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import type { HubAction, HubState, FriendStart } from '../../shared/friends'
+import type { LauncherLook } from '../../shared/launcher-look'
 import type { SkinModel } from '../../shared/skin-layout'
 import type { LauncherUpdateState, UpdateProgress } from '../../shared/launcher-update'
 
@@ -177,8 +179,14 @@ declare global {
         setActive(name: string | null): Promise<void>
         active(): Promise<string | null>
       }
+      friends: {
+        get():Promise<HubState>
+        enable(id:string):Promise<boolean>
+        act(action:HubAction):Promise<HubState>
+        onChanged(cb:(state:HubState)=>void):()=>void
+      }
       launch: {
-        start(profileId: string, lang: string, worldId?: string, server?: string): Promise<{
+        start(profileId: string, lang: string, worldId?: string, server?: string, look?: LauncherLook, friend?: FriendStart): Promise<{
           ok: boolean
           errorKey?: string
           errorVars?: Record<string, string | number>

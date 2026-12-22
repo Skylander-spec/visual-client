@@ -1,0 +1,1208 @@
+diff --git a/crates/horizon-client/src/chat.rs b/crates/horizon-client/src/chat.rs
+index 63646bc..b657941 100644
+--- a/crates/horizon-client/src/chat.rs
++++ b/crates/horizon-client/src/chat.rs
+@@ -415,7 +415,7 @@ impl Chat {
+                 bottom - entry_height,
+                 max_width + 4 + 4,
+                 bottom,
+-                hud_layout::as8(alpha * background_opacity) << 24,
++                crate::visual_look::chat_background(hud_layout::as8(alpha * background_opacity) << 24),
+             ));
+         }
+         for &(i, line, alpha) in &lines {
+@@ -529,7 +529,7 @@ impl Chat {
+                 top,
+                 max_width + 4 + 4,
+                 top + entry_height,
+-                hud_layout::as8(o.background_opacity as f32) << 24,
++                crate::visual_look::chat_background(hud_layout::as8(o.background_opacity as f32) << 24),
+             ),
+             GuiDraw::Text {
+                 text: prompt,
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index b1486fc..8be3775 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -6506,6 +6506,9 @@ impl Game<'_> {
+         let drag = self.drag_view();
+         for i in self.slots() {
+             let (sx, sy) = self.slot_position(i);
++            if horizon_client::visual_look::enabled() {
++                horizon_client::visual_look::slot(batch,&self.gui.atlas,ox+sx,oy+sy,self.cursor);
++            }
+             if i == 504 && self.offhand.is_none() {
+                 batch.sprite(
+                     &self.gui.atlas,
+@@ -6559,7 +6562,8 @@ impl Game<'_> {
+                     batch.rect_uv(dx, dy, w, h, r, u32::MAX);
+                 }
+             };
+-            let grey = rgba(64, 64, 64, 255);
++            let themed=horizon_client::visual_look::enabled();
++            let grey = if themed{0xfffbf6f7}else{rgba(64, 64, 64, 255)};
+             match self
+                 .container
+                 .and_then(|k| self.world.block_entities.get(&k))
+@@ -6580,7 +6584,11 @@ impl Game<'_> {
+                             ("gui/container/smoker", "container.smoker", "Smoker")
+                         }
+                     };
+-                    part(batch, tex, 0.0, 0.0, 176.0, 166.0, ox, oy);
++                    if themed {
++                        horizon_client::visual_look::board(batch,atlas,ox,oy,176.,166.);
++                        part(batch,tex,55.,35.,16.,16.,ox+55.,oy+35.);
++                        part(batch,tex,79.,34.,24.,16.,ox+79.,oy+34.);
++                    } else {part(batch, tex, 0.0, 0.0, 176.0, 166.0, ox, oy);}
+                     let title = self.container_title(self.translate(key, fallback));
+                     let tw = HudBatch::text_width(atlas, &title);
+                     batch.text(
+@@ -6650,7 +6658,16 @@ impl Game<'_> {
+                     } else {
+                         "gui/container/inventory"
+                     };
+-                    part(batch, texture, 0.0, 0.0, 176.0, 166.0, ox, oy);
++                    if themed{
++                        horizon_client::visual_look::board(batch,atlas,ox,oy,176.,166.);
++                        let mut b=horizon_client::studio_art::Canvas{a:atlas,b:batch,ox,oy,k:1.};
++                        if self.craft_size!=3 {
++                            b.round(26.,8.,52.,70.,4.,0xff181010);
++                            b.round(26.,8.,52.,70.,4.,horizon_client::visual_look::tint(23));
++                        }
++                        let (x,y)=if self.craft_size==3{(106.,26.)}else{(133.,27.)};
++                        b.icon(16,x,y,16.,horizon_client::studio_art::HOT);
++                    }else{part(batch, texture, 0.0, 0.0, 176.0, 166.0, ox, oy);}
+                     let title = self.translate("container.crafting", "Crafting");
+                     let tx = if self.craft_size == 3 { 29.0 } else { 97.0 };
+                     batch.text(atlas, &title, ox + tx, oy + 6.0, grey, false);
+@@ -11231,11 +11248,14 @@ impl Game<'_> {
+             batch.height,
+             rgba(16, 16, 16, 160),
+         );
++        use horizon_client::visual_look as look;
++        let themed=look::enabled();
+         // Unselected tabs behind the panel, then the panel, then the selected tab.
+         for (i, t) in tabs.iter().enumerate() {
+             if i != selected {
+                 let (tx, ty) = Creative::tab_position(t);
+-                batch.sprite(&self.gui.atlas, &tab_sprite(t, false), ox + tx, oy + ty);
++                if themed{look::tab(batch,&self.gui.atlas,ox+tx,oy+ty,false);}
++                else{batch.sprite(&self.gui.atlas, &tab_sprite(t, false), ox + tx, oy + ty);}
+             }
+         }
+         let background = if tab.search {
+@@ -11245,13 +11265,16 @@ impl Game<'_> {
+         } else {
+             "gui/container/creative_inventory/tab_items"
+         };
+-        if let Some(mut r) = self.gui.atlas.sprites.get(background).copied() {
++        if themed {
++            look::creative(batch,&self.gui.atlas,ox,oy,tab.inventory,tab.search,self.cursor);
++        } else if let Some(mut r) = self.gui.atlas.sprites.get(background).copied() {
+             r.u1 = r.u0 + (r.u1 - r.u0) * Creative::WIDTH / r.w as f32;
+             r.v1 = r.v0 + (r.v1 - r.v0) * Creative::HEIGHT / r.h as f32;
+             batch.rect_uv(ox, oy, Creative::WIDTH, Creative::HEIGHT, r, u32::MAX);
+         }
+         let (tx, ty) = Creative::tab_position(tab);
+-        batch.sprite(&self.gui.atlas, &tab_sprite(tab, true), ox + tx, oy + ty);
++        if themed{look::tab(batch,&self.gui.atlas,ox+tx,oy+ty,true);}
++        else{batch.sprite(&self.gui.atlas, &tab_sprite(tab, true), ox + tx, oy + ty);}
+         for t in &tabs {
+             let (tx, ty) = Creative::tab_position(t);
+             let stack = ItemStack {
+@@ -11275,7 +11298,7 @@ impl Game<'_> {
+                 &title,
+                 ox + 8.0,
+                 oy + 6.0,
+-                rgba(64, 64, 64, 255),
++                if themed {0xfffbf6f7}else{rgba(64, 64, 64, 255)},
+                 false,
+             );
+         }
+@@ -11364,12 +11387,16 @@ impl Game<'_> {
+             } else {
+                 "gui/sprites/container/creative_inventory/scroller_disabled"
+             };
+-            batch.sprite(
++            if themed{
++                let mut b=horizon_client::studio_art::Canvas{a:&self.gui.atlas,b:batch,ox,oy,k:1.};
++                b.round(Creative::SCROLL_X+3., Creative::SCROLL_Y+self.creative_screen.scroller_offset(),6.,15.,3.,
++                    if scrollable{horizon_client::studio_art::ACCENT}else{0xff514449});
++            }else{batch.sprite(
+                 &self.gui.atlas,
+                 scroller,
+                 ox + Creative::SCROLL_X,
+                 oy + Creative::SCROLL_Y + self.creative_screen.scroller_offset(),
+-            );
++            );}
+         }
+         for t in &tabs {
+             let (tx, ty) = Creative::tab_position(t);
+diff --git a/crates/horizon-client/src/game/advancements.rs b/crates/horizon-client/src/game/advancements.rs
+index 76000bc..d536d29 100644
+--- a/crates/horizon-client/src/game/advancements.rs
++++ b/crates/horizon-client/src/game/advancements.rs
+@@ -1325,12 +1325,13 @@ impl Game<'_> {
+             // RecipeToast: black description under a purple title, the
+             // station at 0.6 scale in the corner over the cycling result.
+             let atlas = &self.gui.atlas;
+-            batch.sprite(atlas, "gui/sprites/toast/recipe", x, y);
++            if horizon_client::visual_look::enabled(){horizon_client::visual_look::board(batch,atlas,x,y,160.,32.);}
++        else{batch.sprite(atlas, "gui/sprites/toast/recipe", x, y);}
+             let title = self.translate("recipe.toast.title", "New Recipe(s) Unlocked!");
+             let description = self.translate("recipe.toast.description", "Check your recipe book");
+             let atlas = &self.gui.atlas;
+-            batch.text(atlas, &title, x + 30.0, y + 7.0, 0xFF50_0050, false);
+-            batch.text(atlas, &description, x + 30.0, y + 18.0, 0xFF00_0000, false);
++            batch.text(atlas, &title, x + 30.0, y + 7.0, if horizon_client::visual_look::enabled(){horizon_client::visual_look::color(horizon_client::studio_art::HOT)}else{0xFF50_0050}, false);
++            batch.text(atlas, &description, x + 30.0, y + 18.0, if horizon_client::visual_look::enabled(){0xfffbf6f7}else{0xFF00_0000}, false);
+             let start = batch.vertices.len();
+             self.draw_item_model(batch, &ItemStack::new(&station, 1), x + 3.0, y + 3.0);
+             batch.scale_since(start, x, y, 0.6, 0.6);
+@@ -1338,7 +1339,8 @@ impl Game<'_> {
+             return;
+         }
+         let atlas = &self.gui.atlas;
+-        batch.sprite(atlas, "gui/sprites/toast/advancement", x, y);
++        if horizon_client::visual_look::enabled(){horizon_client::visual_look::board(batch,atlas,x,y,160.,32.);}
++        else{batch.sprite(atlas, "gui/sprites/toast/advancement", x, y);}
+         let (key, color) = match frame {
+             Frame::Task => ("advancements.toast.task", 0xFF00_FFFF),
+             Frame::Goal => ("advancements.toast.goal", 0xFF00_FFFF),
+diff --git a/crates/horizon-client/src/game/chat.rs b/crates/horizon-client/src/game/chat.rs
+index 229929d..873871d 100644
+--- a/crates/horizon-client/src/game/chat.rs
++++ b/crates/horizon-client/src/game/chat.rs
+@@ -913,6 +913,8 @@ impl Game<'_> {
+             .ui
+             .chat_opened
+             .map_or(0, |t| t.elapsed().as_millis() as u64);
++        // Keep the text field's own cursor, completion list and hit testing.
++        let background = horizon_client::visual_look::chat_input(batch, &self.gui.atlas, background);
+         let draws = screen.draw(&m, mouse, blink, background);
+         horizon_client::screen_draw::paint(batch, &self.gui.atlas, &draws);
+         self.ui.chat_screen = Some(screen);
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 6cb7d20..6de0c41 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -532,6 +532,7 @@ impl Game<'_> {
+                 ok()
+             }
+             "visual-status" if cfg!(feature = "visual-client") => Ok(Some(json!({
++                "launcherLook":horizon_client::visual_look::enabled(),
+                 "page":self.visual_menu.page, "studio":self.visual_menu.studio.values,
+                 "pins":self.visual_menu.nav.count(), "boundary":self.visual_menu.nav.bounds().is_some(), "gain":self.visual_gain(),
+                 "marker":self.visual_menu.studio.marker_visible(), "visible":self.visual_open(),
+diff --git a/crates/horizon-client/src/game/machines.rs b/crates/horizon-client/src/game/machines.rs
+index 4a6fca1..78fec55 100644
+--- a/crates/horizon-client/src/game/machines.rs
++++ b/crates/horizon-client/src/game/machines.rs
+@@ -1159,14 +1159,17 @@ impl Game<'_> {
+                 "Dropper",
+             ),
+         };
+-        if let Some(mut r) = atlas.sprites.get(texture).copied() {
++        let themed=horizon_client::visual_look::enabled();
++        if themed{
++            horizon_client::visual_look::board(batch,atlas,ox,oy,176.,height);
++        }else if let Some(mut r) = atlas.sprites.get(texture).copied() {
+             let dv = (r.v1 - r.v0) / r.h as f32;
+             let du = (r.u1 - r.u0) / r.w as f32;
+             r.u1 = r.u0 + 176.0 * du;
+             r.v1 = r.v0 + height * dv;
+             batch.rect_uv(ox, oy, 176.0, height, r, u32::MAX);
+         }
+-        let grey = horizon_client::hud::rgba(64, 64, 64, 255);
++        let grey = if themed{0xfffbf6f7}else{horizon_client::hud::rgba(64, 64, 64, 255)};
+         let title = &self.remote_menu_title().unwrap_or_else(|| {
+             horizon_client::text::Text::literal(self.container_title(self.translate(key, fallback)))
+                 .resolve_legacy()
+diff --git a/crates/horizon-client/src/game/navigation.rs b/crates/horizon-client/src/game/navigation.rs
+index 6bd4cae..77e1f2e 100644
+--- a/crates/horizon-client/src/game/navigation.rs
++++ b/crates/horizon-client/src/game/navigation.rs
+@@ -853,11 +853,12 @@ impl Game<'_> {
+             );
+             b.text(name, start + 30., 569., font, PAPER);
+         }
++        let tip=if hover==Some(23){horizon_client::visual_look::hint(&self.settings.language)}else{tr("zoneTip")};
+         b.center(
+-            tr("zoneTip"),
+-            504.,
+-            638.,
+-            fit(tr("zoneTip"), 15., 784.),
++            tip,
++            612.,
++            649.,
++            fit(tip, 16., 548.),
+             PAPER,
+         );
+     }
+diff --git a/crates/horizon-client/src/game/recipe_book.rs b/crates/horizon-client/src/game/recipe_book.rs
+index 9991ce3..01f158f 100644
+--- a/crates/horizon-client/src/game/recipe_book.rs
++++ b/crates/horizon-client/src/game/recipe_book.rs
+@@ -1060,7 +1060,12 @@ impl Game<'_> {
+         let cursor = self.cursor;
+         let (bx, by) = self.book_button_pos(book_type, ox, batch);
+         let hover = inside(cursor, bx, by, 20.0, 18.0);
+-        batch.sprite(
++        if horizon_client::visual_look::enabled(){
++            use horizon_client::studio_art::{Canvas,ACCENT,HOT,INK};
++            let mut b=Canvas{a:&self.gui.atlas,b:batch,ox:bx,oy:by,k:1.};
++            b.round(0.,0.,20.,18.,3.5,if hover{HOT}else{ACCENT});
++            b.icon(19,2.,1.,16.,INK);
++        }else{batch.sprite(
+             &self.gui.atlas,
+             &sprite(if hover {
+                 "button_highlighted"
+@@ -1069,7 +1074,7 @@ impl Game<'_> {
+             }),
+             bx,
+             by,
+-        );
++        );}
+         self.draw_ghost(batch, book_type);
+         if !self.book_open(book_type) {
+             return;
+diff --git a/crates/horizon-client/src/game/stations.rs b/crates/horizon-client/src/game/stations.rs
+index bbd564c..195121c 100644
+--- a/crates/horizon-client/src/game/stations.rs
++++ b/crates/horizon-client/src/game/stations.rs
+@@ -2186,6 +2186,9 @@ impl Game<'_> {
+         w: f32,
+         h: f32,
+     ) {
++        if horizon_client::visual_look::enabled() {
++            return horizon_client::visual_look::tooltip(batch,atlas,x,y,w,h);
++        }
+         batch.fill(atlas, x - 3.0, y - 4.0, w + 6.0, 1.0, rgba(16, 0, 16, 240));
+         batch.fill(
+             atlas,
+diff --git a/crates/horizon-client/src/game/storage.rs b/crates/horizon-client/src/game/storage.rs
+index 81895db..434fcc7 100644
+--- a/crates/horizon-client/src/game/storage.rs
++++ b/crates/horizon-client/src/game/storage.rs
+@@ -381,19 +381,22 @@ impl Game<'_> {
+     ) {
+         use horizon_client::hud::rgba;
+         let atlas = &self.gui.atlas;
+-        let grey = rgba(64, 64, 64, 255);
++        let themed=horizon_client::visual_look::enabled();
++        let grey = if themed{0xfffbf6f7}else{rgba(64,64,64,255)};
+         if self
+             .container_block()
+             .as_deref()
+             .is_some_and(is_shulker_box)
+         {
+-            batch.sprite_region(
++            if themed{
++                horizon_client::visual_look::board(batch,atlas,ox,oy,176.,167.);
++            }else{batch.sprite_region(
+                 atlas,
+                 "gui/container/shulker_box",
+                 [ox, oy, 176.0, 167.0],
+                 256.0,
+                 256.0,
+-            );
++            );}
+             let title = self.translate("container.shulkerBox", "Shulker Box");
+             batch.text(atlas, &title, ox + 8.0, oy + 6.0, grey, false);
+             let inventory = self.translate("container.inventory", "Inventory");
+@@ -402,6 +405,9 @@ impl Game<'_> {
+         }
+         let rows = self.chest_rows().unwrap_or(3);
+         let top = rows as f32 * 18.0 + 17.0;
++        if themed{
++            horizon_client::visual_look::board(batch,atlas,ox,oy,176.,top+96.);
++        }else{
+         batch.sprite_region(
+             atlas,
+             "gui/container/generic_54",
+@@ -417,6 +423,7 @@ impl Game<'_> {
+             r.u1 = r.u0 + 176.0 * du;
+             batch.rect_uv(ox, oy + top, 176.0, 96.0, r, u32::MAX);
+         }
++        }
+         batch.text_styled(
+             atlas,
+             &self.chest_title(rows),
+diff --git a/crates/horizon-client/src/game/visual.rs b/crates/horizon-client/src/game/visual.rs
+index e9a5d80..43d819b 100644
+--- a/crates/horizon-client/src/game/visual.rs
++++ b/crates/horizon-client/src/game/visual.rs
+@@ -1,5 +1,6 @@
+ //! Visual's local HUD and quick controls. No input synthesis, gameplay or packet hooks.
+ use super::{Game, Screen};
++use horizon_client::visual_look;
+ use horizon_client::{
+     extras::Corner,
+     extras_hud::Corners,
+@@ -136,7 +137,7 @@ impl Rect {
+ struct Layout {
+     frame: Rect,
+     k: f32,
+-    buttons: [Rect; 23],
++    buttons: [Rect; 24],
+ }
+ impl Layout {
+     fn new((width, height): (f32, f32)) -> Self {
+@@ -150,7 +151,7 @@ impl Layout {
+             let top = y + t * k;
+             Rect(left, top, (x + (l + w) * k) - left, (y + (t + h) * k) - top)
+         };
+-        let mut buttons = [Rect(0., 0., 0., 0.); 23];
++        let mut buttons = [Rect(0., 0., 0., 0.); 24];
+         for i in 0..6 {
+             buttons[i] = area(22., 168. + i as f32 * 56., 572., 56.);
+         }
+@@ -169,6 +170,7 @@ impl Layout {
+         }
+         buttons[21] = area(632., 438., 172., 50.);
+         buttons[22] = area(804., 438., 172., 50.);
++        buttons[23] = area(0., 622., 310., 54.);
+         Self {
+             frame: area(0., 0., 1008., 612.),
+             k,
+@@ -253,6 +255,7 @@ impl Game<'_> {
+     fn visual_choose(&mut self, i: usize, dir: i32) {
+         let page = self.visual_menu.page;
+         match i {
++            23 => self.visual_menu.failed = !visual_look::toggle(),
+             0..=8 if page > 0 => {
+                 self.visual_menu.studio.adjust(page, i, dir);
+                 if (page == 3 && i <= 1) || (page == 2 && i == 5) || i > 5 {
+@@ -307,6 +310,10 @@ impl Game<'_> {
+         self.visual_menu.keyboard = false;
+         let l = Layout::new(self.gui_size());
+         let x = l.local_x(self.cursor);
++        if l.hit(self.cursor) == Some(23) {
++            if !right && self.visual_menu.drag.is_none() { self.visual_choose(23,1); }
++            return;
++        }
+         if self.visual_menu.page == 5 {
+             let y = (self.cursor.1 - l.frame.1) / l.k;
+             if let Some(i) = super::navigation::footer(x, y) {
+@@ -403,6 +410,7 @@ impl Game<'_> {
+         let page = m.page;
+         match key {
+             Escape | KeyE => self.close_visual_menu(),
++            KeyL if m.drag.is_none() => self.visual_choose(23, 1),
+             Enter | NumpadEnter | Space => self.visual_choose(focus, 1),
+             KeyQ => self.visual_choose(15 + (page + 5) % 6, 1),
+             Tab => self.visual_choose(15 + (page + 1) % 6, 1),
+@@ -490,8 +498,10 @@ impl Game<'_> {
+             b.round(954., -7., 44., 44., 11., SLOT);
+         }
+         b.icon(13, 962., 1., 28., PAPER);
+-        b.round(0., 621., 1008., 35., 12., 0xd91f1213);
+-        b.right("Esc / E", 978., 638., 15., DIM);
++        visual_look::switch(&mut b,0.,622.,310.,54.,lang,hover == Some(23),true);
++        b.round(320.,622.,688.,54.,14.,0xe3271b20);
++        b.round(904.,634.,88.,30.,8.,SLOT);
++        b.center("Esc / E",948.,649.,16.,DIM);
+         b.panel(0., 78., 1008., 534., 18., CARD);
+         b.rect(607., 104., 1., 396., LINE);
+         b.rect(22., 524., 964., 1., LINE);
+@@ -691,7 +701,9 @@ impl Game<'_> {
+         let label = s("Grafik", "Graphics", "Графика");
+         b.icon(15, 824. - width(label, 18.) / 2., 555., 28., INK);
+         b.center(label, 866., 569., 18., INK);
+-        let status = if m.failed {
++        let status = if hover == Some(23) && !m.failed {
++            visual_look::hint(lang).to_owned()
++        } else if m.failed {
+             s(
+                 "Speichern fehlgeschlagen",
+                 "Save failed",
+@@ -724,9 +736,9 @@ impl Game<'_> {
+         };
+         b.center(
+             &status,
+-            504.,
+-            638.,
+-            16.,
++            612.,
++            649.,
++            16f32.min(16. * 548. / width(&status,16.).max(1.)),
+             if m.failed { 0xff7e88ff } else { PAPER },
+         );
+     }
+@@ -1130,8 +1142,14 @@ impl Game<'_> {
+         let mut bar = |label: &str| {
+             let w = a.font.width(label) + 13.;
+             let (x, y) = corners.place(Corner::TopLeft, w, 15.);
+-            Rect(x, y, w, 15.).box_at(b, a, 0xba1c1209);
+-            b.fill(a, x + 2., y + 4., 1., 7., MINT);
++            if visual_look::enabled() {
++                let mut tile=horizon_client::studio_art::Canvas{a,b,ox:x,oy:y,k:1.};
++                tile.round(0.,0.,w,15.,4.,0xe3271b20);
++                tile.round(2.5,4.,1.5,7.,0.75,horizon_client::studio_art::ACCENT);
++            } else {
++                Rect(x, y, w, 15.).box_at(b, a, 0xba1c1209);
++                b.fill(a, x + 2., y + 4., 1., 7., MINT);
++            }
+             b.text(a, label, x + 7., y + 4., WHITE, false);
+         };
+         if !line.is_empty() {
+@@ -1166,7 +1184,11 @@ impl Game<'_> {
+             {
+                 let active = self.keys.contains(&key);
+                 let key = Rect(x + i as f32 * 17., y, 15., 15.);
+-                key.box_at(b, a, if active { MINT } else { 0xba1c1209 });
++                if visual_look::enabled() {
++                    horizon_client::studio_art::Canvas{a,b,ox:key.0,oy:key.1,k:1.}.round(0.,0.,15.,15.,4.,if active { MINT } else { BASE });
++                } else {
++                    key.box_at(b, a, if active { MINT } else { 0xba1c1209 });
++                }
+                 key.label(b, a, name, if active { BASE } else { WHITE });
+             }
+         }
+diff --git a/crates/horizon-client/src/graphics_style.rs b/crates/horizon-client/src/graphics_style.rs
+index 9cfa982..f43a954 100644
+--- a/crates/horizon-client/src/graphics_style.rs
++++ b/crates/horizon-client/src/graphics_style.rs
+@@ -106,7 +106,11 @@ impl Style {
+     }
+     pub fn title(&self, batch: &mut HudBatch, atlas: &HudAtlas, text: &Text) {
+         let w = batch.width;
+-        ui::centered_text(batch, atlas, text, 0.0, 12.0, w, self.title_color);
++        if crate::visual_look::enabled() {
++            crate::studio_art::heading(batch,atlas,&text.plain(),12.);
++        }else{
++            ui::centered_text(batch, atlas, text, 0.0, 12.0, w, self.title_color);
++        }
+     }
+     pub fn header(&self, batch: &mut HudBatch, atlas: &HudAtlas, text: &Text, x: f32, y: f32) {
+         batch.text_styled(atlas, text, x, y + 4.0, self.header_color, true);
+diff --git a/crates/horizon-client/src/hud.rs b/crates/horizon-client/src/hud.rs
+index 621da57..db49764 100644
+--- a/crates/horizon-client/src/hud.rs
++++ b/crates/horizon-client/src/hud.rs
+@@ -297,6 +297,10 @@ impl HudAtlas {
+         ] {
+             if let Ok((w,h,pixels))=decode_bytes(data) {images.push((name.into(),w,h,pixels));}
+         }
++        #[cfg(feature="visual-client")]
++        if let Some((w,h,pixels)) = crate::visual_look::background() {
++            images.push(("visual/launcher".into(),w,h,pixels));
++        }
+         // Downsample once for the small category thumbnails. Keep atlas pressure
+         // below a single 512 x 256 sprite, including on laptop GPUs.
+         #[cfg(feature = "visual-client")]
+@@ -546,6 +550,11 @@ impl HudAtlas {
+                 images.push((name.into(), w, h, rgba));
+             }
+         }
++        #[cfg(feature = "visual-client")]
++        if boot && !full && crate::visual_look::enabled()
++            && let Some((w,h,pixels))=crate::visual_look::background() {
++            images.push(("visual/launcher".into(),w,h,pixels));
++        }
+         if full {
+             Self::slots(&mut images, crate::trims::slot_size(root));
+         }
+diff --git a/crates/horizon-client/src/hud_layout.rs b/crates/horizon-client/src/hud_layout.rs
+index 0d4c75d..ab81b42 100644
+--- a/crates/horizon-client/src/hud_layout.rs
++++ b/crates/horizon-client/src/hud_layout.rs
+@@ -817,6 +817,10 @@ pub fn paint(batch: &mut crate::hud::HudBatch, atlas: &crate::hud::HudAtlas, dra
+                 color,
+                 blend,
+             } => {
++                if crate::visual_look::enabled() && sprite.starts_with("hud/") {
++                    let mut b=crate::studio_art::Canvas{a:atlas,b:batch,ox:*x as f32,oy:*y as f32,k:1.};
++                    if crate::visual_look::hud_sprite(&mut b,sprite,*w as f32,*h as f32){continue;}
++                }
+                 // Effect sprites belong to the mob_effect atlas directory;
+                 // the other blitSprite ids refer to GUI sprites.
+                 name.clear();
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index b2eb3f2..7a951bc 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -121,6 +121,7 @@ pub mod heartbeat;
+ pub mod hotbar;
+ pub mod hud;
+ pub mod studio_art;
++pub mod visual_look;
+ pub mod hud_layout;
+ pub mod hud_overlays;
+ pub mod hunger;
+diff --git a/crates/horizon-client/src/studio_art.rs b/crates/horizon-client/src/studio_art.rs
+index 7ab2483..7b7354f 100644
+--- a/crates/horizon-client/src/studio_art.rs
++++ b/crates/horizon-client/src/studio_art.rs
+@@ -152,6 +152,7 @@ impl Canvas<'_> {
+         sh: f32,
+         col: u32,
+     ) {
++        let col = crate::visual_look::color(col);
+         if w <= 0. || h <= 0. || col >> 24 == 0 {
+             return;
+         }
+@@ -240,7 +241,7 @@ impl Canvas<'_> {
+                 self.oy + y * self.k,
+                 w * self.k,
+                 h * self.k,
+-                col,
++                crate::visual_look::color(col),
+             );
+         }
+     }
+@@ -357,6 +358,28 @@ impl Canvas<'_> {
+         );
+     }
+     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32) {
++        let t = if crate::visual_look::motion() {t} else {0.};
++        if w <= 0. || h <= 0. {
++            return;
++        }
++        if crate::visual_look::enabled() && let Some(sprite) = self.a.sprites.get("visual/launcher") {
++            if sprite.w == 3840 {
++                let (sw, sh, u, v, first) = crate::visual_look::panorama_uv(w, h, t);
++                let split = w * (first / sw);
++                self.tex("visual/launcher", x, y, split, h, u, v, first, sh, 0xffffffff);
++                if first < sw {
++                    self.tex("visual/launcher", x + split, y, w - split, h, 0., v, sw - first, sh, 0xffffffff);
++                }
++                return;
++            }
++            let frame = if crate::visual_look::motion() {0.96} else {1.};
++            let sw = 1440f32.min(w * 810. / h) * frame;
++            let sh = 810f32.min(h * 1440. / w) * frame;
++            let sx = (1440. - sw) * (0.5 + 0.33*(t*0.105).sin());
++            let sy = (810. - sh) * (0.5 + 0.12*(t*0.14).sin());
++            self.tex("visual/launcher",x,y,w,h,sx,sy,sw,sh,0xffffffff);
++            return;
++        }
+         let sw = (1672f32).min(w * 941. / h) * 0.968;
+         let sh = (941f32).min(h * 1672. / w) * 0.968;
+         let sx = (1672. - sw)
+@@ -369,6 +392,7 @@ impl Canvas<'_> {
+         self.tex("visual/summit", x, y, w, h, sx, sy, sw, sh, 0xffffffff);
+     }
+     pub fn petals(&mut self, w: f32, h: f32, t: f32) {
++        if crate::visual_look::enabled() { return; }
+         for i in 0..31 {
+             let f = (i as f32 * 0.618 + t * (0.034 + 0.007 * (i % 4) as f32)).fract();
+             let a = std::f32::consts::TAU * f + i as f32 * 3.41 + t * 0.41;
+diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
+index 44a5c73..6a110ee 100644
+--- a/crates/horizon-client/src/title.rs
++++ b/crates/horizon-client/src/title.rs
+@@ -677,7 +677,7 @@ impl Title {
+         (k,(w*0.065).clamp(72.*k,185.*k),(h-452.*k)*0.5)
+     }
+     fn visual_height(id:u8,k:f32)->f32{
+-        k*match id{1|4=>216.,2|7=>54.,80..=82=>48.,_=>68.}
++        k*match id{1|4=>216.,2|7=>54.,80..=83=>48.,_=>68.}
+     }
+     fn visual_home(&self,atlas:&HudAtlas,batch:&mut HudBatch,cursor:(f32,f32),w:f32,h:f32){
+         use crate::studio_art::*;
+@@ -685,7 +685,7 @@ impl Title {
+         let mut b=Canvas{a:atlas,b:batch,ox:0.,oy:0.,k};
+         let t=self.started.elapsed().as_secs_f32();
+         let vw=w/k;let vh=h/k;
+-        if self.visual_scene==0{
++        if crate::visual_look::enabled() || self.visual_scene==0{
+             b.image(-1.,-1.,vw+2.,vh+2.,t);
+         }else{
+             let u=(1254f32).min(vw*627./vh)*0.97;
+@@ -733,6 +733,8 @@ impl Title {
+                 b.text(label,x+55.,y+183.,if width(label,22.)>180.{18.}else{22.},PAPER);
+                 b.disc(x+w-34.,y+183.,19.,if over{HOT}else{0x24ffffff});
+                 b.icon(16,x+w-46.,y+171.,24.,if over{INK}else{PAPER});
++            }else if id==83{
++                crate::visual_look::switch(&mut b,x,y,w,h,&lang,over,false);
+             }else if id>=80{
+                 let selected=id-80==self.visual_scene;
+                 b.round(x-2.,y-2.,w+4.,h+4.,9.,if selected{ACCENT}else if over{PAPER}else{0x14ffffff});
+@@ -781,7 +783,11 @@ impl Title {
+                 ];
+                 let lang=lang::code();
+                 let title=if lang.starts_with("de"){"Hintergrund"}else if lang.starts_with("ru"){"Фон"}else{"Background"};
+-                for i in 0..3{buttons.push(b(w-(331.-95.*i as f32)*k,h-84.*k,86.*k,&format!("{title} {}",i+1),true,80+i));}
++                if crate::visual_look::enabled() {
++                    buttons.push(b(w-331.*k,h-84.*k,276.*k,crate::visual_look::label(&lang),true,83));
++                }else{
++                    for i in 0..3{buttons.push(b(w-(331.-95.*i as f32)*k,h-84.*k,86.*k,&format!("{title} {}",i+1),true,80+i));}
++                }
+                 buttons
+             }
+             Mode::Main => {
+@@ -1472,6 +1478,10 @@ impl Title {
+     }
+     fn click_action(&mut self, x: f32, y: f32, (w, h): (f32, f32), hit: Option<u8>) -> Action {
+         match (&mut self.mode, hit) {
++            (Mode::Main,Some(83)) if crate::visual_look::enabled() => {
++                crate::visual_look::toggle();
++                Action::None
++            }
+             (Mode::Main,Some(n @ 80..=82)) if cfg!(feature="visual-client")=>{
+                 self.visual_scene=n-80;
+                 if let Err(e)=std::fs::write("visual-scene.txt",self.visual_scene.to_string()){log::warn!("Visual: cannot save background {e}");}
+diff --git a/crates/horizon-client/src/ui.rs b/crates/horizon-client/src/ui.rs
+index deadfde..b062735 100644
+--- a/crates/horizon-client/src/ui.rs
++++ b/crates/horizon-client/src/ui.rs
+@@ -421,7 +421,8 @@ pub fn menu_background(
+             let mut canvas=crate::studio_art::Canvas{a:atlas,b:batch,ox:x,oy:y,k:1.};
+             canvas.image(0.,0.,w,h,0.);
+         }
+-        batch.fill(atlas,x,y,w,h,if in_world{0x9b15090a}else{0xbd1d0d11});
++        let veil=if crate::visual_look::enabled(){if in_world{0xa7181010}else{0xb4181010}}else if in_world{0x9b15090a}else{0xbd1d0d11};
++        batch.fill(atlas,x,y,w,h,veil);
+         return;
+     }
+     let sprite = if in_world {
+@@ -489,7 +490,7 @@ pub fn list_background(
+     in_world: bool,
+ ) {
+     if cfg!(feature="visual-client"){
+-        batch.fill(atlas,0.,top,batch.width,bottom-top,0xce1d1415);
++        batch.fill(atlas,0.,top,batch.width,bottom-top,if crate::visual_look::enabled(){0xdc211717}else{0xce1d1415});
+         return;
+     }
+     let sprite = if in_world {
+@@ -602,6 +603,12 @@ pub fn scrollbar(
+         return;
+     };
+     let height = bottom - top;
++    if crate::visual_look::enabled(){
++        let mut b=crate::studio_art::Canvas{a:atlas,b:batch,ox:x,oy:top,k:1.};
++        b.round(1.,0.,4.,height,2.,crate::studio_art::SLOT);
++        b.round(1.,y-top,4.,bar,2.,crate::studio_art::ACCENT);
++        return;
++    }
+     nine_slice(
+         batch,
+         atlas,
+@@ -648,6 +655,9 @@ pub fn tooltip(batch: &mut HudBatch, atlas: &HudAtlas, lines: &[Text], cursor: (
+         y = batch.height - h - 3.0;
+     }
+     y = y.max(4.0);
++    if crate::visual_look::enabled(){
++        crate::visual_look::tooltip(batch,atlas,x,y,w,h);
++    }else{
+     nine_slice(
+         batch,
+         atlas,
+@@ -668,6 +678,7 @@ pub fn tooltip(batch: &mut HudBatch, atlas: &HudAtlas, lines: &[Text], cursor: (
+         h + 24.0,
+         u32::MAX,
+     );
++    }
+     let mut ly = y;
+     for (i, line) in lines.iter().enumerate() {
+         batch.text_styled(atlas, line, x, ly, u32::MAX, true);
+@@ -1164,7 +1175,11 @@ impl EditBox {
+             [self.x, self.y, self.width, self.height],
+             crate::widgets::Kind::Field,
+         );
+-        if self.bordered {
++        if self.bordered && crate::visual_look::enabled(){
++            let mut b=crate::studio_art::Canvas{a:atlas,b:batch,ox:self.x,oy:self.y,k:1.};
++            b.round(0.,0.,self.width,self.height,4.,if self.focused{crate::studio_art::ACCENT}else{0xff514449});
++            b.round(0.75,0.75,self.width-1.5,self.height-1.5,3.25,crate::studio_art::INK);
++        }else if self.bordered {
+             let sprite = if self.focused {
+                 "gui/sprites/widget/text_field_highlighted"
+             } else {
+diff --git a/crates/horizon-client/src/visual_look.rs b/crates/horizon-client/src/visual_look.rs
+new file mode 100644
+index 0000000..42bd9dc
+--- /dev/null
++++ b/crates/horizon-client/src/visual_look.rs
+@@ -0,0 +1,490 @@
++//! Shared local preference. The launcher writes the palette, the game owns
++//! the switch. No disk access or image decoding on the frame path.
++use crate::studio_art::{ACCENT, CARD, Canvas, DIM, HOT, INK, LINE, PAPER, SLOT};
++use std::path::{Path, PathBuf};
++use std::sync::{
++    LazyLock,
++    atomic::{AtomicBool, Ordering},
++};
++
++struct Look {
++    dir: PathBuf,
++    accent: u32,
++    bright: u32,
++    scene: &'static str,
++    motion: bool,
++    active: AtomicBool,
++}
++
++fn small(path: &Path, max: u64) -> Option<Vec<u8>> {
++    let len = path.metadata().ok()?.len();
++    if len == 0 || len > max {
++        return None;
++    }
++    std::fs::read(path)
++        .ok()
++        .filter(|bytes| bytes.len() as u64 == len)
++}
++
++fn packed(v: &serde_json::Value, default: u32) -> u32 {
++    let n = v
++        .as_u64()
++        .filter(|n| *n <= 0xffffff)
++        .map(|n| n as u32)
++        .unwrap_or(default);
++    crate::hud::rgba((n >> 16) as u8, (n >> 8) as u8, n as u8, 255)
++}
++
++impl Look {
++    fn read(dir: PathBuf) -> Self {
++        let v = small(&dir.join("appearance.json"), 2048)
++            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
++            .unwrap_or_default();
++        let scene = match v["scene"].as_str() {
++            Some("sunset") => "sunset",
++            Some("village") => "village",
++            Some("panorama") => "panorama",
++            _ => "sakura",
++        };
++        let enabled = small(&dir.join("enabled.txt"), 8).as_deref() == Some(b"1");
++        Self {
++            dir,
++            scene,
++            active: AtomicBool::new(enabled),
++            motion: v["motion"].as_bool().unwrap_or(true),
++            accent: packed(&v["accent"], 0xad82ff),
++            bright: packed(&v["bright"], 0xd2b7ff),
++        }
++    }
++
++    fn set(&self, desired: bool) -> std::io::Result<()> {
++        std::fs::create_dir_all(&self.dir)?;
++        let tmp = self.dir.join(format!("switch-{}.tmp", std::process::id()));
++        std::fs::write(&tmp, if desired { b"1" } else { b"0" })?;
++        if let Err(e) = std::fs::rename(&tmp, self.dir.join("enabled.txt")) {
++            let _ = std::fs::remove_file(tmp);
++            return Err(e);
++        }
++        self.active.store(desired, Ordering::Relaxed);
++        Ok(())
++    }
++}
++
++static LOOK: LazyLock<Look> = LazyLock::new(|| {
++    let dir = std::env::var_os("VISUAL_LOOK_DIR")
++        .map(PathBuf::from)
++        .filter(|p| p.is_absolute())
++        .unwrap_or_else(|| PathBuf::from("visual-look"));
++    Look::read(dir)
++});
++
++pub fn enabled() -> bool {
++    cfg!(feature = "visual-client") && LOOK.active.load(Ordering::Relaxed)
++}
++pub fn motion() -> bool {
++    !enabled() || LOOK.motion
++}
++pub fn toggle() -> bool {
++    LOOK.set(!enabled())
++        .map_err(|e| log::warn!("Visual: cannot save launcher look: {e}"))
++        .is_ok()
++}
++pub fn hint(lang: &str) -> &'static str {
++    if lang.starts_with("de") {
++        "Farbe, Hintergrund und Menüs wie im Launcher"
++    } else if lang.starts_with("ru") {
++        "Цвет, фон и меню как в лаунчере"
++    } else {
++        "Match launcher colors, backgrounds and menus"
++    }
++}
++pub fn label(lang: &str) -> &'static str {
++    if lang.starts_with("de") {
++        "Launcher-Look"
++    } else if lang.starts_with("ru") {
++        "Стиль лаунчера"
++    } else {
++        "Launcher look"
++    }
++}
++
++// Only replace studio UI tokens. Never tint block textures, user skins or item icons.
++// The HUD shader stores color in ABGR order.
++#[inline]
++pub fn color(c: u32) -> u32 {
++    if !enabled() {
++        return c;
++    }
++    match c {
++        ACCENT | 0xffc8ef68 => LOOK.accent,
++        0x395b89ff => tint(63),
++        0xff2b2939 => tint(41),
++        0xff433434 | 0xff504241 | 0xff4c3d3d => 0xff534342,
++        HOT | 0xffd4deff | 0xffffb3ca | 0xfffbe485 => LOOK.bright,
++        0xff8ab2ff => LOOK.accent,
++        0xff251a1b | 0xf71d1314 => 0xff211717,
++        0xff372831 | 0xff463346 => 0xff3a292a,
++        0x385c4c48 => tint(51),
++        0x84ffdb78 => tint(132),
++        PAPER | 0xfffff5f0 => 0xfffbf6f7,
++        DIM => 0xffc7b5b6,
++        INK => 0xff181010,
++        LINE => 0x1bffd7d7,
++        CARD | 0xcd241213 => 0xf9211717,
++        SLOT | 0xff332727 | 0xff3f3643 => 0xff2d2020,
++        0xff443640 | 0xff292d49 | 0xff43252d => 0xff3a292a,
++        0xff291f20 | 0xff211d24 => 0xff211717,
++        0xff514449 => 0xff493838,
++        0xff392f31 => 0xff342626,
++        0xffa5a7ff => 0xff9f8eff,
++        0xffa09092 => 0xffa79192,
++        0xff5d4e51 => 0xff544040,
++        0xe3271b20 | 0xd91f1213 | 0xce281e21 | 0xdf312325 | 0xf220140d => 0xef211717,
++        0x75bed0ff | 0x334669ff => (c & 0xff000000) | (LOOK.accent & 0xffffff),
++        _ => c,
++    }
++}
++pub fn tint(alpha: u8) -> u32 {
++    (LOOK.accent & 0x00ffffff) | ((alpha as u32) << 24)
++}
++
++pub fn background() -> Option<(u32, u32, Vec<u8>)> {
++    let data = small(
++        &LOOK.dir.join(format!("{}.png", LOOK.scene)),
++        (if LOOK.scene == "panorama" { 12 } else { 6 }) * 1024 * 1024,
++    )?;
++    let width = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
++    let height = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
++    if data.get(..8)? != b"\x89PNG\r\n\x1a\n"
++        || height != 810
++        || !(width == 1440 || (LOOK.scene == "panorama" && width == 3840))
++    {
++        return None;
++    }
++    crate::hud::decode_bytes(&data)
++        .ok()
++        .filter(|(w, h, _)| (*w, *h) == (width, height))
++}
++
++/// The launcher's cylindrical strip wraps once in 180 seconds.
++/// Return the crop in texels and the width available before the seam.
++pub fn panorama_uv(w: f32, h: f32, t: f32) -> (f32, f32, f32, f32, f32) {
++    let sw = (w * 810. / h).clamp(1., 1440.);
++    let sh = (h * 1440. / w).clamp(1., 810.);
++    let u = (480. - sw * 0.5 - (t % 180.) * (3840. / 180.)).rem_euclid(3840.);
++    (sw, sh, u, (810. - sh) * 0.5, sw.min(3840. - u))
++}
++
++pub fn switch(
++    b: &mut Canvas<'_>,
++    x: f32,
++    y: f32,
++    w: f32,
++    h: f32,
++    lang: &str,
++    hover: bool,
++    key: bool,
++) {
++    let active = enabled();
++    let cy = y + h / 2.;
++    let rim = if hover {
++        HOT
++    } else if active {
++        tint(145)
++    } else {
++        0x42ffffff
++    };
++    b.round(x, y, w, h, 14., rim);
++    b.round(
++        x + 1.5,
++        y + 1.5,
++        w - 3.,
++        h - 3.,
++        12.5,
++        if hover { SLOT } else { CARD },
++    );
++    if active {
++        b.round(x + 2., y + 2., w - 4., h - 4., 12., tint(30));
++    }
++    b.icon(
++        0,
++        x + 12.,
++        cy - 15.,
++        30.,
++        if active || hover { HOT } else { PAPER },
++    );
++    let text = label(lang);
++    let fs =
++        (w - if key { 151. } else { 119. }) * 18. / crate::studio_art::width(text, 18.).max(1.);
++    b.text(text, x + 50., cy, fs.min(19.), PAPER);
++    if key {
++        b.round(x + w - 96., cy - 12., 24., 24., 6., 0x22ffffff);
++        b.center("L", x + w - 84., cy, 15., if hover { PAPER } else { DIM });
++    }
++    let track = x + w - 60.;
++    b.round(
++        track,
++        cy - 12.,
++        44.,
++        24.,
++        12.,
++        if active { ACCENT } else { 0xff645758 },
++    );
++    b.disc(
++        track + if active { 32. } else { 12. },
++        cy,
++        9.,
++        if active { INK } else { PAPER },
++    );
++}
++
++// Keep the original GUI anchors. Items, status markers and the attack indicator
++// are still painted by the game and stay aligned with their real slots.
++pub fn hud_sprite(b: &mut Canvas<'_>, id: &str, w: f32, h: f32) -> bool {
++    if !enabled() || w <= 0. || h <= 0. {
++        return false;
++    }
++    match id {
++        "hud/hotbar" | "hud/hotbar_offhand_left" | "hud/hotbar_offhand_right" => {
++            b.round(0., 0., w, h, 4., 0x65ffd7d7);
++            b.round(0.65, 0.65, w - 1.3, h - 1.3, 3.35, 0xf2181010);
++            if id == "hud/hotbar" {
++                for i in 0..9 {
++                    b.round(i as f32 * 20. + 2., 2., 18., 18., 2.8, 0x1affffff);
++                }
++            }
++        }
++        "hud/hotbar_selection" => {
++            let size = h.min(w);
++            b.round(1., 1., size - 2., size - 2., 4., ACCENT);
++            b.round(2.2, 2.2, size - 4.4, size - 4.4, 2.9, SLOT);
++            b.round(2.2, 2.2, size - 4.4, size - 4.4, 2.9, tint(56));
++            b.round(size / 2. - 4., size - 2.7, 8., 1.4, 0.7, HOT);
++        }
++        "hud/experience_bar_background" | "hud/experience_bar_progress" => {
++            b.round(
++                0.,
++                (h - 2.8) * 0.5,
++                w,
++                2.8,
++                1.4,
++                if id.ends_with("progress") {
++                    ACCENT
++                } else {
++                    0xec2d2020
++                },
++            );
++        }
++        _ => return false,
++    }
++    true
++}
++
++use crate::hud::{HudAtlas, HudBatch};
++/// Chat rows use ARGB. Preserve the user's opacity and fade-out.
++pub fn chat_background(argb: u32) -> u32 {
++    if !enabled() || argb >> 24 == 0 {
++        return argb;
++    }
++    (argb & 0xff000000) | 0x171721
++}
++pub fn chat_input(batch: &mut HudBatch, atlas: &HudAtlas, background: i32) -> i32 {
++    if !enabled() || (background as u32 >> 24) == 0 {
++        return background;
++    }
++    let w = batch.width as f32 - 4.;
++    let y = batch.height as f32 - 14.;
++    if w < 20. || y < 0. {
++        return background;
++    }
++    let mut b = Canvas {
++        a: atlas,
++        b: batch,
++        ox: 2.,
++        oy: y,
++        k: 1.,
++    };
++    let alpha = (background as u32 >> 24) as u8;
++    b.round(
++        0.,
++        0.,
++        w,
++        12.,
++        3.,
++        crate::hud_layout::abgr(chat_background(background as u32)),
++    );
++    b.round(3., 11., w - 6., 1., 0.5, tint(alpha));
++    0
++}
++pub fn tooltip(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, w: f32, h: f32) {
++    let mut b = Canvas {
++        a: atlas,
++        b: batch,
++        ox: x,
++        oy: y,
++        k: 1.,
++    };
++    b.round(-4., -4., w + 8., h + 8., 4., tint(164));
++    b.round(-3.4, -3.4, w + 6.8, h + 6.8, 3.4, 0xfa211717);
++}
++pub fn board(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, w: f32, h: f32) {
++    let mut b = Canvas {
++        a: atlas,
++        b: batch,
++        ox: x,
++        oy: y,
++        k: 1.,
++    };
++    b.round(-3., -2., w + 6., h + 6., 9., 0x56000000);
++    b.round(-0.75, -0.75, w + 1.5, h + 1.5, 7.75, tint(120));
++    b.round(0., 0., w, h, 7., 0xfd211717);
++    b.round(8., 1., 21., 1., 0.5, ACCENT);
++}
++pub fn slot(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, mouse: (f32, f32)) {
++    let mut b = Canvas {
++        a: atlas,
++        b: batch,
++        ox: x,
++        oy: y,
++        k: 1.,
++    };
++    let hovered = (x..x + 16.).contains(&mouse.0) && (y..y + 16.).contains(&mouse.1);
++    b.round(
++        -0.6,
++        -0.6,
++        17.2,
++        17.2,
++        2.4,
++        if hovered { ACCENT } else { 0xff493839 },
++    );
++    b.round(
++        0.,
++        0.,
++        16.,
++        16.,
++        1.8,
++        if hovered { 0xff493435 } else { SLOT },
++    );
++}
++pub fn creative(
++    batch: &mut HudBatch,
++    atlas: &HudAtlas,
++    x: f32,
++    y: f32,
++    inventory: bool,
++    search: bool,
++    mouse: (f32, f32),
++) {
++    use crate::creative::Creative;
++    board(batch, atlas, x, y, Creative::WIDTH, Creative::HEIGHT);
++    if inventory {
++        let (sx, sy) = Creative::TRASH_POSITION;
++        slot(batch, atlas, x + sx, y + sy, mouse);
++        let mut b = Canvas {
++            a: atlas,
++            b: batch,
++            ox: x,
++            oy: y,
++            k: 1.,
++        };
++        b.round(73., 6., 32., 43., 4., INK);
++        b.icon(13, sx + 2., sy + 2., 12., 0xff9f8eff);
++    } else {
++        for y1 in [18., 36., 54., 72., 90., 112.] {
++            for col in 0..9 {
++                slot(batch, atlas, x + 9. + col as f32 * 18., y + y1, mouse);
++            }
++        }
++        let mut b = Canvas {
++            a: atlas,
++            b: batch,
++            ox: x,
++            oy: y,
++            k: 1.,
++        };
++        b.round(
++            Creative::SCROLL_X + 4.,
++            Creative::SCROLL_Y,
++            4.,
++            88.,
++            2.,
++            SLOT,
++        );
++        if search {
++            b.round(80., 4., 84., 12., 3., SLOT);
++        }
++    }
++}
++pub fn tab(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, selected: bool) {
++    let mut b = Canvas {
++        a: atlas,
++        b: batch,
++        ox: x,
++        oy: y,
++        k: 1.,
++    };
++    b.round(
++        0.,
++        1.,
++        26.,
++        30.,
++        5.,
++        if selected { ACCENT } else { 0xff493839 },
++    );
++    b.round(
++        0.8,
++        1.8,
++        24.4,
++        28.4,
++        4.2,
++        if selected { 0xff493435 } else { SLOT },
++    );
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_panorama_wraps_and_keeps_the_viewport_inside_the_strip() {
++        let start = panorama_uv(1920., 1080., 0.);
++        assert_eq!(start, (1440., 810., 3600., 0., 240.));
++        assert_eq!(start, panorama_uv(1920., 1080., 180.));
++        for (w, h) in [(640., 1024.), (1920., 1080.), (3440., 1440.)] {
++            for i in 0..3601 {
++                let (sw, sh, x, y, a) = panorama_uv(w, h, i as f32 * 0.05);
++                assert!(x >= 0. && x + a <= 3840. && y >= 0. && y + sh <= 810.);
++                assert!(a >= 0. && a <= sw && sw <= 1440.);
++                assert!((sw / sh - w / h).abs() < 0.00001);
++            }
++        }
++    }
++    #[test]
++    fn visual_look_is_shared_atomic_and_constrained() {
++        let dir = std::env::temp_dir().join(format!(
++            "visual-look-{}-{}",
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_nanos()
++        ));
++        let initial = Look::read(dir.clone());
++        assert!(!initial.active.load(Ordering::Relaxed));
++        assert_eq!(initial.accent, 0xffff82ad);
++        initial.set(true).unwrap();
++        std::fs::write(
++            dir.join("appearance.json"),
++            br#"{"scene":"../../not-a-file","accent":1122867,"bright":-8,"motion":false}"#,
++        )
++        .unwrap();
++        let loaded = Look::read(dir.clone());
++        assert!(loaded.active.load(Ordering::Relaxed));
++        assert!(!loaded.motion);
++        assert_eq!(loaded.scene, "sakura");
++        assert_eq!(loaded.accent, 0xff332211);
++        assert_eq!(loaded.bright, 0xffffb7d2);
++        loaded.set(false).unwrap();
++        assert_eq!(std::fs::read(dir.join("enabled.txt")).unwrap(), b"0");
++        assert!(Look::read(dir.join("enabled.txt")).set(true).is_err());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}

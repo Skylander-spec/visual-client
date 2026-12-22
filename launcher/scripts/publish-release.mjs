@@ -35,7 +35,7 @@ const INSTALLED_ASAR = path.join(
 )
 
 console.log(`› Baue Version ${version} …`)
-execSync('npx electron-vite build && npx electron-builder --win --dir', {
+execSync('npm run build && npx electron-builder --win --dir', {
   stdio: 'inherit',
   cwd: ROOT
 })

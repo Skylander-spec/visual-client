@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import WelcomeLayout from '../components/WelcomeLayout'
 import { useT } from '../lib/i18n'
+import { offlineNameOf } from '../../../shared/local-account'
 
 export default function Login({ onLogin, onBack }: {
   onLogin: () => Promise<void>
@@ -26,7 +27,7 @@ export default function Login({ onLogin, onBack }: {
 
   async function offline(): Promise<void> {
     if (busy !== null) return
-    if (!name.trim()) {
+    if (!offlineNameOf(name)) {
       setError(t('login.enterName'))
       return
     }

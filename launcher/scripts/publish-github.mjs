@@ -39,7 +39,7 @@ const INSTALLER = path.join(OUT, pkg.build.nsis.artifactName.replace('${ext}', '
 const gh = spawnSync('gh', ['--version'], { shell: true }).status === 0
 
 console.log(`> Baue ${version} …`)
-execSync('npx electron-vite build && npx electron-builder --win', {
+execSync('npm run build && npx electron-builder --win', {
   stdio: 'inherit',
   cwd: ROOT
 })

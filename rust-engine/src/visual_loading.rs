@@ -153,7 +153,14 @@ fn meter(p: &mut Canvas<'_>, x: f32, y: f32, w: f32, t: f32, progress: Option<f3
     p.round(left, y, span, 7., 3.5, SKY);
     for v in &mut p.b.vertices[start..] {
         let f = ((v.pos[0] / p.k - left) / span).clamp(0., 1.);
-        v.color = rgba((112. + 124. * f) as u8, (198. + 54. * f) as u8, 255, 255);
+        v.color = if crate::visual_look::enabled() {
+            let from = crate::visual_look::color(crate::studio_art::ACCENT).to_le_bytes();
+            let to = crate::visual_look::color(crate::studio_art::HOT).to_le_bytes();
+            let mix = |i: usize| (from[i] as f32 * (1. - f) + to[i] as f32 * f) as u8;
+            rgba(mix(0), mix(1), mix(2), 255)
+        } else {
+            rgba((112. + 124. * f) as u8, (198. + 54. * f) as u8, 255, 255)
+        };
     }
     let head = if progress.is_some() {
         left + span
@@ -206,7 +213,15 @@ fn draw_at(batch: &mut HudBatch, atlas: &HudAtlas, lang: &str, page: Page<'_>, t
         oy: 0.,
         k,
     };
-    backdrop(&mut p, w, h, t, compact);
+    let t = if crate::visual_look::motion() { t } else { 0. };
+    if crate::visual_look::enabled() && atlas.sprites.contains_key("visual/launcher") {
+        p.image(0., 0., w, h, t);
+        p.rect(0., 0., w, h, 0x52181010);
+        p.face(0., 0., w * 0.8, h, 144., 384., 64., 64., 0xdb181010);
+        p.face(0., h * 0.45, w, h * 0.55, 208., 384., 64., 64., 0xd0181010);
+    } else {
+        backdrop(&mut p, w, h, t, compact);
+    }
     let (x, y) = if compact {
         (56., h - 247.)
     } else {

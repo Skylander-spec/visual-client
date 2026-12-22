@@ -1,6 +1,6 @@
 package dev.visual.fabric.mixin;
+import dev.visual.fabric.ui.LauncherLook;
 
-import dev.visual.fabric.VConfig;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.widget.EntryListWidget;
@@ -19,7 +19,7 @@ public abstract class EntryListWidgetMixin {
     private static boolean visualsfabric$aus() {
         try {
             MinecraftClient mc = MinecraftClient.getInstance();
-            return VConfig.get().clientMenues && mc != null && mc.currentScreen != null;
+            return LauncherLook.menus() && mc != null && mc.currentScreen != null;
         } catch (Throwable t) {
             return false;
         }

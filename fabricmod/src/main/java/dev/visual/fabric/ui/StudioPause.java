@@ -1,7 +1,6 @@
 package dev.visual.fabric.ui;
 
 import dev.visual.fabric.Compat;
-import dev.visual.fabric.VConfig;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -23,7 +22,7 @@ public final class StudioPause {
     }
     static boolean isQuick(ClickableWidget w){return w==quick.get();}
     public static boolean draw(GameMenuScreen screen,DrawContext ctx,int mx,int my,float delta){
-        if(!VConfig.get().clientMenues || !screen.shouldShowMenu())return false;
+        if(!LauncherLook.menus() || !screen.shouldShowMenu())return false;
         var buttons=Screens.getButtons(screen);
         var menu=quick.get();
         if(menu==null || !buttons.contains(menu))return false;

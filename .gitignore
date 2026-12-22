@@ -3,6 +3,8 @@ node_modules/
 launcher/out/
 launcher/dist/
 launcher/build/rust/
+launcher/build/friends/
+rust-engine/friend-hub/target/
 launcher/build/java-runtime/
 fabricmod/build/
 fabricmod/run/

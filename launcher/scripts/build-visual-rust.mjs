@@ -7,7 +7,7 @@ import { stagePreparation } from './stage-rust-preparation.mjs'
 const root = path.resolve(import.meta.dirname, '..')
 const source = process.env.VISUAL_RUST_SOURCE || path.join(os.homedir(), 'visual-rust-build', 'horizon')
 const commit = 'a3acb5f0d2f59d2d5ff21a5aa000809ba1e35e2f'
-const layers = ['visual-client.patch', 'visual-skin.patch', 'visual-menu.patch', 'visual-brand.patch', 'visual-prepare.patch', 'visual-loading.patch']
+const layers = ['visual-client.patch', 'visual-skin.patch', 'visual-menu.patch', 'visual-brand.patch', 'visual-prepare.patch', 'visual-loading.patch', 'visual-look.patch', 'visual-friend.patch']
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 function run(bin, args, cwd = source, capture = false) {
   const r = spawnSync(bin, args, { cwd, stdio: capture ? 'pipe' : 'inherit', encoding: 'utf8', shell: false })

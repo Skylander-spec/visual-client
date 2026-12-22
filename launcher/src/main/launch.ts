@@ -1,3 +1,4 @@
+import type { FriendLaunch } from './friend-hub'
 import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
@@ -331,7 +332,9 @@ export async function launchProfile(
   profileId: string,
   lang = 'en',
   worldId?: string,
-  server?: string
+  server?: string,
+  lookDir?: string,
+  friend?: FriendLaunch
 ): Promise<void> {
   // Mehrere Instanzen sind erlaubt — kein globaler Block.
   const profile = getProfile(profileId)
@@ -342,6 +345,7 @@ export async function launchProfile(
     quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId)
   }
   const account = getActiveAccount()
+  if (friend && (!friend.active() || account?.id!==friend.accountId)) throw new VError('friends.invalid')
   const skin = currentSkin(account)
   if (profile.engine === 'horizon') {
     let started = false
@@ -355,11 +359,12 @@ export async function launchProfile(
         send(win, 'launch:status', { key: 'launch.started', progress: 100 })
         onInstanceChange?.(runningCount, { version: profile.mcVersion, profile: profile.name })
       }, lang, skin ? skin.variant + ':' + skinForModel(skin, skin.variant).toString('base64') : undefined, {
-        server,
+        server: friend?.address ?? server, lookDir, friend,
         name: account?.type === 'offline' ? account.name : undefined,
         session: account?.type === 'microsoft' ? () => rustSession(account) : undefined
       })
     } finally {
+      friend?.close()
       if (started) {
         runningCount = Math.max(0, runningCount - 1)
         send(win, 'launch:instances', { count: runningCount })
@@ -381,6 +386,11 @@ export async function launchProfile(
   const launcher = new Client()
   try {
     const visualArgs = visualRuntimeArgs(profile)
+    if (friend && !visualArgs.length) throw new VError('friends.invalid')
+    if (friend?.signal) visualArgs.push('-Dvisual.friendHost='+friend.signal)
+    // Java on Windows may substitute '?' in a raw -D path for Cyrillic or
+    // other names outside the system code page. Keep the JVM option ASCII.
+    if (visualArgs.length && lookDir) visualArgs.push('-Dvisual.lookDir64=' + Buffer.from(lookDir,'utf8').toString('base64url'))
     const loader = visualArgs.length && profile.loader === 'vanilla' ? 'fabric' : profile.loader ?? 'forge'
     // Abgebrochene Downloads aus frueheren Versuchen aussortieren - sie
     // werden sonst ewig weiterverwendet und reissen Fabric ab.
@@ -462,11 +472,15 @@ export async function launchProfile(
     }
 
     launcher.on('debug', (line: string) => {
-      if (line.includes('Launching with arguments') || line.includes('--accessToken')) return
+      if (line.includes('Launching with arguments') || line.includes('--accessToken') || line.includes('-Dvisual.friendHost=')) return
       mitschreiben(line)
       send(win, 'launch:log', line)
     })
     launcher.on('data', (line: string) => {
+      if (friend?.signal) {
+        friend.output(line)
+        if (line.includes('VISUAL_FRIEND_') || line.includes(friend.signal)) return
+      }
       mitschreiben(line)
       send(win, 'launch:log', line)
     })
@@ -480,6 +494,7 @@ export async function launchProfile(
       }
     }
     launcher.on('close', (code: number) => {
+      friend?.close()
       if (counted) {
         counted = false
         runningCount = Math.max(0, runningCount - 1)
@@ -501,6 +516,10 @@ export async function launchProfile(
       gameArgs.push('--width', String(profile.winWidth), '--height', String(profile.winHeight))
     }
     if (profile.fullscreen) gameArgs.push('--fullscreen')
+    if (friend) {
+      if (!friend.active() || getActiveAccount()?.id!==friend.accountId) throw new VError('friends.invalid')
+      if (friend.address) extraJvmArgs.push('-Dvisual.friendJoin='+friend.address.split(':')[1])
+    }
     if (worldId !== undefined) {
       const current = getProfile(profile.id)
       if (!current || current.mcVersion !== profile.mcVersion || current.loader !== profile.loader) {

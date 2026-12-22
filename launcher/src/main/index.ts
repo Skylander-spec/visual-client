@@ -1,4 +1,7 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, clipboard } from 'electron'
+import { FriendHub, type FriendLaunch } from './friend-hub'
+import type { HubAction, FriendStart } from '../shared/friends'
+import { runtimeState, setRuntime } from './visual-runtime'
 import fs from 'fs'
 import path from 'path'
 import { DATA_DIR, ensureDirs, instanceDir } from './paths'
@@ -10,6 +13,8 @@ import * as launch from './launch'
 import { setupHorizon, rustModsDirectory, listRustMods, importRustMod } from './horizon'
 import { listShaderZips, copyShaderZip } from './shaders'
 import { listRustCatalog, downloadRustCatalogEntry } from './rust-catalog'
+import { prepareLauncherLook } from './launcher-look'
+import type { LauncherLook } from '../shared/launcher-look'
 import { panoramaFaces } from './panorama'
 import { clientPreferences, saveClientPreferences } from './client-preferences'
 import { gameTools, saveGameTools } from './game-tools'
@@ -19,7 +24,7 @@ import {
   checkForUpdate, checkGithub, checkLauncherUpdate, updateState, applyUpdate, hasPending, beimBeenden,
   listeVersionen, holeVersion, installerDownload, setUpdateProgressListener
 } from './updater'
-import { toPayload } from './errors'
+import { VError, toPayload } from './errors'
 import {
   initDiscord,
   refreshDiscord,
@@ -29,6 +34,16 @@ import {
 } from './discord'
 
 let win: BrowserWindow | null = null
+const friends = new FriendHub(state=>{
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('friends:changed',state)
+}, value=>clipboard.writeText(value))
+app.on('before-quit',()=>friends.shutdown())
+
+async function accountChanged<T>(operation:()=>T|Promise<T>):Promise<T> {
+  const result=await operation()
+  friends.activate(auth.getActiveAccount())
+  return result
+}
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -53,6 +68,7 @@ function createWindow(): void {
     }
   })
   win.once('ready-to-show', () => win?.show())
+  win.webContents.on('will-navigate', event=>event.preventDefault())
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
@@ -114,6 +130,7 @@ app.whenReady().then(() => {
   ensureDirs()
   cosmetics.mitgelieferteCapes()
   registerIpc()
+  friends.activate(auth.getActiveAccount())
   createWindow()
   setUpdateProgressListener(value => {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('update:progress', value)
@@ -147,6 +164,7 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', async () => {
+  friends.shutdown()
   stopDiscord()
   // Ausstehendes Update beim Schließen einspielen (nächstes Öffnen = neu)
   if (hasPending()) await applyUpdate(false)
@@ -162,10 +180,25 @@ function registerIpc(): void {
   // Account
   ipcMain.handle('auth:get', () => auth.getActiveAccount())
   ipcMain.handle('auth:list', () => auth.listAccounts())
-  ipcMain.handle('auth:switch', (_e, id: string) => auth.setActiveAccount(id))
-  ipcMain.handle('auth:remove', (_e, id: string) => auth.removeAccount(id))
-  ipcMain.handle('auth:microsoft', () => auth.loginMicrosoft())
-  ipcMain.handle('auth:offline', (_e, name: string) => auth.loginOffline(name))
+  ipcMain.handle('auth:switch', (_e, id: string) => accountChanged(()=>auth.setActiveAccount(id)))
+  ipcMain.handle('auth:remove', (_e, id: string) => accountChanged(()=>auth.removeAccount(id)))
+  ipcMain.handle('auth:microsoft', () => accountChanged(()=>auth.loginMicrosoft()))
+  ipcMain.handle('auth:offline', (_e, name: string) => accountChanged(()=>auth.loginOffline(name)))
+
+  ipcMain.handle('friends:get', (event) => {
+    if (event.sender!==win?.webContents || event.senderFrame!==win.webContents.mainFrame) throw new Error('Invalid sender')
+    return friends.state()
+  })
+  ipcMain.handle('friends:act', (event, action:HubAction) => {
+    if (event.sender!==win?.webContents || event.senderFrame!==win.webContents.mainFrame) throw new Error('Invalid sender')
+    // A user click can submit a code from the clipboard. Clipboard contents
+    // are never returned to the renderer or read on page/account changes.
+    if (action?.action==='paste') {
+      const code=clipboard.readText().trim()
+      return friends.act({action:'pair',code:code.startsWith('VC1-') && code.length<=160?code:''})
+    }
+    return friends.act(action)
+  })
 
   // Profile
   ipcMain.handle('profiles:list', () => profiles.listProfiles())
@@ -183,6 +216,14 @@ function registerIpc(): void {
   const requireIdle = () => {
     if (launch.runningInstances() > 0) throw new Error('engine.toolsBusy')
   }
+  ipcMain.handle('friends:enable', (event, id:string) => {
+    if (event.sender!==win?.webContents || event.senderFrame!==win.webContents.mainFrame) throw new Error('Invalid sender')
+    requireIdle()
+    const p=profiles.getProfile(id)
+    if (!p || !/^[a-z0-9-]+$/i.test(id) || !['fabric','vanilla'].includes(runtimeState(p).support)) return false
+    setRuntime(p,true)
+    return runtimeState(p).enabled
+  })
   ipcMain.handle('game-tools:save', (_e, id: string, input: unknown) => {
     requireIdle()
     return saveGameTools(id, input)
@@ -360,21 +401,34 @@ function registerIpc(): void {
     return cosmetics.profileTextures(acc)
   })
 
-  ipcMain.handle('launch:start', (_e, profileId: string, lang?: string, worldId?: string, server?: string) =>
-    launchProfileSafe(profileId, lang, worldId, server)
+  ipcMain.handle('launch:start', (event, profileId: string, lang?: string, worldId?: string, server?: string, look?: LauncherLook, friend?: FriendStart) => {
+    if (friend && (event.sender!==win?.webContents || event.senderFrame!==win.webContents.mainFrame)) throw new Error('Invalid sender')
+    return launchProfileSafe(profileId, lang, worldId, server, look, friend)
+  }
   )
   ipcMain.handle('launch:instances', () => launch.runningInstances())
 }
 
-async function launchProfileSafe(profileId: string, lang?: string, worldId?: string, server?: string): Promise<{
+async function launchProfileSafe(profileId: string, lang?: string, worldId?: string, server?: string, look?: LauncherLook, friend?: FriendStart): Promise<{
   ok: boolean
   errorKey?: string
   errorVars?: Record<string, string | number>
 }> {
+  let session:FriendLaunch|undefined
   try {
-    await launch.launchProfile(win!, profileId, lang, worldId, server)
+    if (friend!==undefined) {
+      const profile=profiles.getProfile(profileId)
+      friends.activate(auth.getActiveAccount())
+      if (!profile || !friend || server!==undefined || (friend.role==='guest' && worldId!==undefined) ||
+          !/^[a-z0-9-]+$/i.test(profileId) || !runtimeState(profile).enabled) throw new VError('friends.invalid')
+      session=await friends.prepare(profile,friend)
+    }
+    const assets = process.env.ELECTRON_RENDERER_URL ? '../../src/renderer/public' : '../renderer'
+    const lookDir = look ? await prepareLauncherLook(look, path.join(__dirname, assets, 'launcher-look')) : undefined
+    await launch.launchProfile(win!, profileId, lang, worldId, server, lookDir,session)
     return { ok: true }
   } catch (err) {
+    session?.close()
     // Nur Schlüssel + Werte über die Grenze — übersetzt wird im Fenster.
     return { ok: false, ...toPayload(err) }
   }
