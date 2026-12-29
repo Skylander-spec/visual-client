@@ -90,6 +90,8 @@ async function playerContacts(host) {
   const read=()=>g('status')
   const ready=await until(read,s=>s.server?.player_equipment?.length===1,'remote player model',20000)
   assert.equal(ready.server.entities['minecraft:player'],1)
+  await until(read,s=>s.server?.player_equipment?.[0]?.skin_bound,'player skin bound',6000)
+  assert.match(ready.server.multiplayer_revision,/^[0-9a-f]{64}$/)
   await command('tp VisualVisitor 0.5 141 -4.5')
   await g('look 0 7')
   await delay(1100)

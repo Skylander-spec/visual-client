@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
-index a9c85ae..0855465 100644
+index a9c85ae..da83e85 100644
 --- a/crates/horizon-client/src/game/remote.rs
 +++ b/crates/horizon-client/src/game/remote.rs
 @@ -17,7 +17,7 @@ use horizon_client::{
@@ -363,11 +363,46 @@ index a9c85ae..0855465 100644
              .mobs
              .iter()
              .filter(|m| &*m.kind.id == "minecraft:mannequin" && m.profile.is_some())
-+            .take(16)
++            .take(horizon_client::hud::SKIN_SLOTS.saturating_sub(r.skins.len() + 16))
              .map(|m| {
                  let profile = m.profile.as_ref();
                  let t = profile.and_then(|p| p.properties.iter().find(|p| p.name == "textures"));
-@@ -3331,6 +3411,9 @@ impl Game<'_> {
+@@ -3304,7 +3384,7 @@ impl Game<'_> {
+                 (m.id, textures)
+             })
+             .collect();
+-        let mut resolved: Vec<(u32, Option<String>, bool)> = Vec::new();
++        let mut models = HashMap::with_capacity(mannequins.len());
+         for (id, textures) in mannequins {
+             let skin = {
+                 let mut downloads = self.skin_downloads.borrow_mut();
+@@ -3313,17 +3393,15 @@ impl Game<'_> {
+                 })
+             };
+             let slim = skin.is_some() && textures.slim;
+-            resolved.push((id, skin, slim));
+-        }
+-        for (id, skin, slim) in resolved {
+             let skin = skin.filter(|s| !s.starts_with("skins/") || self.again_skin(s));
+-            if let Some(mob) = self
+-                .mobs
+-                .iter_mut()
+-                .find(|m| m.id == id && &*m.kind.id == "minecraft:mannequin")
+-            {
+-                mob.slim = slim && skin.is_some();
+-                mob.skin = skin;
++            models.insert(id, (skin, slim));
++        }
++        if !models.is_empty() {
++            for mob in &mut self.mobs {
++                if let Some((skin, slim)) = models.remove(&mob.id) {
++                    mob.slim = slim && skin.is_some();
++                    mob.skin = skin;
++                }
+             }
+         }
+     }
+@@ -3331,6 +3409,9 @@ impl Game<'_> {
      /// least recently shown.
      pub(super) fn store_skin(&mut self, location: String, rgba: Vec<u8>) {
          use horizon_client::hud::SKIN_SLOTS;
@@ -377,7 +412,7 @@ index a9c85ae..0855465 100644
          let slot = if self.skin_slots.len() < SKIN_SLOTS {
              self.skin_slots.len()
          } else {
-@@ -3369,7 +3452,12 @@ impl Game<'_> {
+@@ -3369,7 +3450,12 @@ impl Game<'_> {
      }
      /// `show_skin`, or — its slot evicted — the image queued for upload again.
      fn again_skin(&mut self, location: &str) -> bool {
@@ -391,7 +426,7 @@ index a9c85ae..0855465 100644
      }
      /// ChatType decoration: `chat.translation_key` with sender/content parameters.
      /// ChatType.Bound.decorate: the chat type's translation, with the
-@@ -3925,50 +4013,37 @@ impl Game<'_> {
+@@ -3925,50 +4011,37 @@ impl Game<'_> {
              return Vec3::ZERO;
          }
          let bounds = p.bounds();
@@ -434,9 +469,6 @@ index a9c85ae..0855465 100644
 +                && (*uuid == r.profile
 +                    || r.tab_players.get(uuid).is_some_and(|t| t.game_mode == SPECTATOR))
 +            {
-+                continue;
-+            }
-+            if !horizon_client::scoreboard::pushable_by(self.mob_team(m.id), player_team, true) {
                  continue;
              }
 -            dd = dd.sqrt();
@@ -452,6 +484,9 @@ index a9c85ae..0855465 100644
 -        // AbstractBoat.push(player) from the boat's own tick (its box grown
 -        // by 0.2 sideways) and from the player's pushEntities (its box).
 -        let player_team = teams.of(Who::Player);
++            if !horizon_client::scoreboard::pushable_by(self.mob_team(m.id), player_team, true) {
++                continue;
++            }
 +            // Same vanilla horizontal impulse as the boat path. Preserve the
 +            // server's collision rules and never integrate invalid coordinates.
 +            if let Some(v) = super::boat_passengers::push_impulse(m.position, p.position)
@@ -464,7 +499,7 @@ index a9c85ae..0855465 100644
          let area = Vec3::new(f64::from(0.2_f32), f64::from(-0.01_f32), f64::from(0.2_f32));
          for b in self.boats.iter().filter(|b| self.riding != Some(b.id)) {
              let bb = b.bounds();
-@@ -6049,19 +6124,24 @@ impl Game<'_> {
+@@ -6049,19 +6122,24 @@ impl Game<'_> {
          let r = self.remote.as_ref()?;
          Some(r.glowing.contains(&(id as i32)))
      }
@@ -487,7 +522,7 @@ index a9c85ae..0855465 100644
 +        Some(r.players.get(&r.profile).map(String::as_str).unwrap_or_else(|| {
 +            if r.profile_name.is_empty() { &r.session.name } else { &r.profile_name }
 +        }))
-     }
++    }
 +
 +    pub(super) fn remote_player_name(&self, id: u32) -> Option<&str> {
 +        let r = self.remote.as_ref()?;
@@ -496,12 +531,33 @@ index a9c85ae..0855465 100644
 +            return None;
 +        }
 +        r.players.get(uuid).or_else(|| r.detached_names.get(uuid)).map(String::as_str)
-+    }
+     }
 +
      /// `ClientClockManager.tick`: the clock moves on by the game time that
      /// passed since its last tick, at its rate. A game time the server sets
      /// forward (its sync every second) moves the clock with it.
-@@ -6452,6 +6532,25 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
+@@ -6082,6 +6160,7 @@ impl Game<'_> {
+             "address": horizon_client::net::shown_address(&r.session.address),
+             "name": r.session.name,
+             "joined": r.joined,
++            "multiplayer_revision": option_env!("VISUAL_MULTIPLAYER_REVISION"),
+             // ServerboundPlayerLoadedPacket sent: the level around the
+             // player is ready, and the client ticks and sends its moves.
+             "loaded": r.loaded_sent,
+@@ -6109,6 +6188,12 @@ impl Game<'_> {
+                         "swinging": m.ai.swinging,
+                         "using": m.extra.using_item,
+                         "armor": armor,
++                        // Local diagnostics only. No texture URLs, pixel data or names.
++                        "custom_skin": m.skin.as_deref().is_some_and(|s| s.starts_with("skins/")),
++                        "skin_bound": self.gui.atlas.sprites.contains_key(
++                            m.skin.as_deref().unwrap_or(&m.kind.texture)
++                        ),
++                        "slim": m.slim,
+                         "main_hand": e.main_hand.as_deref(),
+                         "off_hand": e.off_hand.as_deref(),
+                     })
+@@ -6452,6 +6537,25 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
  }
  
  impl Remote {
@@ -527,7 +583,7 @@ index a9c85ae..0855465 100644
      /// Players in the server's player list, this one included.
      pub(super) fn player_count(&self) -> usize {
          self.players.len()
-@@ -6473,6 +6572,19 @@ impl Remote {
+@@ -6473,6 +6577,19 @@ impl Remote {
  mod tests {
      use super::Game;
  

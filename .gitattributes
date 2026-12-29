@@ -1,0 +1,4 @@
+# Cross-platform release checks compare these inputs byte for byte.
+launcher/src/shared/art/*.json text eol=lf
+launcher/src/shared/art/*.txt text eol=lf
+rust-engine/*.patch text eol=lf

@@ -56,6 +56,12 @@ try {
   fs.rmSync(check, { recursive: true, force: true })
 }
 // The menu uses the same artwork and translations as the launcher and Java edition.
+// Embed the canonical patch revision in status and in the native build
+// manifest. Short literals (e.g. a thread name) can disappear at link time.
+const multiplayerRevision = crypto.createHash('sha256')
+  .update(fs.readFileSync(path.join(root, '../rust-engine/visual-multiplayer.patch'), 'utf8').replace(/\r\n/g, '\n'))
+  .digest('hex')
+process.env.VISUAL_MULTIPLAYER_REVISION = multiplayerRevision
 process.env.VISUAL_CLIENT_VERSION = pkg.version
 process.env.VISUAL_SETTINGS_LABELS = path.join(root, '../rust-engine/visual-settings.json')
 process.env.VISUAL_LOADING_SOURCE = path.join(root, '../rust-engine/src/visual_loading.rs')
@@ -80,7 +86,7 @@ const preparation = await stagePreparation(source, bin, dir, ext)
 fs.copyFileSync(path.join(bin, `horizon-client${ext}`), dest)
 fs.copyFileSync(path.join(source, 'LICENSE'), path.join(dir, 'UPSTREAM-LICENSE.txt'))
 fs.writeFileSync(path.join(dir, 'build.json'), JSON.stringify({
-  base: commit, feature: 'visual-client', nativeMods: true,
+  base: commit, feature: 'visual-client', nativeMods: true, multiplayerRevision,
   version: pkg.version, productName: pkg.build.productName, appId: pkg.build.appId, preparation,
   sha256: crypto.createHash('sha256').update(fs.readFileSync(dest)).digest('hex')
 }, null, 2))

@@ -45,81 +45,8 @@ jobs:
           compression-level: 0
           path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
           if-no-files-found: error
-  engine:
-    runs-on: macos-26
-    timeout-minutes: 85
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Compile the Apple Silicon game
-        working-directory: launcher
-        run: |
-          test "$(uname -m)" = arm64
-          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-          npm run build:rust
-          file build/rust/visual-client | grep 'Mach-O.*arm64'
-          file build/rust/visual-prepare | grep 'Mach-O.*arm64'
-          test -s build/rust/visual-exporters.zip
-          build/rust/visual-client --help >/dev/null
-        env:
-          CARGO_BUILD_JOBS: 2
-          CARGO_INCREMENTAL: '0'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: visual-engine-apple
-          path: launcher/build/rust/
-          if-no-files-found: error
-  transport:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            platform: darwin
-            arch: arm64
-          - os: macos-26
-            platform: darwin
-            arch: x64
-          - os: ubuntu-24.04
-            platform: linux
-            arch: x64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - if: matrix.platform == 'darwin' && matrix.arch == 'x64'
-        run: rustup target add x86_64-apple-darwin
-      - name: Compile the private network transport and verify its CPU type
-        working-directory: launcher
-        env:
-          VISUAL_FRIENDS_ARCH: ${{ matrix.arch }}
-          CARGO_BUILD_JOBS: 3
-        run: |
-          set -eu
-          node scripts/build-friends.mjs
-          case "${{ matrix.platform }}-${{ matrix.arch }}" in
-            darwin-x64) file build/friends/visual-friends | grep 'Mach-O.*x86_64' ;;
-            darwin-arm64) file build/friends/visual-friends | grep 'Mach-O.*arm64' ;;
-            linux-x64) file build/friends/visual-friends | grep 'ELF 64-bit.*x86-64' ;;
-          esac
-      - uses: actions/upload-artifact@v4
-        with:
-          name: friends-${{ matrix.platform }}-${{ matrix.arch }}
-          path: launcher/build/friends/
-          if-no-files-found: error
   package:
-    needs: [runtimes, engine, transport]
+    needs: runtimes
     strategy:
       fail-fast: false
       matrix:
@@ -134,7 +61,7 @@ jobs:
             platform: linux
             arch: x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 115
     defaults:
       run:
         working-directory: launcher
@@ -159,18 +86,34 @@ jobs:
           merge-multiple: true
           path: fabricmod/build/libs
       - run: node scripts/stage-visual-runtime.cjs
-      - if: matrix.arch == 'arm64'
-        uses: actions/download-artifact@v4
-        with:
-          name: visual-engine-apple
-          path: launcher/build/rust
-      - if: matrix.arch == 'arm64'
-        run: chmod +x build/rust/visual-client build/rust/visual-prepare
-      - uses: actions/download-artifact@v4
-        with:
-          name: friends-${{ matrix.platform }}-${{ matrix.arch }}
-          path: launcher/build/friends
-      - run: chmod +x build/friends/visual-friends
+      - uses: dtolnay/rust-toolchain@stable
+      - if: matrix.platform == 'darwin' && matrix.arch == 'x64'
+        run: rustup target add x86_64-apple-darwin
+      - name: Compile the private network transport and verify its CPU type
+        env:
+          VISUAL_FRIENDS_ARCH: ${{ matrix.arch }}
+          CARGO_BUILD_JOBS: 3
+        run: |
+          set -eu
+          node scripts/build-friends.mjs
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            darwin-x64) file build/friends/visual-friends | grep 'Mach-O.*x86_64' ;;
+            darwin-arm64) file build/friends/visual-friends | grep 'Mach-O.*arm64' ;;
+            linux-x64) file build/friends/visual-friends | grep 'ELF 64-bit.*x86-64' ;;
+          esac
+      - name: Compile the Apple Silicon game on the packaging runner
+        if: matrix.platform == 'darwin' && matrix.arch == 'arm64'
+        env:
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          npm run build:rust
+          file build/rust/visual-client | grep 'Mach-O.*arm64'
+          file build/rust/visual-prepare | grep 'Mach-O.*arm64'
+          test -s build/rust/visual-exporters.zip
+          build/rust/visual-client --help >/dev/null
       - run: node --test scripts/test-friends.cjs
       - run: npx --no-install electron-vite build
       - name: Package application and create disk image
