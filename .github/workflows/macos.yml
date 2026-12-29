@@ -1,241 +1,207 @@
-name: Build Visual Client 1.10.10 desktop installers
+name: Publish checked Visual Client 1.10.10 installers
 on:
   push:
-    branches: [codex/visual-nightfall-1.10.10]
-    paths: ['launcher/**', 'fabricmod/**', 'rust-engine/**']
+    branches: [codex/visual-release-1.10.10]
 permissions:
   contents: read
 jobs:
-  runtimes:
+  publish:
+    if: github.repository == 'Skylander-spec/visual-client' && github.ref == 'refs/heads/codex/visual-release-1.10.10'
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: classic
-            versions: '2 3 4 5 6'
-          - group: modern
-            versions: '7 8 9 10 11'
-    timeout-minutes: 35
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.7.1'
-          cache-disabled: true
-      - name: Validate coordinates and compile Visual for this set of Java versions
-        working-directory: fabricmod
+      - name: Verify the exact artifacts, check the private draft, and publish v1.10.10
+        shell: bash
         env:
-          VERSIONS: ${{ matrix.versions }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: f597bdb395482c1c2fd3418122346f9fd02d86e1
+          TAG: v1.10.10
         run: |
-          set -eu
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/NavigationData.java tools/NavigationCheck.java
-          java -cp "$RUNNER_TEMP/nav" NavigationCheck
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/ui/NearLayout.java tools/NearLayoutCheck.java
-          java -cp "$RUNNER_TEMP/nav" dev.visual.fabric.ui.NearLayoutCheck
-          for v in $VERSIONS; do
-            gradle --daemon --console=plain --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process "-PmcVer=1.21.$v" remapJar
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-${{ matrix.group }}
-          compression-level: 0
-          path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
-          if-no-files-found: error
-  package:
-    needs: runtimes
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            platform: darwin
-            arch: arm64
-          - os: macos-26-intel
-            platform: darwin
-            arch: x64
-          - os: ubuntu-24.04
-            platform: linux
-            arch: x64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 115
-    defaults:
-      run:
-        working-directory: launcher
-    env:
-      ARCH: ${{ matrix.arch }}
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: launcher/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: node --test scripts/test-launcher.cjs
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: java-*
-          merge-multiple: true
-          path: fabricmod/build/libs
-      - run: node scripts/stage-visual-runtime.cjs
-      - uses: dtolnay/rust-toolchain@stable
-      - if: matrix.platform == 'darwin' && matrix.arch == 'x64'
-        run: rustup target add x86_64-apple-darwin
-      - name: Compile the private network transport and verify its CPU type
-        env:
-          VISUAL_FRIENDS_ARCH: ${{ matrix.arch }}
-          CARGO_BUILD_JOBS: 3
-        run: |
-          set -eu
-          node scripts/build-friends.mjs
-          case "${{ matrix.platform }}-${{ matrix.arch }}" in
-            darwin-x64) file build/friends/visual-friends | grep 'Mach-O.*x86_64' ;;
-            darwin-arm64) file build/friends/visual-friends | grep 'Mach-O.*arm64' ;;
-            linux-x64) file build/friends/visual-friends | grep 'ELF 64-bit.*x86-64' ;;
-          esac
-      - name: Compile the Apple Silicon game on the packaging runner
-        if: matrix.platform == 'darwin' && matrix.arch == 'arm64'
-        env:
-          CARGO_BUILD_JOBS: '2'
-          CARGO_INCREMENTAL: '0'
-        run: |
-          set -eu
-          test "$(uname -m)" = arm64
-          npm run build:rust
-          file build/rust/visual-client | grep 'Mach-O.*arm64'
-          file build/rust/visual-prepare | grep 'Mach-O.*arm64'
-          test -s build/rust/visual-exporters.zip
-          build/rust/visual-client --help >/dev/null
-      - run: node --test scripts/test-friends.cjs
-        env:
-          VISUAL_FRIEND_NETWORK_TEST: ${{ matrix.platform == 'linux' && '1' || '0' }}
-      - run: npx --no-install electron-vite build
-      - name: Package application and create disk image
-        if: matrix.platform == 'darwin'
-        run: |
-          npx --no-install electron-builder --mac dir --"$ARCH" -c.directories.output=dist-mac --publish never
-          app="$(find dist-mac -maxdepth 2 -name 'Visual Client.app' -type d -print -quit)"
-          test -d "$app"
-          codesign --force --deep --sign - "$app"
-          folder="$(dirname "$app")"
-          ln -s /Applications "$folder/Applications"
-          # Retry transient 'Resource busy' failures during disk image creation.
-          for attempt in 1 2 3; do
-            if hdiutil create -ov -volname 'Visual Client' -srcfolder "$folder" -format UDZO "dist-mac/Visual-Client-macOS-$ARCH.dmg"; then
-              break
-            fi
-            if [[ "$attempt" == 3 ]]; then exit 1; fi
-            sleep $((attempt * 5))
-          done
-      - name: Verify mounted disk image, signature, icon and installed files
-        if: matrix.platform == 'darwin'
-        run: |
-          dmg="dist-mac/Visual-Client-macOS-$ARCH.dmg"
-          hdiutil verify "$dmg"
-          mount="$RUNNER_TEMP/visual-dmg"
-          mkdir -p "$mount"
-          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
-          trap 'hdiutil detach "$mount"' EXIT
-          app="$mount/Visual Client.app"
-          codesign --verify --deep --strict "$app"
-          cpu=arm64
-          if [[ "$ARCH" = x64 ]]; then cpu=x86_64; fi
-          file "$app/Contents/MacOS/Visual Client" | grep "Mach-O.*$cpu"
-          test -n "$(find "$app/Contents/Resources" -name '*.icns' -size +1k -print -quit)"
-          node scripts/verify-package.cjs "$app/Contents/Resources/app.asar" "darwin-$ARCH"
-          shasum -a 256 "$dmg"
-      - name: Package and verify Linux Java edition
-        if: matrix.platform == 'linux'
-        run: |
-          npx --no-install electron-builder --linux tar.gz --x64 -c.directories.output=dist-linux --publish never
-          archive=dist-linux/Visual-Client-Linux-x64.tar.gz
-          dest="$RUNNER_TEMP/linux-test"
-          mkdir -p "$dest"
-          tar xzf "$archive" -C "$dest"
-          app="$(find "$dest" -name 'visual-client' -type f -executable -print -quit)"
-          test -x "$app"
-          file "$app" | grep 'ELF 64-bit.*x86-64'
-          node scripts/verify-package.cjs "$(dirname "$app")/resources/app.asar" linux-x64
-          sha256sum "$archive"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Visual-Client-${{ matrix.platform }}-${{ matrix.arch }}
-          compression-level: 0
-          path: |
-            launcher/dist-mac/Visual-Client-macOS-*.dmg
-            launcher/dist-linux/Visual-Client-Linux-*.tar.gz
-          if-no-files-found: error
-  windows:
-    needs: runtimes
-    runs-on: windows-2025
-    timeout-minutes: 100
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: launcher
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_BUILD_JOBS: '3'
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      VISUAL_FRIEND_NETWORK_TEST: '0'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: launcher/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: java-*
-          merge-multiple: true
-          path: fabricmod/build/libs
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs scripts/test-game-tools.cjs
-      - run: node scripts/bake-visual-motion.mjs --check
-      - run: node scripts/stage-visual-runtime.cjs
-      - run: npm run build:rust
-      - run: npm run build
-      - name: Make Windows installer with the Visual Client icon
-        run: node node_modules/electron-builder/out/cli/cli.js --win nsis --x64 "-c.directories.output=dist-windows" --publish never
-      - name: Verify the installed files and produce the matching update feed
-        run: |
-          $out = 'dist-windows'
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $exe = Get-Item "$out/win-unpacked/Visual Client.exe"
-          if ($exe.VersionInfo.ProductVersion -notin @($package.version, "$($package.version).0")) {throw 'launcher version'}
-          $app = "$out/win-unpacked/resources/app.asar"
-          node scripts/verify-package.cjs $app win32-x64
-          if ($LASTEXITCODE) {throw 'Windows package verification failed'}
-          Copy-Item -LiteralPath $app -Destination "$out/app.asar"
-          $hash = (Get-FileHash "$out/app.asar").Hash.ToLowerInvariant()
-          [ordered]@{
-            version = $package.version
-            hash = $hash
-            published = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-          } | ConvertTo-Json | Set-Content "$out/latest.json" -Encoding utf8NoBOM
-          Get-FileHash "$out/app.asar","$out/latest.json","$out/Visual-Client-Windows-Setup.exe" | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Visual-Client-win32-x64
-          compression-level: 0
-          path: |
-            launcher/dist-windows/Visual-Client-Windows-Setup.exe
-            launcher/dist-windows/app.asar
-            launcher/dist-windows/latest.json
-          if-no-files-found: error
+          set -euo pipefail
+          export GH_PROMPT_DISABLED=1
+          test "$GH_REPO" = "Skylander-spec/visual-client"
+          test "$GITHUB_REF" = "refs/heads/codex/visual-release-1.10.10"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.9
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v1.10.10")] | length')" -eq 0
+          mkdir -p files
+          cat > assets.json <<'PINNED'
+          {
+            "Visual-Client-linux-x64": {
+              "id": 18174301586,
+              "digest": "sha256:e51e8a862640cab422eceba714187fccef4d438428d26c62e0c19e31ee0546ba",
+              "run": 52588769486,
+              "job": 162729132312,
+              "commit": "f597bdb395482c1c2fd3418122346f9fd02d86e1"
+            },
+            "Visual-Client-darwin-x64": {
+              "id": 18173414381,
+              "digest": "sha256:569b8ee565ca7655630751b6f36f788cebb8dcb4bd939be752dafb344dd30f81",
+              "run": 52588769486,
+              "job": 162729132354,
+              "commit": "f597bdb395482c1c2fd3418122346f9fd02d86e1"
+            },
+            "Visual-Client-win32-x64": {
+              "id": 18175207101,
+              "digest": "sha256:34d1b230bb86cdc2a4e1120d17a0acb0732f450525e1c013b1632967b51c02ba",
+              "run": 52588769486,
+              "job": 162729132372,
+              "commit": "f597bdb395482c1c2fd3418122346f9fd02d86e1"
+            },
+            "Visual-Client-darwin-arm64": {
+              "id": 18176070492,
+              "digest": "sha256:a183f27e3151a0cc23b8f87e5f5c8b3d64fb34d2d140fb726e0dda0a038535c1",
+              "run": 52588769486,
+              "job": 162729132266,
+              "commit": "f597bdb395482c1c2fd3418122346f9fd02d86e1"
+            }
+          }
+          PINNED
+          cat > validate.py <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from hashlib import sha256
+          import sys, subprocess, json, os, shutil, datetime
+
+          def run(*a, **kwargs):
+              return subprocess.run(a, check=True, **kwargs)
+          def digest(file):
+              h = sha256()
+              with Path(file).open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      h.update(chunk)
+              return 'sha256:' + h.hexdigest()
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/' + os.environ['GH_REPO'] + '/' + path]))
+          def require(value, label):
+              if not value:
+                  raise ValueError(label)
+          targets = {
+              'Visual-Client-win32-x64': ('app.asar', 'latest.json', 'Visual-Client-Windows-Setup.exe'),
+              'Visual-Client-darwin-arm64': ('Visual-Client-macOS-arm64.dmg',),
+              'Visual-Client-darwin-x64': ('Visual-Client-macOS-x64.dmg',),
+              'Visual-Client-linux-x64': ('Visual-Client-Linux-x64.tar.gz',)
+          }
+          flat = {f for names in targets.values() for f in names}
+          files = Path('files')
+          if sys.argv[1] == 'download':
+              locked = json.loads(Path('assets.json').read_text())
+              require(set(locked) == set(targets), 'platform set')
+              for platform, item in locked.items():
+                  artifact = api('actions/artifacts/' + str(item['id']))
+                  require(not artifact['expired'] and artifact['name'] == platform, platform)
+                  require(artifact['digest'] == item['digest'], 'artifact digest')
+                  require(artifact['workflow_run']['id'] == item['run'], 'source workflow')
+                  build = api('actions/runs/' + str(item['run']))
+                  require(build['event'] == 'push' and build['head_sha'] == item['commit'], 'source code')
+                  require(build['head_repository']['full_name'] == os.environ['GH_REPO'], 'repository')
+                  require(build['path'] == '.github/workflows/macos.yml', 'source workflow path')
+                  require(build['status'] == 'completed', 'build still running')
+                  jobs = api('actions/runs/' + str(item['run']) + '/jobs?per_page=100')['jobs']
+                  require(any(j['id'] == item['job'] and j['conclusion'] == 'success' for j in jobs), 'platform check')
+                  zipfile = Path(platform + '.zip')
+                  with zipfile.open('xb') as f:
+                      run('gh', 'api', 'repos/' + os.environ['GH_REPO'] + '/actions/artifacts/' + str(item['id']) + '/zip', stdout=f)
+                  require(digest(zipfile) == item['digest'], 'downloaded archive checksum')
+                  with ZipFile(zipfile) as z:
+                      seen = set()
+                      for entry in z.infolist():
+                          if entry.is_dir():
+                              continue
+                          name = Path(entry.filename).name
+                          require(name in targets[platform] and name not in seen, 'unexpected file')
+                          seen.add(name)
+                          require(0 < entry.file_size < 800000000, 'invalid size')
+                          with z.open(entry) as src, (files/name).open('xb') as out:
+                              shutil.copyfileobj(src, out, length=1024*1024)
+                      require(seen == set(targets[platform]), 'missing files')
+              require({p.name for p in files.iterdir()} == flat, 'unexpected assets')
+              expected = {"Visual-Client-Linux-x64.tar.gz":"6879690b5af95184ac5b0761882391b7cafea606423134d333be01378beeb3d4","Visual-Client-macOS-x64.dmg":"539897f14f7f76a3c8ab1358fdd15ac96cb45a21b44bf3b6b7fee6da98abd5c7","app.asar":"fb623a9f2553fd29a64e6d40d501eb4e089433025b410ac951635b0e683f9ce4","latest.json":"ae130a7603d4c6097a10b2284a88ae8c4789fd43aa80e291426e56df2de33273","Visual-Client-Windows-Setup.exe":"d9c5d0344087ad0ae91ba176067c9a597b60c798f13023e31bd51783d5bfe6c6","Visual-Client-macOS-arm64.dmg":"56078efa28c9c30635ee23fdad1e8f6b6545b74e4e0afc1409a20b167449ba74"}
+              for name in sorted(flat):
+                  require(digest(files/name) == 'sha256:' + expected[name], 'release checksum ' + name)
+                  size = (files/name).stat().st_size
+                  require(100000000 < size < 800000000 if name != 'latest.json' else 90 < size < 1024, 'asset size')
+                  print(name, size, digest(files/name))
+              manifest = json.loads((files/'latest.json').read_text())
+              require(manifest['version'] == '1.10.10', 'unexpected launcher version')
+              require('sha256:' + manifest['hash'] == digest(files/'app.asar'), 'Windows feed hash')
+              datetime.datetime.fromisoformat(manifest['published'].replace('Z','+00:00'))
+              with (files/'Visual-Client-Windows-Setup.exe').open('rb') as f:
+                  require(f.read(2) == b'MZ', 'NSIS signature')
+              for arch in ['arm64','x64']:
+                  with (files/('Visual-Client-macOS-' + arch + '.dmg')).open('rb') as f:
+                      f.seek(-512, 2)
+                      require(f.read(4) == b'koly', 'DMG trailer')
+              run('gzip', '-t', str(files/'Visual-Client-Linux-x64.tar.gz'))
+              print('All four platforms and the two update files verified.')
+          elif sys.argv[1] == 'upload-check':
+              obj = json.loads(Path('draft.json').read_text())
+              require(obj['draft'] and not obj['prerelease'] and obj['tag_name'] == 'v1.10.10', 'release state')
+              assets = obj['assets']
+              require(len(assets) == len(flat) and {a['name'] for a in assets} == flat, 'upload names')
+              for asset in assets:
+                  path = files/asset['name']
+                  require(asset['state'] == 'uploaded' and asset['digest'] == digest(path) and asset['size'] == path.stat().st_size, asset['name'])
+              print('All uploaded assets match the checked release files.')
+          else:
+              raise ValueError('unknown verification step')
+          PY
+          python3 validate.py download
+          # Validate the identical Windows payload before opening the draft.
+          mkdir -p installer
+          seven="$(command -v 7z || command -v 7zz)"
+          rc=0
+          "$seven" x -t7z -y -oinstaller files/Visual-Client-Windows-Setup.exe resources/app.asar || rc=$?
+          test "$rc" -le 1
+          cmp installer/resources/app.asar files/app.asar
+          cat > notes.md <<'NOTES'
+          [Windows x64](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.10/Visual-Client-Windows-Setup.exe) · [Mac Apple Silicon](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.10/Visual-Client-macOS-arm64.dmg) · [Mac Intel](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.10/Visual-Client-macOS-x64.dmg) · [Linux x64](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.10/Visual-Client-Linux-x64.tar.gz)
+
+          ### Deutsch
+
+          - **Rechte Umschalttaste** öffnet im Spiel ein kleines, verschiebbares Fenster. Die Welt läuft im Hintergrund weiter. Mit **F** suchst du, das Herz speichert Favoriten und **V** öffnet die großen Vorschauen. **Esc** schließt zuerst die Suche und dann das Fenster.
+          - **HUD → Nähe** zeigt Spieler mit freier Sichtlinie als Liste, Radar oder beides. Die Anzeige ist anfangs aus. Du kannst einen Radius von 8 bis 96 Metern wählen und die Namen und Gesichter in der Anzeige ausblenden. Beachte die Regeln deines Servers.
+          - **Visuals** lässt dich die Schwerthand einstellen und Treffer- und Kill-Effekte direkt ausprobieren. Unter **Dynamik** gibt es die Vorlagen **Episch** und **Ruhig**. Unter **Welt** stehen Farben, Luftpartikel und Hotbar zur Wahl.
+          - Die Funktionen sind in Rust 26.3 und den eingebauten Java-Brücken für 1.21.2 bis 1.21.11 enthalten. Zusätzliche Mod-Downloads sind dafür nicht nötig. [Kurzanleitung](https://github.com/Skylander-spec/visual-client/blob/v1.10.10/docs/visual-nightfall.md)
+          - Java 1.21.10 startet wieder mit der passenden Kamera-Anbindung.
+          - **Windows** · Schließe das Spiel und klicke im Launcher auf **Jetzt aktualisieren**. Deine Profile, Welten und selbst installierten Mods bleiben erhalten.
+
+          ### English
+
+          - **Right Shift** opens a movable window while the game keeps running. Press **F** to search, use the heart to save favourites and press **V** for Studio previews. **Esc** clears the search first, then closes the window.
+          - **HUD → Nearby** lists players in line of sight, shows a radar or combines the two. It is off by default. Choose an 8–96 m radius and optionally hide names and faces in the display. Follow your server’s rules.
+          - **Visuals** lets you adjust the sword and preview hit and kill effects. Choose how much motion you want and change world colours, particles and the hotbar.
+          - Included in Rust 26.3 and the built-in Java integrations for 1.21.2 through 1.21.11. No additional mod download is required.
+          - Fixed a startup crash in Java 1.21.10 caused by the camera integration.
+          - **Windows** · Close the game and select **Update now** in the launcher. Your profiles, worlds and installed mods are preserved.
+
+          ### Русский
+
+          - **Правый Shift** открывает небольшое окно, которое можно передвигать. Игра продолжает работать. **F** открывает поиск, сердечко добавляет функцию в избранное, а **V** открывает студию. **Esc** сначала сбрасывает поиск, а затем закрывает окно.
+          - **Интерфейс → Игроки рядом** показывает игроков в прямой видимости в списке, на радаре или в обоих режимах. По умолчанию функция выключена. Можно выбрать радиус от 8 до 96 метров и скрыть имена и лица в списке. Соблюдай правила сервера.
+          - В разделе **Визуалы** можно настроить положение меча и посмотреть эффекты удара и победы. В студии можно изменить анимации, цвета мира, частицы и панель быстрого доступа.
+          - Функции встроены в Rust 26.3 и версии Java с 1.21.2 по 1.21.11. Отдельно скачивать моды не нужно.
+          - Исправлен вылет при запуске Java 1.21.10 из-за несовместимости камеры.
+          - **Windows** · Закрой игру и нажми **Обновить сейчас** в лаунчере. Профили, миры и установленные моды сохранятся.
+
+          ---
+
+          **Windows x64 & Mac Apple Silicon** · Java + Rust 26.3 Beta
+          **Mac Intel & Linux x64** · Java
+
+          Windows builds are unsigned. macOS apps are ad-hoc signed and are not notarized by Apple. The Windows launcher uses `app.asar` and `latest.json` for in-place updates. For a fresh install, choose a download link above.
+          NOTES
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.9
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh release create "$TAG" --verify-tag --draft --title "Visual Client 1.10.10" --target "$SOURCE" --notes-file notes.md files/*
+          draft_id="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v1.10.10" and .draft and (.prerelease|not)) | .id')"
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$draft_id" > draft.json
+          python3 validate.py upload-check
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.9
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh api --method PATCH "repos/$GH_REPO/releases/$draft_id" -F draft=false -F prerelease=false -f make_latest=true --jq '[.tag_name, .draft, .html_url, (.assets | length)]'
