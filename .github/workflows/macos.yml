@@ -2,6 +2,7 @@ name: Build Visual Client desktop installers
 on:
   push:
     branches: [codex/visual-multiplayer-1.10.9]
+    paths: ['launcher/**', 'fabricmod/**', 'rust-engine/**']
 permissions:
   contents: read
 jobs:
@@ -54,7 +55,7 @@ jobs:
           - os: macos-26
             platform: darwin
             arch: arm64
-          - os: macos-26
+          - os: macos-26-intel
             platform: darwin
             arch: x64
           - os: ubuntu-24.04
@@ -206,7 +207,7 @@ jobs:
       - run: npm run build:rust
       - run: npm run build
       - name: Make Windows installer with the Visual Client icon
-        run: npx --no-install electron-builder --win nsis --x64 -c.directories.output=dist-windows --publish never
+        run: node node_modules/electron-builder/out/cli/cli.js --win nsis --x64 "-c.directories.output=dist-windows" --publish never
       - name: Verify the installed files and produce the matching update feed
         run: |
           $out = 'dist-windows'
