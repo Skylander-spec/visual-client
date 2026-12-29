@@ -1,178 +1,13 @@
-name: Build Visual Client desktop installers
-on:
+name: Rebuild the Windows installer and launcher update files for 1.10.9
+'on':
   push:
-    branches: [codex/visual-multiplayer-1.10.9]
+    branches:
+      - codex/visual-windows-1.10.9
 permissions:
   contents: read
+  actions: read
 jobs:
-  runtimes:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: classic
-            versions: '2 3 4 5 6'
-          - group: modern
-            versions: '7 8 9 10 11'
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.7.1'
-          cache-disabled: true
-      - name: Validate coordinates and compile Visual for this set of Java versions
-        working-directory: fabricmod
-        env:
-          VERSIONS: ${{ matrix.versions }}
-        run: |
-          set -eu
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/NavigationData.java tools/NavigationCheck.java
-          java -cp "$RUNNER_TEMP/nav" NavigationCheck
-          for v in $VERSIONS; do
-            gradle --daemon --console=plain --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process "-PmcVer=1.21.$v" remapJar
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-${{ matrix.group }}
-          compression-level: 0
-          path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
-          if-no-files-found: error
-  package:
-    needs: runtimes
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            platform: darwin
-            arch: arm64
-          - os: macos-26
-            platform: darwin
-            arch: x64
-          - os: ubuntu-24.04
-            platform: linux
-            arch: x64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 115
-    defaults:
-      run:
-        working-directory: launcher
-    env:
-      ARCH: ${{ matrix.arch }}
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: launcher/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: node --test scripts/test-launcher.cjs
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: java-*
-          merge-multiple: true
-          path: fabricmod/build/libs
-      - run: node scripts/stage-visual-runtime.cjs
-      - uses: dtolnay/rust-toolchain@stable
-      - if: matrix.platform == 'darwin' && matrix.arch == 'x64'
-        run: rustup target add x86_64-apple-darwin
-      - name: Compile the private network transport and verify its CPU type
-        env:
-          VISUAL_FRIENDS_ARCH: ${{ matrix.arch }}
-          CARGO_BUILD_JOBS: 3
-        run: |
-          set -eu
-          node scripts/build-friends.mjs
-          case "${{ matrix.platform }}-${{ matrix.arch }}" in
-            darwin-x64) file build/friends/visual-friends | grep 'Mach-O.*x86_64' ;;
-            darwin-arm64) file build/friends/visual-friends | grep 'Mach-O.*arm64' ;;
-            linux-x64) file build/friends/visual-friends | grep 'ELF 64-bit.*x86-64' ;;
-          esac
-      - name: Compile the Apple Silicon game on the packaging runner
-        if: matrix.platform == 'darwin' && matrix.arch == 'arm64'
-        env:
-          CARGO_BUILD_JOBS: '2'
-          CARGO_INCREMENTAL: '0'
-        run: |
-          set -eu
-          test "$(uname -m)" = arm64
-          npm run build:rust
-          file build/rust/visual-client | grep 'Mach-O.*arm64'
-          file build/rust/visual-prepare | grep 'Mach-O.*arm64'
-          test -s build/rust/visual-exporters.zip
-          build/rust/visual-client --help >/dev/null
-      - run: node --test scripts/test-friends.cjs
-      - run: npx --no-install electron-vite build
-      - name: Package application and create disk image
-        if: matrix.platform == 'darwin'
-        run: |
-          npx --no-install electron-builder --mac dir --"$ARCH" -c.directories.output=dist-mac --publish never
-          app="$(find dist-mac -maxdepth 2 -name 'Visual Client.app' -type d -print -quit)"
-          test -d "$app"
-          codesign --force --deep --sign - "$app"
-          folder="$(dirname "$app")"
-          ln -s /Applications "$folder/Applications"
-          # Retry transient 'Resource busy' failures during disk image creation.
-          for attempt in 1 2 3; do
-            if hdiutil create -ov -volname 'Visual Client' -srcfolder "$folder" -format UDZO "dist-mac/Visual-Client-macOS-$ARCH.dmg"; then
-              break
-            fi
-            if [[ "$attempt" == 3 ]]; then exit 1; fi
-            sleep $((attempt * 5))
-          done
-      - name: Verify mounted disk image, signature, icon and installed files
-        if: matrix.platform == 'darwin'
-        run: |
-          dmg="dist-mac/Visual-Client-macOS-$ARCH.dmg"
-          hdiutil verify "$dmg"
-          mount="$RUNNER_TEMP/visual-dmg"
-          mkdir -p "$mount"
-          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
-          trap 'hdiutil detach "$mount"' EXIT
-          app="$mount/Visual Client.app"
-          codesign --verify --deep --strict "$app"
-          cpu=arm64
-          if [[ "$ARCH" = x64 ]]; then cpu=x86_64; fi
-          file "$app/Contents/MacOS/Visual Client" | grep "Mach-O.*$cpu"
-          test -n "$(find "$app/Contents/Resources" -name '*.icns' -size +1k -print -quit)"
-          node scripts/verify-package.cjs "$app/Contents/Resources/app.asar" "darwin-$ARCH"
-          shasum -a 256 "$dmg"
-      - name: Package and verify Linux Java edition
-        if: matrix.platform == 'linux'
-        run: |
-          npx --no-install electron-builder --linux tar.gz --x64 -c.directories.output=dist-linux --publish never
-          archive=dist-linux/Visual-Client-Linux-x64.tar.gz
-          dest="$RUNNER_TEMP/linux-test"
-          mkdir -p "$dest"
-          tar xzf "$archive" -C "$dest"
-          app="$(find "$dest" -name 'visual-client' -type f -executable -print -quit)"
-          test -x "$app"
-          file "$app" | grep 'ELF 64-bit.*x86-64'
-          node scripts/verify-package.cjs "$(dirname "$app")/resources/app.asar" linux-x64
-          sha256sum "$archive"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Visual-Client-${{ matrix.platform }}-${{ matrix.arch }}
-          compression-level: 0
-          path: |
-            launcher/dist-mac/Visual-Client-macOS-*.dmg
-            launcher/dist-linux/Visual-Client-Linux-*.tar.gz
-          if-no-files-found: error
   windows:
-    needs: runtimes
     runs-on: windows-2025
     timeout-minutes: 100
     defaults:
@@ -199,6 +34,8 @@ jobs:
           pattern: java-*
           merge-multiple: true
           path: fabricmod/build/libs
+          github-token: ${{ github.token }}
+          run-id: 52508782274
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs
@@ -206,7 +43,7 @@ jobs:
       - run: npm run build:rust
       - run: npm run build
       - name: Make Windows installer with the Visual Client icon
-        run: npx --no-install electron-builder --win nsis --x64 -c.directories.output=dist-windows --publish never
+        run: node node_modules/electron-builder/out/cli/cli.js --win nsis --x64 "-c.directories.output=dist-windows" --publish never
       - name: Verify the installed files and produce the matching update feed
         run: |
           $out = 'dist-windows'
