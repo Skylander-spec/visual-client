@@ -1,53 +1,201 @@
-name: Check the packaged 1.10.9 Friend Hub on an isolated Linux runner
+name: Publish checked Visual Client 1.10.9 installers
 on:
   push:
     branches: [codex/visual-release-1.10.9]
 permissions:
   contents: read
-  actions: read
 jobs:
-  verify:
+  publish:
+    if: github.repository == 'Skylander-spec/visual-client' && github.ref == 'refs/heads/codex/visual-release-1.10.9'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 6eb119892338d60cc15f45ee636382181ce67ddd
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Fetch and authenticate the exact Linux archive
+      - name: Verify the exact artifacts, check the private draft, and publish v1.10.9
+        shell: bash
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          SOURCE: 6eb119892338d60cc15f45ee636382181ce67ddd
+          TAG: v1.10.9
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/actions/artifacts/18139253952/zip" > package.zip
-          echo 'e72da0d930aabbd063daa0edf0d4de551eae78528c3eca0de52c8dfe374d62a1  package.zip' | sha256sum --check
-          unzip -q package.zip -d dist
-          mkdir unpacked
-          archive="$(find dist -name Visual-Client-Linux-x64.tar.gz -type f -print -quit)"
-          test -f "$archive"
-          echo 'fadffd43c46942f920bcf76a4beaaf44c484ce6715f0fefac8b7dd758fe6be1d  '"$archive" | sha256sum --check
-          tar xzf "$archive" -C unpacked
-          command -v 7z || command -v 7zz
-      - name: Exercise packaged helper with two temporary test profiles
-        working-directory: launcher
-        run: |
-          set -euo pipefail
-          npm ci --no-fund --no-audit --ignore-scripts
-          export ASAR_PATH="$(find ../unpacked -name app.asar -type f -print -quit)"
-          node scripts/verify-package.cjs "$ASAR_PATH" linux-x64
-          node <<'JS'
-          const fs=require('node:fs'), asar=require('@electron/asar'), assert=require('node:assert/strict')
-          fs.mkdirSync('build/friends',{recursive:true})
-          for(const file of ['visual-friends','manifest.json']){
-            const p='build/friends/'+file
-            const data=asar.extractFile(process.env.ASAR_PATH,p)
-            fs.writeFileSync(p,data,{mode:0o700,flag:'wx'})
+          export GH_PROMPT_DISABLED=1
+          test "$GH_REPO" = "Skylander-spec/visual-client"
+          test "$GITHUB_REF" = "refs/heads/codex/visual-release-1.10.9"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.6
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v1.10.9")] | length')" -eq 0
+          mkdir -p files
+          cat > assets.json <<'PINNED'
+          {
+            "Visual-Client-darwin-x64": {
+              "id": 18140412143,
+              "digest": "sha256:07edf00abaf463c395415355762fdcf0d8e8935115ff433aee22934510de0b7c",
+              "run": 52510560123,
+              "job": 162454977386,
+              "commit": "2f2a1ae0abeeb19b201da9df30e2be5d9061e571"
+            },
+            "Visual-Client-darwin-arm64": {
+              "id": 18140938366,
+              "digest": "sha256:2a1fa085b6a1aaf687c077043f18397c0093c900d3382d3713fe5e9283875877",
+              "run": 52508782274,
+              "job": 162452651695,
+              "commit": "e118b9a6058881129c1af6fd22c3c622084cb59d"
+            },
+            "Visual-Client-linux-x64": {
+              "id": 18139253952,
+              "digest": "sha256:e72da0d930aabbd063daa0edf0d4de551eae78528c3eca0de52c8dfe374d62a1",
+              "run": 52508782274,
+              "job": 162452651728,
+              "commit": "e118b9a6058881129c1af6fd22c3c622084cb59d"
+            },
+            "Visual-Client-win32-x64": {
+              "id": 18141612449,
+              "digest": "sha256:4ae422cfe4edaf35f0c9fac457527004595a5821e099da9e2e0762384373ef19",
+              "run": 52511193111,
+              "job": 162457137617,
+              "commit": "f7968ed221382e8a28890f949dcfe4189fb4e563"
+            }
           }
-          assert.equal(require('./build/friends/manifest.json').platform,'linux-x64')
-          JS
-          VISUAL_FRIEND_NETWORK_TEST=1 node --test --test-name-pattern='^two actual endpoints' scripts/test-friends.cjs | tee "$RUNNER_TEMP/lan-test.log"
-          grep -q '^# pass 1$' "$RUNNER_TEMP/lan-test.log"
+          PINNED
+          cat > validate.py <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from hashlib import sha256
+          import sys, subprocess, json, os, shutil, datetime
+
+          def run(*a, **kwargs):
+              return subprocess.run(a, check=True, **kwargs)
+          def digest(file):
+              h = sha256()
+              with Path(file).open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      h.update(chunk)
+              return 'sha256:' + h.hexdigest()
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/' + os.environ['GH_REPO'] + '/' + path]))
+          def require(value, label):
+              if not value:
+                  raise ValueError(label)
+          targets = {
+              'Visual-Client-win32-x64': ('app.asar', 'latest.json', 'Visual-Client-Windows-Setup.exe'),
+              'Visual-Client-darwin-arm64': ('Visual-Client-macOS-arm64.dmg',),
+              'Visual-Client-darwin-x64': ('Visual-Client-macOS-x64.dmg',),
+              'Visual-Client-linux-x64': ('Visual-Client-Linux-x64.tar.gz',)
+          }
+          flat = {f for names in targets.values() for f in names}
+          files = Path('files')
+          if sys.argv[1] == 'download':
+              locked = json.loads(Path('assets.json').read_text())
+              require(set(locked) == set(targets), 'platform set')
+              for platform, item in locked.items():
+                  artifact = api('actions/artifacts/' + str(item['id']))
+                  require(not artifact['expired'] and artifact['name'] == platform, platform)
+                  require(artifact['digest'] == item['digest'], 'artifact digest')
+                  require(artifact['workflow_run']['id'] == item['run'], 'source workflow')
+                  build = api('actions/runs/' + str(item['run']))
+                  require(build['event'] == 'push' and build['head_sha'] == item['commit'], 'source code')
+                  require(build['head_repository']['full_name'] == os.environ['GH_REPO'], 'repository')
+                  require(build['path'] == '.github/workflows/macos.yml', 'source workflow path')
+                  require(build['status'] == 'completed', 'build still running')
+                  jobs = api('actions/runs/' + str(item['run']) + '/jobs?per_page=100')['jobs']
+                  require(any(j['id'] == item['job'] and j['conclusion'] == 'success' for j in jobs), 'platform check')
+                  zipfile = Path(platform + '.zip')
+                  with zipfile.open('xb') as f:
+                      run('gh', 'api', 'repos/' + os.environ['GH_REPO'] + '/actions/artifacts/' + str(item['id']) + '/zip', stdout=f)
+                  require(digest(zipfile) == item['digest'], 'downloaded archive checksum')
+                  with ZipFile(zipfile) as z:
+                      seen = set()
+                      for entry in z.infolist():
+                          if entry.is_dir():
+                              continue
+                          name = Path(entry.filename).name
+                          require(name in targets[platform] and name not in seen, 'unexpected file')
+                          seen.add(name)
+                          require(0 < entry.file_size < 800000000, 'invalid size')
+                          with z.open(entry) as src, (files/name).open('xb') as out:
+                              shutil.copyfileobj(src, out, length=1024*1024)
+                      require(seen == set(targets[platform]), 'missing files')
+              require({p.name for p in files.iterdir()} == flat, 'unexpected assets')
+              expected = {"app.asar":"447c8c76f61a934b9163d5d92fecec1a75ef6a0c7216014a8fce895494b602ed","latest.json":"367a628ad8725c8f747372082fd48f321059b0175d9312c4e47e279562083abf","Visual-Client-Windows-Setup.exe":"221dff864c12e47b9cd7fddab5a43b6c74a1fed0a96b0f2bf10607027841a804","Visual-Client-macOS-arm64.dmg":"543fd8f962c31b8d626fccda439fb6588a2c5b19daa86b00377d6e6368c241a0","Visual-Client-macOS-x64.dmg":"8e60f4e978d755ffa74dd071e4e0f40728521fd4e402bf2fe79aa3e5648ea706","Visual-Client-Linux-x64.tar.gz":"fadffd43c46942f920bcf76a4beaaf44c484ce6715f0fefac8b7dd758fe6be1d"}
+              for name in sorted(flat):
+                  require(digest(files/name) == 'sha256:' + expected[name], 'release checksum ' + name)
+                  size = (files/name).stat().st_size
+                  require(100000000 < size < 800000000 if name != 'latest.json' else 90 < size < 1024, 'asset size')
+                  print(name, size, digest(files/name))
+              manifest = json.loads((files/'latest.json').read_text())
+              require(manifest['version'] == '1.10.9', 'unexpected launcher version')
+              require('sha256:' + manifest['hash'] == digest(files/'app.asar'), 'Windows feed hash')
+              datetime.datetime.fromisoformat(manifest['published'].replace('Z','+00:00'))
+              with (files/'Visual-Client-Windows-Setup.exe').open('rb') as f:
+                  require(f.read(2) == b'MZ', 'NSIS signature')
+              for arch in ['arm64','x64']:
+                  with (files/('Visual-Client-macOS-' + arch + '.dmg')).open('rb') as f:
+                      f.seek(-512, 2)
+                      require(f.read(4) == b'koly', 'DMG trailer')
+              run('gzip', '-t', str(files/'Visual-Client-Linux-x64.tar.gz'))
+              print('All four platforms and the two update files verified.')
+          elif sys.argv[1] == 'upload-check':
+              obj = json.loads(Path('draft.json').read_text())
+              require(obj['draft'] and not obj['prerelease'] and obj['tag_name'] == 'v1.10.9', 'release state')
+              assets = obj['assets']
+              require(len(assets) == len(flat) and {a['name'] for a in assets} == flat, 'upload names')
+              for asset in assets:
+                  path = files/asset['name']
+                  require(asset['state'] == 'uploaded' and asset['digest'] == digest(path) and asset['size'] == path.stat().st_size, asset['name'])
+              print('All uploaded assets match the checked release files.')
+          else:
+              raise ValueError('unknown verification step')
+          PY
+          python3 validate.py download
+          # Validate the identical Windows payload before opening the draft.
+          mkdir -p installer
+          seven="$(command -v 7z || command -v 7zz)"
+          rc=0
+          "$seven" x -t7z -y -oinstaller files/Visual-Client-Windows-Setup.exe resources/app.asar || rc=$?
+          test "$rc" -le 1
+          cmp installer/resources/app.asar files/app.asar
+          cat > notes.md <<'NOTES'
+          [Windows x64](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.9/Visual-Client-Windows-Setup.exe) · [Mac Apple Silicon](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.9/Visual-Client-macOS-arm64.dmg) · [Mac Intel](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.9/Visual-Client-macOS-x64.dmg) · [Linux x64](https://github.com/Skylander-spec/visual-client/releases/download/v1.10.9/Visual-Client-Linux-x64.tar.gz)
+
+          ### Deutsch
+
+          - **Rust 26.3** lädt Spielerskins nach einem Ressourcenwechsel erneut. Fehlt eine Textur, bleibt die Figur mit einem Ersatzskin sichtbar. Ein fehlendes Cape blockiert den Skin nicht mehr.
+          - Beim Kontakt mit Spielern gelten die Kollisionsregeln des Serverteams. Das verhindert unnötiges Wegschieben in Lobbys mit deaktivierten Kollisionen.
+          - Im **Friend Hub** bleiben deine Kontakte lokal. Die Verbindung startet erst, wenn du sie in der jeweiligen Sitzung aktivierst. Den Launcher-Look kannst du über die rechte Umschalttaste im Visual-Menü einschalten.
+          - Schließe unter Windows das Spiel und klicke im Launcher auf **Jetzt aktualisieren**. Deine Profile, Welten und selbst installierten Mods bleiben erhalten.
+
+          ### English
+
+          - **Rust 26.3** restores player skins after a resource reload. Players remain visible while their skin is loading, even when a cape is unavailable.
+          - The client respects server team collision rules, preventing extra pushes in lobbies with player collisions disabled.
+          - **Friend Hub** keeps contacts on your device and connects only when you choose to connect in the current session. Press Right Shift to enable the launcher look in the Visual menu.
+          - On Windows, close the game and select **Update now** in the launcher. Your profiles, worlds and installed mods are preserved.
+
+          ### Русский
+
+          - **Rust 26.3** восстанавливает скины игроков после перезагрузки ресурсов. Пока скин загружается, игрок остаётся видимым. Отсутствие плаща больше не мешает загрузке скина.
+          - Клиент учитывает правила столкновений команд на сервере. В лобби с отключёнными столкновениями игрока больше не отталкивает при касании.
+          - **Friend Hub** хранит контакты на устройстве. Подключение включается вручную на время сеанса. Чтобы выбрать стиль лаунчера, откройте меню Visual правой клавишей Shift.
+          - В Windows закройте игру и нажмите **Обновить сейчас** в лаунчере. Профили, миры и установленные моды сохранятся.
+
+          ---
+
+          **Windows x64 & Mac Apple Silicon** · Java + Rust 26.3 Beta
+          **Mac Intel & Linux x64** · Java
+
+          Windows builds are unsigned. The macOS apps are ad-hoc signed and are not notarized by Apple. The Windows launcher uses `app.asar` and `latest.json` for in-place updates. For a fresh install, use a download link above.
+          NOTES
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.6
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh release create "$TAG" --verify-tag --draft --title "Visual Client 1.10.9" --target "$SOURCE" --notes-file notes.md files/*
+          draft_id="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v1.10.9" and .draft and (.prerelease|not)) | .id')"
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$draft_id" > draft.json
+          python3 validate.py upload-check
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.10.6
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh api --method PATCH "repos/$GH_REPO/releases/$draft_id" -F draft=false -F prerelease=false -f make_latest=true --jq '[.tag_name, .draft, .html_url, (.assets | length)]'
