@@ -132,7 +132,17 @@ async function playerContacts(host) {
   assert.ok(path.every(([x,y,z],i)=>Math.abs(y-141)<0.001 && Math.abs(x-0.5)<0.001 &&
     (i===0||z>=path[i-1][2]-0.001)),'correction while walking through the host')
   assert.ok(path.at(-1)[2]>2,'visitor must walk past the host')
-  console.log('Player model, disabled collisions, normal collisions and uninterrupted movement OK')
+  // Test a direct transfer, including when only the visitor has collisions
+  // disabled and the previous team sorts after the new one on the host.
+  await command('team add Remote')
+  await command('team join Remote VisualVisitor')
+  await command('team modify Lobby collisionRule never')
+  await command('team join Lobby VisualVisitor')
+  await command('team join Remote VisualHost')
+  assert.ok(Math.abs((await overlap())-0.82)<0.001,'direct team transfer lost the visitor collision rule')
+  await command('team remove Lobby')
+  assert.ok((await overlap())>0.85,'team removal must restore ordinary contact')
+  console.log('Player model, team transfers, collisions and uninterrupted movement OK')
 }
 
 async function exercise() {
