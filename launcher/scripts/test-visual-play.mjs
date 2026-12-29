@@ -75,8 +75,67 @@ async function start(name,args) {
   return c
 }
 
-try {
+// Regression check for remote profiles and scoreboard collision rules.
+// Run with --contacts as the fourth argument to skip the unrelated menu tour.
+async function playerContacts(host) {
+  const h=host.run
+  const command=async line=>{await h('chat /'+line);await delay(180)}
+  await command('fill -8 140 -12 8 140 12 stone')
+  await command('time set noon')
+  await command('tp @s 0.5 141 0.5')
+  const {port}=await h('lan open 0 commands')
+  assert.ok(port>0)
+  const guest=await start('VisualVisitor',['--server','127.0.0.1:'+port])
+  const g=guest.run
+  const read=()=>g('status')
+  const ready=await until(read,s=>s.server?.player_equipment?.length===1,'remote player model',20000)
+  assert.equal(ready.server.entities['minecraft:player'],1)
+  await command('tp VisualVisitor 0.5 141 -4.5')
+  await g('look 0 7')
+  await delay(1100)
+  await guest.shot('players')
+  await command('team add Lobby')
+  await command('team modify Lobby collisionRule never')
+  await command('team join Lobby VisualHost')
+  await command('team join Lobby VisualVisitor')
+  await delay(400)
+  const overlap=async()=>{
+    await command('tp VisualVisitor 0.82 141 0.5')
+    await delay(1100)
+    const s=await read()
+    assert.equal(s.server.player_equipment.length,1)
+    assert.ok(Math.abs(s.player.position[1]-141)<0.001)
+    return s.player.position[0]
+  }
+  const stationary=await overlap()
+  await command('tp VisualVisitor 0.5 141 -4.5')
+  await g('look 0 7')
+  await delay(450)
+  const path=[]
+  await g('key w down')
+  try {
+    for(let i=0;i<32;i++) {
+      await delay(100)
+      const s=await read()
+      path.push(s.player.position)
+      if(s.player.position[2]>2) break
+    }
+  } finally {await g('key w up')}
+  await command('team modify Lobby collisionRule always')
+  await delay(400)
+  const pushed=await overlap()
+  console.log('Player contact', {stationary,pushed,steps:path.length,first:path[0],last:path.at(-1)})
+  assert.ok(Math.abs(stationary-0.82)<0.001,'team collisionRule never must prevent drift')
+  assert.ok(pushed>0.85,'team collisionRule always must keep normal contact')
+  assert.ok(path.every(([x,y,z],i)=>Math.abs(y-141)<0.001 && Math.abs(x-0.5)<0.001 &&
+    (i===0||z>=path[i-1][2]-0.001)),'correction while walking through the host')
+  assert.ok(path.at(-1)[2]>2,'visitor must walk past the host')
+  console.log('Player model, disabled collisions, normal collisions and uninterrupted movement OK')
+}
+
+async function exercise() {
   const host=await start('VisualHost',['--test-terrain','--world','MenuTest','--seed','128','--creative','--in-frame'])
+  if (process.argv.includes('--contacts')) return playerContacts(host)
   const h=host.run
   await h('key f3 tap')
   await delay(350)
@@ -213,6 +272,10 @@ try {
     }
   }
   console.log('12 loading frames, Visual settings, graphics, extras, mods and shaders captured for DE and RU')
+}
+
+try {
+  await exercise()
 } finally {
   for (const c of clients) {
     if(c.child.exitCode===null){

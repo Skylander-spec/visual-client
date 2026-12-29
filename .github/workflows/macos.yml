@@ -1,7 +1,7 @@
 name: Build Visual Client desktop installers
 on:
   push:
-    branches: [codex/visual-friends-1.10.8]
+    branches: [codex/visual-multiplayer-1.10.9]
 permissions:
   contents: read
 jobs:
@@ -46,8 +46,8 @@ jobs:
           path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
           if-no-files-found: error
   engine:
-    runs-on: macos-15
-    timeout-minutes: 40
+    runs-on: macos-26
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,6 +68,7 @@ jobs:
           build/rust/visual-client --help >/dev/null
         env:
           CARGO_BUILD_JOBS: 2
+          CARGO_INCREMENTAL: '0'
       - uses: actions/upload-artifact@v4
         with:
           name: visual-engine-apple
@@ -78,10 +79,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             platform: darwin
             arch: arm64
-          - os: macos-15
+          - os: macos-26
             platform: darwin
             arch: x64
           - os: ubuntu-24.04
@@ -123,10 +124,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             platform: darwin
             arch: arm64
-          - os: macos-15
+          - os: macos-26
             platform: darwin
             arch: x64
           - os: ubuntu-24.04
@@ -226,4 +227,66 @@ jobs:
           path: |
             launcher/dist-mac/Visual-Client-macOS-*.dmg
             launcher/dist-linux/Visual-Client-Linux-*.tar.gz
+          if-no-files-found: error
+  windows:
+    needs: runtimes
+    runs-on: windows-2025
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: launcher
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      VISUAL_FRIEND_NETWORK_TEST: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: java-*
+          merge-multiple: true
+          path: fabricmod/build/libs
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs
+      - run: node scripts/stage-visual-runtime.cjs
+      - run: npm run build:rust
+      - run: npm run build
+      - name: Make Windows installer with the Visual Client icon
+        run: npx --no-install electron-builder --win nsis --x64 -c.directories.output=dist-windows --publish never
+      - name: Verify the installed files and produce the matching update feed
+        run: |
+          $out = 'dist-windows'
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $exe = Get-Item "$out/win-unpacked/Visual Client.exe"
+          if ($exe.VersionInfo.ProductVersion -notin @($package.version, "$($package.version).0")) {throw 'launcher version'}
+          $app = "$out/win-unpacked/resources/app.asar"
+          node scripts/verify-package.cjs $app win32-x64
+          if ($LASTEXITCODE) {throw 'Windows package verification failed'}
+          Copy-Item -LiteralPath $app -Destination "$out/app.asar"
+          $hash = (Get-FileHash "$out/app.asar").Hash.ToLowerInvariant()
+          [ordered]@{
+            version = $package.version
+            hash = $hash
+            published = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+          } | ConvertTo-Json | Set-Content "$out/latest.json" -Encoding utf8NoBOM
+          Get-FileHash "$out/app.asar","$out/latest.json","$out/Visual-Client-Windows-Setup.exe" | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Visual-Client-win32-x64
+          compression-level: 0
+          path: |
+            launcher/dist-windows/Visual-Client-Windows-Setup.exe
+            launcher/dist-windows/app.asar
+            launcher/dist-windows/latest.json
           if-no-files-found: error

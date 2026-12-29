@@ -104,6 +104,7 @@ function verifyPackage(file, platform) {
     }
     assert.ok(binary.includes('VISUAL_FRIEND_HOST'), 'Missing private Rust world support')
     assert.ok(binary.includes('VISUAL_LOCAL_SKIN'), 'Rust executable does not include visual-skin.patch')
+    assert.ok(binary.includes('visual-texture'), 'Missing multiplayer skin worker')
     const loading = fs.readFileSync(path.resolve(__dirname, '../../rust-engine/art/visual-loading.png'))
     assert.ok(binary.includes(loading), 'Visual loading art missing from native client')
     for (const stage of ['Gegenstände werden geladen', 'Загрузка предметов']) {
