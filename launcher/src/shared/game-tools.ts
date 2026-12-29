@@ -4,6 +4,8 @@ export const studioPages = catalog
 export const studioItems = studioPages.flatMap(page => page.items)
 export type StudioKey = 'studioHat' | 'studioTrail' | 'studioColor' | 'studioTrailSize' | 'studioOrbit' | 'studioSteps' | 'swordAngle' | 'swordSize' | 'swordX' | 'swordY' | 'swordTilt' | 'swordSwing' | 'studioHit' | 'studioKill' | 'studioHitSound' | 'studioKillSound' | 'studioVolume' | 'studioMarker'
   | 'focusBase' | 'focusVertical' | 'focusZoom' | 'focusPrecision' | 'focusIndicator' | 'focusCompass' | 'navTracker' | 'navKind' | 'navColor' | 'navDeath' | 'navBoundary' | 'navSpan'
+  | 'nearMode' | 'nearRadius' | 'nearLimit' | 'nearCorner' | 'nearDetail' | 'nearFilter' | 'motionMenu' | 'motionSpeed' | 'motionColor' | 'motionGlow' | 'motionScale' | 'motionEcho'
+  | 'worldGrade' | 'worldStrength' | 'worldAura' | 'worldHotbar' | 'worldGlide' | 'worldStatus'
 const defaults = Object.fromEntries(studioItems.map(item => [item.key, item.initial])) as Record<StudioKey,number>
 export const builtInVersions = Array.from({length:10}, (_,i) => '1.21.'+(i+2))
 export const switches = ['fps','cps','keystrokes','coords','zoom','crosshair'] as const

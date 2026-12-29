@@ -109,6 +109,14 @@ function verifyPackage(file, platform) {
       .digest('hex')
     assert.equal(manifest.multiplayerRevision, multiplayer, 'Mismatched multiplayer revision')
     assert.ok(binary.includes(multiplayer), 'Missing multiplayer revision in executable')
+    const motionRevision = crypto.createHash('sha256')
+      .update(fs.readFileSync(path.resolve(__dirname, '../../rust-engine/visual-motion.patch'), 'utf8').replace(/\r\n/g, '\n'))
+      .digest('hex')
+    assert.equal(manifest.motionRevision, motionRevision, 'Mismatched motion revision')
+    assert.ok(binary.includes(motionRevision), 'Missing motion revision in executable')
+    for (const asset of ['renderer/src/assets/visual-nightfall.png', 'shared/art/visual-motion.bin', 'shared/art/visual-grades.png']) {
+      assert.ok(binary.includes(fs.readFileSync(path.resolve(__dirname,'../src',asset))), 'Missing Visual asset '+asset)
+    }
     const loading = fs.readFileSync(path.resolve(__dirname, '../../rust-engine/art/visual-loading.png'))
     assert.ok(binary.includes(loading), 'Visual loading art missing from native client')
     for (const stage of ['Gegenstände werden geladen', 'Загрузка предметов']) {

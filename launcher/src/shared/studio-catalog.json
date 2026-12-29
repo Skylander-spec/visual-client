@@ -1,13 +1,44 @@
 [
   {
     "title": ["HUD", "HUD", "HUD"],
-    "description": ["Anzeigen, Zoom und Fadenkreuz", "Displays, zoom and crosshair", "Индикаторы, зум и прицел"],
+    "description": ["Anzeigen,  Zoom und Fadenkreuz", "Displays,  zoom and crosshair", "Индикаторы,  зум и прицел"],
     "items": [],
-    "presets": []
+    "presets": [],
+    "modules": [
+      {"tab":0,"page":1,"slots":[0,2],"on":1,"name":["Kegelhut","Cone hat","Конусная шляпа"],"hint":["Hut und Farbe in der Außenansicht","Hat and tint in third person","Форма и цвет от третьего лица"],"tags":"china hat rice"},
+      {"tab":0,"page":8,"slots":[0,1],"on":2,"name":["Weltfarben","World colours","Цвета мира"],"hint":["Licht und Kontrast der Welt","Light and contrast in the world","Свет и контраст окружения"],"tags":"custom world shader filter look"},
+      {"tab":0,"page":2,"slots":[5,0,1,2,3,4],"on":1,"name":["Schwerthand","Sword hand","Рука с мечом"],"hint":["Schwung, Größe und Haltung","Swing, scale and position","Взмах, размер и положение"],"tags":"custom hand viewmodel"},
+      {"tab":0,"page":3,"slots":[0,2,4],"on":4,"name":["Treffereffekt","Hit effect","Эффект удара"],"hint":["Funken und Klang beim Treffer","Impact animation and sound","Вспышка и звук при ударе"],"tags":"hit sound particles"},
+      {"tab":0,"page":1,"slots":[1,3,2],"on":5,"name":["Spuren","Trails","Следы"],"hint":["Leuchtspur beim Laufen","A ribbon of light as you move","Световой шлейф при движении"],"tags":"trail"},
+      {"tab":0,"page":3,"slots":[1,3,4],"on":5,"name":["Kill-Effekt","Kill effect","Эффект победы"],"hint":["Animation und Ton beim Sieg","Finisher animation and sound","Анимация и звук победы"],"tags":"kill sound phoenix"},
+      {"tab":0,"page":1,"slots":[4,2],"on":1,"name":["Aura","Aura","Аура"],"hint":["Partikel um deine Figur","Particles around your character","Частицы вокруг персонажа"],"tags":"orbit"},
+      {"tab":0,"page":1,"slots":[5,2],"on":4,"name":["Sprungringe","Jump circles","Круги прыжка"],"hint":["Effekte beim Laufen und Springen","Footsteps and take-off effects","Эффекты шагов и прыжков"],"tags":"steps"},
+      {"tab":0,"page":8,"slots":[2],"on":1,"name":["Atmosphäre","Atmosphere","Атмосфера"],"hint":["Glühwürmchen, Glut oder Sterne","Fireflies, embers or stars","Светлячки, искры или звёзды"],"tags":"ambient"},
+      {"tab":0,"page":7,"slots":[5,4,3,2],"on":3,"name":["Leuchtrand","Edge glow","Свечение рамки"],"hint":["Lichtimpuls bei Treffern und Kills","A flash on hits and kills","Вспышка при ударах и победах"],"tags":"echo"},
+      {"tab":1,"page":6,"slots":[0,1,2,3,4,5],"on":1,"name":["Nähe","Nearby","Игроки рядом"],"hint":["Sichtbare Spieler in deiner Nähe","Visible players around you","Видимые игроки поблизости"],"tags":"better near radar"},
+      {"tab":1,"page":8,"slots":[3,4],"on":1,"name":["Hotbar","Hotbar","Панель предметов"],"hint":["Glas und animierter Slotwechsel","Glass and slot animation","Стекло и смена ячеек"],"tags":"slots"},
+      {"tab":1,"page":0,"slots":[0],"on":1,"name":["Bildrate","Frame rate","Частота кадров"],"hint":["FPS und kurze Einbrüche","FPS and frame drops","FPS и просадки кадров"],"tags":"fps"},
+      {"tab":1,"page":0,"slots":[1],"on":1,"name":["Klickrate","Click rate","Частота кликов"],"hint":["Klicks pro Sekunde","Clicks per second","Клики в секунду"],"tags":"cps"},
+      {"tab":1,"page":0,"slots":[2],"on":1,"name":["Tasten","Keystrokes","Клавиши"],"hint":["Bewegungstasten und Maus","Movement keys and mouse","Кнопки движения и мыши"],"tags":"wasd"},
+      {"tab":1,"page":0,"slots":[3],"on":1,"name":["Koordinaten","Coordinates","Координаты"],"hint":["Deine Position in der Welt","Your position in the world","Твоя позиция в мире"],"tags":"xyz"},
+      {"tab":1,"page":0,"slots":[5],"on":1,"name":["Fadenkreuz","Crosshair","Прицел"],"hint":["Eigener Zielpunkt in der Mitte","Custom centre reticle","Свой прицел в центре экрана"],"tags":"aim"},
+      {"tab":1,"page":3,"slots":[5],"on":2,"name":["Trefferanzeige","Hit marker","Индикатор удара"],"hint":["Kurzes Signal am Fadenkreuz","A pulse around the crosshair","Короткий сигнал у прицела"],"tags":"marker"},
+      {"tab":1,"page":8,"slots":[5],"on":2,"name":["Statusleiste","Status bar","Строка состояния"],"hint":["Bildrate und Serverlatenz","Frame rate and server latency","Частота кадров и задержка"],"tags":"ping fps"},
+      {"tab":1,"page":4,"slots":[5],"on":1,"name":["Kompass","Compass","Компас"],"hint":["Himmelsrichtung und Gradzahl","Heading and degrees","Стороны света и угол"],"tags":"direction"},
+      {"tab":2,"page":0,"slots":[4],"on":1,"name":["Zoom","Zoom","Приближение"],"hint":["C halten und Mausrad drehen","Hold C and turn the wheel","Удерживай C и крути колесо"],"tags":"zoom"},
+      {"tab":2,"page":4,"slots":[0,1,2,3],"on":0,"name":["Mausgefühl","Sensitivity","Чувствительность"],"hint":["Tempo, Zoom und Präzision mit Alt","Speed, zoom and Alt precision","Скорость, зум и точность с Alt"],"tags":"sensitivity aim"},
+      {"tab":2,"page":4,"slots":[4],"on":1,"name":["Fokusanzeige","Focus indicator","Фокусировка"],"hint":["Punkt oder Ring für Präzision","Dot or ring in precision mode","Точка или круг точного режима"],"tags":"alt"},
+      {"tab":2,"page":7,"slots":[0,1,2,3,4],"on":2,"name":["Animationen","Animations","Анимации"],"hint":["Bewegung, Tempo und Lichtfarbe","Motion, speed and light colour","Движение, скорость и оттенок"],"tags":"motion performance"},
+      {"tab":2,"page":3,"slots":[2,4],"on":1,"name":["Trefferton","Hit sound","Звук удара"],"hint":["Klang und Lautstärke bei Treffern","Sound and volume on impact","Звук и громкость при ударе"],"tags":"hit sounds"},
+      {"tab":2,"page":3,"slots":[3,4],"on":1,"name":["Kill-Ton","Kill sound","Звук победы"],"hint":["Klang und Lautstärke beim Sieg","Sound and volume on a kill","Звук и громкость при победе"],"tags":"kill sounds"},
+      {"tab":3,"page":5,"slots":[0,1,2],"on":1,"name":["Wegpunkte","Waypoints","Метки"],"hint":["Markierungen, Farbe und Richtung","Marker type, colour and direction","Тип, цвет и направление"],"tags":"waypoints"},
+      {"tab":3,"page":5,"slots":[4,5,2],"on":2,"name":["Grenzen","Boundaries","Границы"],"hint":["Eigener markierter Radius","Your marked radius","Свой отмеченный радиус"],"tags":"radius"},
+      {"tab":3,"page":5,"slots":[3],"on":1,"name":["Letzter Tod","Last death","Последняя смерть"],"hint":["Letzten Todesort markieren","Mark your last death location","Показывать место гибели"],"tags":"death"}
+    ]
   },
   {
     "title": ["Stil", "Style", "Стиль"],
-    "description": ["Mit F5 siehst du deinen Hut und deine Spur in der Außenansicht.", "Press F5 to see your hat and trail in third person.", "Нажми F5, чтобы увидеть шляпу и след от третьего лица."],
+    "description": ["Mit F5 siehst du deinen Hut und deine Spur in der Außenansicht.", "Press F5 to see your hat and trail in third person.", "Нажми F5,  чтобы увидеть шляпу и след от третьего лица."],
     "items": [
       {
         "key": "studioHat",
@@ -28,7 +59,7 @@
         "key": "studioTrail",
         "name": ["Spur", "Trail", "След"],
         "min": 0,
-        "max": 4,
+        "max": 6,
         "step": 1,
         "initial": 0,
         "unit": "",
@@ -37,7 +68,9 @@
           ["Sternenstaub", "Stardust", "Звёзды"],
           ["Seelenfeuer", "Soul fire", "Огонь душ"],
           ["Blüten", "Blossom", "Лепестки"],
-          ["Funken", "Sparks", "Искры"]
+          ["Funken", "Sparks", "Искры"],
+          ["Polarlicht", "Aurora", "Сияние"],
+          ["Glut", "Embers", "Угли"]
         ]
       },
       {
@@ -204,13 +237,13 @@
   },
   {
     "title": ["Effekte", "Effects", "Эффекты"],
-    "description": ["Treffer und Kills lösen lokale Effekte aus, wenn das Spiel sie deinem Angriff zuordnet.", "Local effects play when the game links a hit or kill to your attack.", "Эффекты видны только тебе, когда игра связывает удар или убийство с твоей атакой."],
+    "description": ["Treffer und Kills lösen lokale Effekte aus,  wenn das Spiel sie deinem Angriff zuordnet.", "Local effects play when the game links a hit or kill to your attack.", "Эффекты видны только тебе,  когда игра связывает удар или убийство с твоей атакой."],
     "items": [
       {
         "key": "studioHit",
         "name": ["Treffer", "Hit effect", "Удар"],
         "min": 0,
-        "max": 3,
+        "max": 6,
         "step": 1,
         "initial": 0,
         "unit": "",
@@ -218,14 +251,17 @@
           ["Aus", "Off", "Выкл."],
           ["Splitter", "Shards", "Осколки"],
           ["Funken", "Sparks", "Искры"],
-          ["Herzen", "Hearts", "Сердца"]
+          ["Herzen", "Hearts", "Сердца"],
+          ["Blitzschnitt", "Arc slash", "Разряд"],
+          ["Prisma", "Prism", "Призма"],
+          ["Glutfeder", "Ember plume", "Жар-перо"]
         ]
       },
       {
         "key": "studioKill",
         "name": ["Kill-Effekt", "Kill effect", "Убийство"],
         "min": 0,
-        "max": 3,
+        "max": 6,
         "step": 1,
         "initial": 0,
         "unit": "",
@@ -233,7 +269,10 @@
           ["Aus", "Off", "Выкл."],
           ["Nova", "Nova", "Нова"],
           ["Wirbel", "Vortex", "Вихрь"],
-          ["Kirschblüte", "Blossom", "Сакура"]
+          ["Kirschblüte", "Blossom", "Сакура"],
+          ["Eklipse", "Eclipse", "Затмение"],
+          ["Phönix", "Phoenix", "Феникс"],
+          ["Sternenfall", "Starfall", "Звездопад"]
         ]
       },
       {
@@ -296,12 +335,12 @@
     ],
     "presets": [
       {
-        "name": ["Blitz", "Flash", "Вспышка"],
-        "values": [2, 1, 4, 1, 40, 1]
+        "name": ["Inferno", "Inferno", "Инферно"],
+        "values": [6, 5, 4, 1, 40, 1]
       },
       {
-        "name": ["Magie", "Magic", "Магия"],
-        "values": [1, 2, 1, 3, 55, 2]
+        "name": ["Kosmos", "Cosmos", "Космос"],
+        "values": [5, 4, 1, 3, 35, 3]
       },
       {
         "name": ["Zurücksetzen", "Reset", "Сброс"],
@@ -399,7 +438,7 @@
   },
   {
     "title": ["Karte", "Map", "Карта"],
-    "description": ["Im Spiel mit B markieren. Alt + B wechselt das Ziel. A und B setzen die Ecken deiner Fläche.", "Press B in game to mark a spot. Alt + B cycles targets. Set two corners for a boundary.", "В игре B ставит метку,  Alt + B меняет цель. Укажи два угла для границы."],
+    "description": ["Im Spiel mit B markieren. Alt + B wechselt das Ziel. A und B setzen die Ecken deiner Fläche.", "Press B in game to mark a spot. Alt + B cycles targets. Set two corners for a boundary.", "В игре B ставит метку,   Alt + B меняет цель. Укажи два угла для границы."],
     "items": [
       {
         "key": "navTracker",
@@ -498,6 +537,304 @@
       {
         "name": ["Standard", "Default", "Сброс"],
         "values": [1, 0, 0, 0, 0, 16]
+      }
+    ]
+  },
+  {
+    "title": ["Nähe", "Near", "Рядом"],
+    "description": ["Zeigt sichtbare Spieler in Reichweite mit Richtung und Abstand. Keine Serverbefehle.", "See the direction and distance of nearby players in line of sight. No server commands.", "Показывает направление и расстояние до видимых игроков рядом. Без серверных команд."],
+    "items": [
+      {
+        "key": "nearMode",
+        "name": ["Anzeige", "Display", "Вид"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Liste", "List", "Список"],
+          ["Radar", "Radar", "Радар"],
+          ["Radar + Liste", "Radar + list", "Оба"]
+        ]
+      },
+      {
+        "key": "nearRadius",
+        "name": ["Radius", "Range", "Радиус"],
+        "min": 8,
+        "max": 96,
+        "step": 4,
+        "initial": 48,
+        "unit": " m",
+        "labels": []
+      },
+      {
+        "key": "nearLimit",
+        "name": ["Spielerlimit", "Max players", "Макс. игроков"],
+        "min": 1,
+        "max": 5,
+        "step": 1,
+        "initial": 3,
+        "unit": "",
+        "labels": []
+      },
+      {
+        "key": "nearCorner",
+        "name": ["Position", "Position", "Положение"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 1,
+        "unit": "",
+        "labels": [
+          ["Oben links", "Top left", "Слева вверху"],
+          ["Oben rechts", "Top right", "Справа вверху"],
+          ["Unten links", "Bottom left", "Слева внизу"],
+          ["Unten rechts", "Bottom right", "Справа внизу"]
+        ]
+      },
+      {
+        "key": "nearDetail",
+        "name": ["Details", "Details", "Подписи"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 1,
+        "unit": "",
+        "labels": [
+          ["Name", "Name", "Имя"],
+          ["Mit Höhe", "Show height", "С высотой"],
+          ["Anonym", "Anonymous", "Анонимно"]
+        ]
+      },
+      {
+        "key": "nearFilter",
+        "name": ["Filter", "Filter", "Фильтр"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Alle", "Everyone", "Все"],
+          ["Mein Team", "My team", "Моя команда"],
+          ["Andere", "Others", "Остальные"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Umkreis", "Explore", "Обзор"],
+        "values": [3, 64, 4, 1, 1, 0]
+      },
+      {
+        "name": ["Kompakt", "Compact", "Компакт"],
+        "values": [1, 32, 2, 1, 0, 0]
+      },
+      {
+        "name": ["Standard", "Default", "Сброс"],
+        "values": [0, 48, 3, 1, 1, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Dynamik", "Motion", "Движение"],
+    "description": ["Wähle die Bewegung im Menü. Tempo und Größe ändern auch die Effekte im Spiel. Der Leuchtrand bleibt optional.", "Choose menu motion. Speed and scale also affect in-game effects. Edge light is optional.", "Настрой анимацию меню. Скорость и размер влияют и на игровые эффекты. Подсветка краёв по желанию."],
+    "items": [
+      {
+        "key": "motionMenu",
+        "name": ["Menüstil", "Menu motion", "Анимация"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 2,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Sanft", "Soft", "Плавно"],
+          ["Aurora", "Aurora", "Сияние"],
+          ["Komet", "Comet", "Комета"]
+        ]
+      },
+      {
+        "key": "motionSpeed",
+        "name": ["Tempo", "Speed", "Скорость"],
+        "min": 50,
+        "max": 160,
+        "step": 10,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "motionColor",
+        "name": ["Lichtfarbe", "Light color", "Цвет света"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 2,
+        "unit": "",
+        "labels": [
+          ["Minze", "Mint", "Мята"],
+          ["Gold", "Gold", "Золото"],
+          ["Flieder", "Violet", "Сирень"],
+          ["Koralle", "Coral", "Коралл"],
+          ["Eis", "Ice", "Лёд"]
+        ]
+      },
+      {
+        "key": "motionGlow",
+        "name": ["Leuchtkraft", "Glow", "Свечение"],
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "initial": 70,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "motionScale",
+        "name": ["Effektgröße", "Effect size", "Размер эффекта"],
+        "min": 50,
+        "max": 150,
+        "step": 5,
+        "initial": 100,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "motionEcho",
+        "name": ["Leuchtrand", "Edge light", "Свет по краям"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Treffer", "Hits", "Удары"],
+          ["Kills", "Kills", "Убийства"],
+          ["Beides", "Both", "Оба"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Episch", "Epic", "Эпично"],
+        "values": [3, 110, 3, 100, 125, 3]
+      },
+      {
+        "name": ["Ruhig", "Calm", "Спокойно"],
+        "values": [0, 80, 4, 0, 85, 0]
+      },
+      {
+        "name": ["Standard", "Default", "Сброс"],
+        "values": [2, 100, 2, 70, 100, 0]
+      }
+    ]
+  },
+  {
+    "title": ["Welt", "World", "Мир"],
+    "description": ["Wähle Licht, Stimmung und Hotbar. Mit Original setzt du diese Seite auf den klassischen Look zurück.", "Set the light, atmosphere and hotbar. Original restores the classic look for this page.", "Выбери цвет, атмосферу и панель. «Оригинал» вернёт классический вид на этой странице."],
+    "items": [
+      {
+        "key": "worldGrade",
+        "name": ["Farbwelt", "Colour grade", "Палитра"],
+        "min": 0,
+        "max": 4,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kristall", "Crystal", "Кристалл"],
+          ["Sonnenlicht", "Sunlit", "Солнце"],
+          ["Polarnacht", "Polar night", "Полярная ночь"],
+          ["Flieder", "Lilac", "Сирень"]
+        ]
+      },
+      {
+        "key": "worldStrength",
+        "name": ["Intensität", "Intensity", "Яркость эффекта"],
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "initial": 70,
+        "unit": "%",
+        "labels": []
+      },
+      {
+        "key": "worldAura",
+        "name": ["Luftpartikel", "Atmosphere", "Частицы"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 0,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Glühwürmchen", "Fireflies", "Светлячки"],
+          ["Funken", "Embers", "Искры"],
+          ["Sternenstaub", "Stardust", "Звёздная пыль"]
+        ]
+      },
+      {
+        "key": "worldHotbar",
+        "name": ["Hotbar", "Hotbar", "Панель"],
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "initial": 1,
+        "unit": "",
+        "labels": [
+          ["Original", "Original", "Оригинал"],
+          ["Glas", "Glass", "Стекло"],
+          ["Schwebend", "Floating", "Островки"],
+          ["Minimal", "Minimal", "Минимализм"]
+        ]
+      },
+      {
+        "key": "worldGlide",
+        "name": ["Slotwechsel", "Slot motion", "Смена слота"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 1,
+        "unit": "",
+        "labels": [
+          ["Direkt", "Instant", "Сразу"],
+          ["Gleiten", "Glide", "Плавно"],
+          ["Komet", "Comet", "Комета"]
+        ]
+      },
+      {
+        "key": "worldStatus",
+        "name": ["Statusleiste", "Status bar", "Индикатор"],
+        "min": 0,
+        "max": 2,
+        "step": 1,
+        "initial": 2,
+        "unit": "",
+        "labels": [
+          ["Aus", "Off", "Выкл."],
+          ["Kompakt", "Compact", "Компактный"],
+          ["FPS + Ping", "FPS + ping", "FPS и пинг"]
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "name": ["Kino", "Cinema", "Кино"],
+        "values": [2, 90, 1, 2, 2, 2]
+      },
+      {
+        "name": ["Original", "Original", "Оригинал"],
+        "values": [0, 70, 0, 0, 0, 0]
+      },
+      {
+        "name": ["Visual", "Visual", "Visual"],
+        "values": [0, 70, 0, 1, 1, 2]
       }
     ]
   }

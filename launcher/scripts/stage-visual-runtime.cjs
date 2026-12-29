@@ -23,6 +23,8 @@ function validate(bytes,version) {
   assert.ok(apiInfo.version.endsWith('+'+version))
   assert.ok(api.getEntries().some(file=>/LICENSE/i.test(file.entryName)))
   assert.deepEqual(zip.getEntries().filter(entry=>entry.entryName.endsWith('.jar')).map(e=>e.entryName),[meta.jars[0].file])
+  const mask=zip.readFile('assets/visualsfabric/textures/gui/visual-triangle.png')
+  assert.ok(mask?.readUInt32BE(16)===128 && mask?.readUInt32BE(20)===128,'Motion preview missing from '+version)
   const look = zip.readFile('dev/visual/fabric/ui/LauncherLook.class')
   assert.ok(look?.includes('visual.lookDir64') && look.includes('enabled.txt'), 'Launcher look missing from '+version)
   const mixins = JSON.parse(zip.readAsText('visualsfabric.mixins.json')).client
@@ -30,23 +32,29 @@ function validate(bytes,version) {
     assert.ok(mixins.includes(name))
     assert.ok(zip.getEntry('dev/visual/fabric/mixin/'+name+'.class'))
   }
-  for(const name of ['FriendWorld','StudioEffects','StudioMotion','StudioSettings','ui/StudioCanvas','ui/VisualQuickMenu','ui/StudioHat','NavigationData','ui/StudioNavigation','ui/StudioNavDraw','ui/StudioWidgets','ui/VisualTitleScreen']) {
+  for(const name of ['FriendWorld','StudioEffects','StudioMotion','StudioSettings','ui/StudioCanvas','ui/StudioBasis','ui/VisualQuickMenu','ui/StudioDock','ui/StudioInputScreen','ui/StudioPlayerFace','ui/StudioNear','ui/NearLayout','ui/StudioMotionView','ui/StudioWorldView','mixin/StudioGradeMixin','ui/StudioHat','NavigationData','ui/StudioNavigation','ui/StudioNavDraw','ui/StudioWidgets','ui/VisualTitleScreen']) {
     assert.ok(zip.getEntry('dev/visual/fabric/'+name+'.class'))
   }
   assert.equal(sha(zip.readFile('assets/visualsfabric/textures/gui/visual-studio.png')),
     sha(fs.readFileSync(path.join(root,'src/renderer/src/assets/visual-studio.png'))))
-  for (const entry of ['visual-face.png','visual-face.json','visual-motion.bin','Manrope-OFL.txt','sounds.json',
-      'sounds/crystal.ogg','sounds/bell.ogg','sounds/chime.ogg','sounds/click.ogg','visual-summit.png','visual-modes.png']) {
-    const source=['visual-summit.png','visual-modes.png'].includes(entry)?'src/renderer/src/assets':'src/shared/art'
+  for (const entry of ['visual-face.png','visual-grades.png','visual-face.json','visual-motion.bin','Manrope-OFL.txt','sounds.json',
+      'sounds/crystal.ogg','sounds/bell.ogg','sounds/chime.ogg','sounds/click.ogg','visual-summit.png','visual-modes.png','visual-nightfall.png']) {
+    const source=['visual-summit.png','visual-modes.png','visual-nightfall.png'].includes(entry)?'src/renderer/src/assets':'src/shared/art'
     const asset='assets/visualsfabric/'+(entry.endsWith('.png')?'textures/gui/':'')+entry
     assert.ok(zip.getEntry(asset),asset)
     assert.equal(sha(zip.readFile(asset)),sha(fs.readFileSync(path.join(root,source,entry))),asset)
+  }
+  assert.ok(zip.getEntry('assets/visualsfabric/shaders/post/visual_grade.fsh'))
+  for(let mode=1;mode<=4;mode++)for(let level=1;level<=10;level++) {
+    const grade=JSON.parse(zip.readAsText('assets/visualsfabric/post_effect/grade/'+(100*mode+level)+'.json'))
+    assert.equal(grade.passes.length,2)
+    assert.equal(grade.passes[1].output,'minecraft:main')
   }
   assert.deepEqual(JSON.parse(zip.readAsText('assets/visualsfabric/studio-catalog.json')),
     require('../src/shared/studio-catalog.json'))
   for (const lang of ['en_us','de_de','ru_ru']) {
     const messages=JSON.parse(zip.readAsText('assets/visualsfabric/lang/'+lang+'.json'))
-    for(const key of ['vc.friends.ready','vc.quick.tryKill','vc.nav.refresh','vc.nav.request','vc.nav.radius','vc.studio.menu','vc.studio.launcherLook','vc.studio.lookError']) assert.ok(messages[key],lang+' '+key)
+    for(const key of ['vc.friends.ready','vc.quick.tryKill','vc.nav.refresh','vc.nav.request','vc.nav.radius','vc.studio.menu','vc.studio.launcherLook','vc.studio.lookError','vc.studio.nextGrade','vc.studio.presets','vc.studio.worldPreview','vc.studio.viewWorld','vc.motion.duo','vc.motion.example','vc.motion.off','vc.motion.enable','vc.motion.sight','vc.motion.still','vc.motion.phoenix','vc.motion.slash','vc.motion.bindings','vc.motion.controls','vc.motion.hud']) assert.ok(messages[key],lang+' '+key)
   }
   return {size:bytes.length,sha256:sha(bytes),version:meta.version,api:apiInfo.version}
 }

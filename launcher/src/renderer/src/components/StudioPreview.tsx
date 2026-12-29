@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoxGeometry, type BufferGeometry, CylinderGeometry, DirectionalLight, Group, HemisphereLight, Mesh, MeshStandardMaterial, OrthographicCamera, Scene, WebGLRenderer } from 'three'
-import type { GameTools } from '../../../shared/game-tools'
+import { studioPages, type GameTools } from '../../../shared/game-tools'
+import { useLang } from '../lib/i18n'
 import { useT } from '../lib/i18n'
 import summit from '../assets/visual-summit.png'
 import crystal from '../../../shared/art/sounds/crystal.ogg'
@@ -18,6 +19,8 @@ type Test = 'jump'|'swing'|'hit'|'kill'
 
 export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
   const t=useT()
+  const lang=useLang(), locale=lang==='de'?0:lang==='ru'?2:1
+  const edgeLight=useRef<HTMLDivElement>(null)
   const ref=useRef<HTMLCanvasElement>(null)
   const [unavailable,setUnavailable]=useState(false)
   const [hint,setHint]=useState('')
@@ -29,6 +32,7 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
   const turn=useRef({start:0,last:0,drag:false,angle:0})
   function play(kind:Test){
     trigger.current={kind,time:performance.now()}
+    if(page===7)return
     const sound=kind==='hit'?s.studioHitSound:kind==='kill'?s.studioKillSound:0
     const visual=kind==='hit'?s.studioHit:kind==='kill'?s.studioKill:1
     setHint(!visual && !sound && !s.studioMarker ? t('tools.noEffect') : '')
@@ -78,6 +82,7 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
     }
     const model=new Group(),hat=new Group(),sword=new Group()
     pivot.add(model)
+    model.visible=page!==7
     if(page===2){
       pivot.add(sword)
       const steel=0x143956,ice=0x62e2f5
@@ -133,10 +138,10 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
       frame=requestAnimationFrame(tick)
       const v=current.current
       const {kind,time}=trigger.current
-      const f=Math.max(0,Math.min(1,(now-time)/850))
+      const f=Math.max(0,Math.min(1,(now-time)*v.motionSpeed/85000))
       if(document.hidden || !canvas.clientWidth || (now-last<32 && v===lastSettings))return
       last=now;lastSettings=v
-      const tm=reduced.matches?0:now/1000
+      const tm=reduced.matches||!v.motionMenu?0:now*v.motionSpeed/100000
       const sway=turn.current.drag?0:Math.sin(tm*.88)*.085
       pivot.rotation.y=turn.current.angle+sway
       model.rotation.y=-.32
@@ -156,11 +161,11 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
         -.24,(27+v.swordAngle+spin)*rad,'ZYX')
       if(v.swordSwing===3)sword.position.z-=strike
       const tint=tones[v.studioColor]
-      const age=Math.max(0,(now-time)/50)
+      const age=Math.max(0,(now-time)/50)*v.motionSpeed/100
       if(page===1 && motion){
         if(v.studioOrbit)motion.draw(v.studioOrbit+10,(tm*20)%60,tint,0,model.position.y-1.24,0,1.42)
         if(v.studioTrail){
-          const id=v.studioTrail+6
+          const id=v.studioTrail+(v.studioTrail>4?19:6)
           const count=3*v.studioTrailSize
           for(let i=0;i<count;i++){
             const t=((tm*20/motion.duration(id)+i/count)%1)
@@ -172,9 +177,19 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
           const at=v.studioSteps===4?age:(tm*20)%motion.duration(id)
           motion.draw(id,at,tint,0,-1.46,0,1.38)
         }
-      }else if(page===3){
-        const kill=kind==='kill',fx=kill?v.studioKill:v.studioHit
-        if(fx && kind!=='jump')motion?.draw(kill?fx+3:fx,age,tint,0,kill?-.22:.05,.84,kill?1.14:1.04)
+      }else if(page===3||page===7){
+        const demo=page===7
+        const auto=demo&&(age>45||kind==='jump')
+        const kill=auto||kind==='kill'
+        const fx=demo?(kill?5:4):(kill?v.studioKill:v.studioHit)
+        const clip=fx+(fx>3?(kill?17:14):(kill?3:0))
+        const sample=auto?(tm===0?10.4:tm*20%44.8):age
+        if(fx && (demo||kind!=='jump'))motion?.draw(clip,sample,demo?tones[v.motionColor]:tint,0,kill?-.22:.05,.84,(fx>3&&kill?.79:1.04)*v.motionScale/100)
+        if(edgeLight.current) {
+          const u=sample/(kill?14:8.4)
+          const strength=(v.motionEcho&(kill?2:1))&&u<1&&!reduced.matches?Math.sin(u*Math.PI)*Math.sqrt(1-u):0
+          edgeLight.current.style.opacity=String(strength*v.motionGlow/100)
+        }
         if(marker.current){
           const t=age/(kill?9.6:5.4)
           marker.current.style.opacity=String(Math.max(0,1-t))
@@ -207,19 +222,20 @@ export default function StudioPreview({s,page}:{s:GameTools;page:number}) {
     }
   },[page])
   return <>
-    <div className={'game-preview studio-demo page-'+page} style={{backgroundImage:'url('+summit+')'}}>
+    <div className={'game-preview studio-demo page-'+page} style={page===3||page===7?undefined:{backgroundImage:'url('+summit+')'}}>
       <canvas ref={ref} aria-label={t('tools.preview')} onPointerDown={e=>{
         e.currentTarget.setPointerCapture(e.pointerId)
         const r=turn.current;r.start=e.clientX;r.last=r.angle;r.drag=true
       }} onPointerMove={e=>{const r=turn.current;if(r.drag)r.angle=r.last+(e.clientX-r.start)*tau/320}}
         onLostPointerCapture={()=>{turn.current.drag=false}}/>
+      {(page===3||page===7)&&<div ref={edgeLight} className="edge-demo" aria-hidden="true" style={{color:'#'+tones[s.motionColor].toString(16).padStart(6,'0'),boxShadow:'inset 0 0 42px currentColor'}}/>}
       {page===3 && s.studioMarker!==0 && <div ref={marker} className={'studio-marker type-'+s.studioMarker} aria-hidden="true"/>}
       {unavailable?<div className={'studio-art cell-'+page}/>:<span className="preview-label">{t('tools.drag')}</span>}
     </div>
     {!unavailable&&<div className="studio-actions">
       {page===1?<button onClick={()=>play('jump')}>{t('tools.jump')}</button>:
         page===2?<button onClick={()=>play('swing')}>{t('tools.previewSwing')}</button>:
-          <><button onClick={()=>play('hit')}>{t('tools.previewHit')}</button><button onClick={()=>play('kill')}>{t('tools.previewKill')}</button></>}
+          <><button onClick={()=>play('hit')}>{page===7?studioPages[3].items[0].labels[4][locale]:t('tools.previewHit')}</button><button onClick={()=>play('kill')}>{page===7?studioPages[3].items[1].labels[5][locale]:t('tools.previewKill')}</button></>}
     </div>}
     {hint&&<p className="studio-caption" role="status">{hint}</p>}
   </>

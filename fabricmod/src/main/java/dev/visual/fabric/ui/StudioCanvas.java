@@ -13,7 +13,7 @@ import java.util.Objects;
 final class StudioCanvas {
     static final int PAPER=0xfffff9f7, DIM=0xffadb0c0, INK=0xff17141b, ACCENT=0xffff926a, HOT=0xffffae87;
     static final int CARD=0xf713131b, SLOT=0xff242530, LINE=0x18ffffff;
-    static final Identifier FACE=texture("visual-face"), SUMMIT=texture("visual-summit"), ART=texture("visual-studio");
+    static final Identifier FACE=texture("visual-face"), SUMMIT=texture("visual-summit"), ART=texture("visual-studio"), NIGHT=texture("visual-nightfall"), GRADES=texture("visual-grades");
     private static Identifier texture(String file) {return Identifier.of("visualsfabric","textures/gui/"+file+".png");}
     private record Metrics(int[] codes,int[] widths) {}
     private static final int[] glyph=new int[65536], widths=new int[256];
@@ -161,16 +161,17 @@ final class StudioCanvas {
     }
     private static int hotTint(int id){return id==0?0xffffba85:0xffb7a3ff;}
     void tabArt(int id,int x,int y,int w,int h,boolean over){
-        if(id>=4){landscape(id==4?2:1,x,y,w,h,0,over?1:0,11,true);return;}
+        if(id==4||id==5||id==8){landscape(id==8?0:id==4?2:1,x,y,w,h,0,over?1:0,11,true);return;}
+        var image=id>=6?NIGHT:ART;
         int sw=over?660:722,sh=sw*h/w;
-        int u=(id%2)*768+(768-sw)/2,v=id/2*512+(512-sh)/2+52;
+        int u=(id%2)*768+(768-sw)/2,v=(id>=6?0:id/2*512)+(512-sh)/2;
         for(int i=0;i<11;i++){
             int margin=11-Math.round((float)Math.sqrt(121-(10.5-i)*(10.5-i)));
             int cut=Math.round(margin*sw/(float)w);
             int a=sh*i/h;
-            tex(ART,x+margin,y+i,w-2*margin,1,u+cut,v+a,sw-2*cut,sh*(i+1)/h-a,1536,1024,PAPER);
+            tex(image,x+margin,y+i,w-2*margin,1,u+cut,v+a,sw-2*cut,sh*(i+1)/h-a,1536,1024,PAPER);
         }
-        tex(ART,x,y+11,w,h-22,u,v+sh*11/h,sw,sh*(h-22)/h,1536,1024,PAPER);
+        tex(image,x,y+11,w,h-11,u,v+sh*11/h,sw,sh*(h-11)/h,1536,1024,0xffffffff);
     }
     void image(int x,int y,int w,int h,double t,boolean drift){
         if(!LauncherLook.motion()){drift=false;t=0;}
@@ -220,22 +221,27 @@ final class StudioCanvas {
                     164,514,64,64,alpha<<24 | (i%2==0?0xffbec4:0xff9c78));
         }
     }
+    private static final Identifier TRIANGLE=texture("visual-triangle");
+    private void triangle(float ax,float ay,float bx,float by,float cx,float cy,int color){
+        float ux=bx-ax,uy=by-ay,vx=cx-ax,vy=cy-ay;
+        float area=ux*vy-uy*vx;
+        if(Math.abs(area)<.20f)return;
+        Compat.hudPush(ctx);
+        try{
+            if(area>0)StudioBasis.set(ctx,ax,ay,ux,uy,vx,vy);
+            else StudioBasis.set(ctx,ax,ay,vx,vy,ux,uy);
+            tex(TRIANGLE,0,0,1,1,0,0,128,128,128,128,color);
+        }finally{Compat.hudPop(ctx);}
+    }
     // Project the same animated 3-D quads as the game onto the small preview plane.
     void motion(int id,float time,int x,int y,float scale,int color){
         StudioMotion.sample(id,time,color,scratch,(p,c)->{
-            float cx=0,cy=0,ax=0,ay=0,max=0;
             for(int j=0;j<12;j+=3){
-                int k=(j+6)%12;
-                float dx=p[k]-p[j], dy=(p[j+1]-p[k+1])+.31f*(p[k+2]-p[j+2]);
-                float len=dx*dx+dy*dy;
-                if(len>max){max=len;ax=dx;ay=dy;}
-                cx+=p[j];cy+=-p[j+1]+.31f*p[j+2];
+                p[j]=x+p[j]*scale;
+                p[j+1]=y+(-p[j+1]+.31f*p[j+2])*scale;
             }
-            if(max<.00001f)return;
-            int w=Math.max(2,Math.round((float)Math.sqrt(max)*scale));
-            int h=Math.max(2,Math.round(w*.28f));
-            spin(x+Math.round(cx*.25f*scale),y+Math.round(cy*.25f*scale),(float)Math.atan2(ay,ax),
-                -w/2,-h/2,w,h,64,384,64,64,c);
+            triangle(p[0],p[1],p[3],p[4],p[6],p[7],c);
+            triangle(p[0],p[1],p[6],p[7],p[9],p[10],c);
         });
     }
 }

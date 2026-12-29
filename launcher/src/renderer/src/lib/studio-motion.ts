@@ -19,10 +19,10 @@ async function readMotion(){
 
 export function parseMotion(data:ArrayBuffer){
   const view=new DataView(data)
-  if(view.getUint32(0)!==0x56465831 || view.getUint8(4)!==17)throw new Error('VFX1 header')
+  if(view.getUint32(0)!==0x56465831 || view.getUint8(4)!==25)throw new Error('VFX1 header')
   const clips:Clip[]=[]
   let offset=5
-  for(let id=1;id<=17;id++){
+  for(let id=1;id<=25;id++){
     const ticks=view.getUint8(offset++),count=view.getUint8(offset++)
     if(!ticks || ticks>60 || !count || count>180)throw new Error('VFX1 dimensions')
     clips[id]={offset,ticks,count}

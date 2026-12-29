@@ -9,7 +9,7 @@ const clamp=v=>Math.min(1,Math.max(0,v))
 const ease=t=>1-pow(1-t,3)
 const rnd=n=>Math.abs(sin(n*73.9+41.123)*4512.541%1)
 const path=fileURLToPath(new URL('../src/shared/art/visual-motion.bin',import.meta.url))
-const parts=[Buffer.from('VFX1'),Buffer.from([17])]
+const parts=[Buffer.from('VFX1'),Buffer.from([25])]
 let frame=[]
 function quad(a,b,c,d,rgb,opacity=1){
   frame.push([a,b,c,d,(rgb|Math.round(255*clamp(opacity))<<24)>>>0])
@@ -158,7 +158,140 @@ clip(19,t=>{
     star([r*cos(a),.06+.34*t,r*sin(a)],t,.062*(1-t*.71),i%2?0:white,1-t*t)
   }
 })
+// 18–25 extend VFX1 without reassigning the original motion IDs. All points
+// are in the camera-facing 3D reference frame, including the ribbon depth.
+const violet=0x9b6aff, cyan=0x35e8ff, amber=0xff7029, magenta=0xff49bb
+function strip(start,end,r1,r2,c,k) {
+  const x=end[0]-start[0],y=end[1]-start[1],d=Math.hypot(x,y)||1
+  const side=(p,r)=>[p[0]-r*y/d,p[1]+r*x/d,p[2]]
+  quad(side(start,r1),side(start,-r1),side(end,-r2),side(end,r2),c,k)
+}
+function ribbon(n,point,half,color,alpha) {
+  // Adjacent segments share edge vertices to avoid triangular cracks on turns.
+  let pair
+  for(let i=0;i<=n;i++){
+    const u=i/n,p=point(u),a=point(u-.002),b=point(u+.002),dx=b[0]-a[0],dy=b[1]-a[1]
+    const w=half(u)/(Math.hypot(dx,dy)||1)
+    const next=[[p[0]-dy*w,p[1]+dx*w,p[2]],[p[0]+dy*w,p[1]-dx*w,p[2]]]
+    if(pair)quad(pair[0],pair[1],next[1],next[0],color(u),alpha(u))
+    pair=next
+  }
+}
+function wake(n,t,at,color,r=1) {
+  for(let i=0;i<n;i++){
+    const a=tau*(i+rnd(i))/n,d=r*(.22+.78*rnd(i+10))*ease(t),p=spin(at,a,d,0,.32*rnd(i+1))
+    kite(p,a+tau/4,.023*(1-t),.13*(.24+rnd(i+2))*(1-t),i%4?color:white,(1-t*t))
+  }
+}
+// 18. Two delayed crescent cuts, each with a soft outer blade and a white core.
+clip(15,t=>{
+  for(const s of [-1,1]){
+    const v=clamp(1.2*t-(s===1?.2:0)),amp=Math.sin(Math.PI*v)**.52
+    const arc=u=>spin([0,0,.18],s*.71,(u*2.15-1.07)*(.48+v)+s*(ease(v)-.68)*.59,s*(.23-.9*(u-.5)**2),.34*Math.sin(Math.PI*u))
+    for(const [w,c,k] of [[.125,s===1?cyan:violet,.3],[.058,s===1?0:ice,.88],[.02,white,1]])
+      ribbon(13,arc,u=>w*amp*Math.sin(Math.PI*u),()=>c,()=>k*amp)
+  }
+  wake(18,t,[0,0,.4],ice,1.3)
+  star([0,0,.48],t, .3*(1-t)**3,white,1-t)
+})
+// 19. A glass iris opens in perspective, scattering crystal facets.
+clip(17,t=>{
+  const r=.14+.9*ease(t),a=t*1.7,f=1-t*t
+  for(let i=0;i<14;i++){
+    const phi=a+tau*i/14,v=r*(.68+.34*rnd(i))
+    const p=[Math.cos(phi)*v,Math.sin(phi)*v-.27*t*t,.4+.39*Math.cos(phi*3)]
+    shard(p,phi+1.55+t*(i%2?.8:-1.6),(.27-.18*t)*(.52+.74*rnd(2*i+6)),[0,cyan,magenta,ice][i%4],f)
+    if(i%2===0)star([p[0]*1.17,p[1]*1.17,p[2]+.06],phi,.085*(1-t),white,f)
+  }
+  ring([0,0,.16],r*.72,.02*f,0,f,3*t,6,false)
+  ring([0,0,.17],r*.65,.05*f,ice,.35*f,-2*t,4,false)
+})
+// 20. Rising ember plume, two twisting streams moving in and out of the plane.
+clip(18,t=>{
+  for(let s=0;s<2;s++){
+    const path=u=>{const a=u*3.4+5*t+s*Math.PI,r=(.62-.31*u)*ease(t)
+      return [cos(a)*r,-.43+(1.15+t*.3)*u+.27*t*t,.32+sin(a)*r*.58]}
+    for(const [r,c] of [[.104,amber],[.052,sun],[.016,white]])
+      ribbon(13,path,u=>r*Math.sin(Math.PI*u)*(1-t*.54),()=>c,u=>clamp(1.15-t)*clamp(1.3-u))
+  }
+  for(let j=0;j<12;j++)shard([(.6+rnd(j))*.54*sin(j*4+t),-.31+t*(.8+.91*rnd(j+1)),.27*rnd(j+2)],-.18+t*.5,.094*(1-t),j%2?coral:sun,1-t)
+})
+// 21. Eclipse. A dark center seals, then a broken corona ripples out.
+clip(36,t=>{
+  const f=clamp((1-t)*2.1),r=(.12+.62*ease(clamp(t*2.1)))*Math.sqrt(f)
+  for(let i=0;i<28;i++){
+    const a=tau*i/28,b=a+tau/28
+    quad([0,0,0],[r*cos(a),r*sin(a),0],[r*cos(b),r*sin(b),0],[0,0,0],0x10082d,.92*f)
+  }
+  ring([0,0,.02],r*.95,.17*f,violet,.43*f,0,1,false)
+  ring([0,0,.03],r,.036*f,white,f,0,1,false)
+  ring([0,0,.05],.2+1.5*ease(t),.037*f,0,.85*f,-t*1.7,6,false)
+  for(let j=0;j<10;j++){
+    const a=j*tau/10+1.15*t,dr=r+(.19+.25*rnd(j))*(.36+.7*Math.sin(Math.PI*t))
+    kite([dr*cos(a),dr*sin(a),.28+.22*cos(a*3)],a+tau/4,.043*f,(dr-r)*.88,j%2?0:ice,f)
+    star([r*cos(a),r*sin(a),.26],a,.099*(.2+.65*rnd(j))*f,j%2?white:ice,f)
+  }
+  star([r*cos(t*5),r*sin(t*5),.44],t,.28*f,sun,f)
+})
+// 22. Phoenix. Three tiers of individual feathers follow an articulated wing beat.
+clip(38,t=>{
+  const u=ease(clamp(t*3)),v=clamp((t-.52)/.48),f=1-v*v,flap=.55*Math.sin(t*7.5-.5)
+  for(const s of [-1,1]){
+    for(let i=0;i<15;i++){
+      const layer=Math.floor(i/5),k=(i%5)/4,reach=u*(1.55-.33*layer-.44*k)
+      const shoulder=[s*(.12+u*(.21+.07*layer)),.12+.24*u+.27*v-.08*layer,.23+.06*layer]
+      const tip=[s*(.05+reach+v*.49),(.13+1.18*u+flap-.99*k-.35*layer)*(.55+.45*u)+.56*v,.06+.57*k+.17*layer]
+      const axis=tip.map((x,j)=>x-shoulder[j])
+      const at=(d,h)=>[shoulder[0]+d*axis[0]-s*h*axis[1],shoulder[1]+d*axis[1]+h*s*axis[0],shoulder[2]+d*axis[2]]
+      const w=(.08+.042*layer)*f
+      quad(shoulder,at(.43,w),tip,at(.66,0),[coral,amber,sun][layer],f)
+      quad(shoulder,at(.66,0),tip,at(.5,-w*.75),[amber,sun,white][layer],f)
+      quad(at(.1,0),at(.48,w*.22),tip,at(.64,-w*.15),white,.76*f)
+    }
+    for(let i=0;i<6;i++)kite([s*(.06+i*.058)*u,-.28+i*.1+.5*v,.4],-s*.46,.058*f,(.67-i*.076)*f,i%2?amber:sun,f)
+  }
+  kite([0,.17+.5*v,.44],0,.2*f,.61*f,sun,f)
+  star([0,.16+.5*v,.48],0,.22*f,white,f)
+  wake(20,t,[0,.15,.23],sun,1.93)
+})
+// 23. Starfall sword, ground impact and a split ring of icy debris.
+clip(34,t=>{
+  const fall=clamp(t/.31),impact=clamp((t-.31)/.69),f=clamp((1-t)*3)
+  const h=1.6*(1-fall*fall)-.77,tip=[0,h,.28]
+  const at=(x,y)=>[x,h+y,.28]
+  for(const s of [-1,1]){
+    quad(tip,at(.19*s,.33),at(.115*s,1.48),at(0,1.56),s<0?cyan:0,f)
+    strip(at(.152*s,.31),at(.118*s,1.48),.016,.031,white,f)
+    strip(at(0,1.35),at(.49*s,1.58),.095,.019,sun,f)
+    strip(at(.31*s,.14),at(.51*s,1.24),.03,.01,ice,(1-impact)*.65)
+  }
+  strip(tip,at(0,1.86),.018,.06,white,f)
+  star(at(0,1.43),0,.18*f,0,f)
+  const r=.14+1.48*ease(impact)
+  ring([0,-.8,0],r,.12*f,0,impact>0?f:0)
+  ring([0,-.79,0],r*.84,.055*f,ice,impact>0?f:0,t,3)
+  for(let i=0;i<20;i++){
+    const a=tau*i/20,up=Math.sin(impact*Math.PI),k=r*(.57+.56*rnd(i))
+    const p=[cos(a)*k,-.8+up*(.44+1.47*rnd(i+31)),sin(a)*k*.65]
+    shard(p,-cos(a)*.44-t*.25,up*.21,i%2?ice:0,up)
+    star([p[0]*.91,p[1]+.33*up,p[2]],a,.069*up,white,up)
+  }
+})
+// 24–25. Trails are intentionally much cheaper than the one-shot effects.
+clip(16,t=>{
+  for(let s of [-1,1]) {
+    const a=t*3.5+s*1.57,p=[.18*sin(a),.04+t*.61,.18*cos(a)]
+    kite(p,.54*s,.052*(1-t),.21*(1-t),s===1?0:ice,.94*(1-t*t))
+    star(p,a,.045*(1-t),white,1-t)
+  }
+})
+clip(14,t=>{
+  for(let i=0;i<6;i++){
+    const r=.12+.22*t,p=[r*cos(i),t*(.26+.54*rnd(i)),r*sin(i)]
+    kite(p,sin(t*4+i)*.51,.045*(1-t),(.07+.07*rnd(i+1))*(1-t),i%3?[sun,amber][i%2]:coral,1-t*t)
+  }
+})
 const data=Buffer.concat(parts)
 if(process.argv.includes('--check'))assert(data.equals(readFileSync(path)),'Rebuild the shared motion library')
 else writeFileSync(path,data)
-console.log('17 original motion clips, '+data.length+' bytes')
+console.log('25 original motion clips, '+data.length+' bytes')

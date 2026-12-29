@@ -54,8 +54,8 @@ function fixture(t) {
   return {api,tools,p,profile,prefs,mods,jar,versions,bytes}
 }
 
-test('all six sections have matching translations, ranges, controls and presets',()=>{
-  assert.equal(catalog.length,6)
+test('all nine sections have matching translations, ranges, controls and presets',()=>{
+  assert.equal(catalog.length,9)
   const cols=new Set()
   const check=values=>assert.ok(values.length===3&&values.every(v=>v.trim().length))
   for(const [i,page] of catalog.entries()){
@@ -86,11 +86,98 @@ test('all six sections have matching translations, ranges, controls and presets'
     }
     assert.deepEqual(page.presets.at(-1).values,page.items.map(i=>i.initial))
   }
-  assert.equal(cols.size,30)
+  assert.equal(cols.size,48)
   const hud=schema.withPreset({...schema.toolDefaults,swordAngle:45,studioKill:2},'combat')
   assert.equal(hud.swordAngle,45)
   assert.equal(hud.studioKill,2)
   assert.deepEqual(schema.switches.map(k=>hud[k]),schema.presets.combat)
+})
+
+test('both overlays share all 54 controls, keyboard search and stable favourites',()=>{
+  const modules=catalog[0].modules
+  // The bit index is persisted across versions. Append new entries instead of rearranging old ones.
+  const keys=modules.map(m=>m.page?catalog[m.page].items[m.slots[0]].key:schema.switches[m.slots[0]])
+  assert.deepEqual(keys.slice(0,29),['studioHat','worldGrade','swordSwing','studioHit','studioTrail','studioKill','studioOrbit','studioSteps','worldAura','motionEcho','nearMode','worldHotbar','fps','cps','keystrokes','coords','crosshair','studioMarker','worldStatus','focusCompass','zoom','focusBase','focusIndicator','motionMenu','studioHitSound','studioKillSound','navTracker','navBoundary','navDeath'])
+  assert.ok(keys.length<=31)
+  const used=new Set()
+  for(const m of modules){
+    assert.ok(m.tab>=0&&m.tab<4)
+    for(const text of [m.name,m.hint])assert.ok(text.length===3&&text.every(s=>s.trim()))
+    assert.equal(new Set(m.slots).size,m.slots.length)
+    for(const index of m.slots){
+      assert.ok(index>=0&&index<6);used.add(m.page*6+index)
+    }
+    if(m.page&&m.on){
+      const o=catalog[m.page].items[m.slots[0]]
+      assert.ok(o.min===0&&m.on<=o.max&&o.labels.length)
+    }
+  }
+  assert.equal(used.size,54)
+  assert.ok(modules.find(m=>m.tags.includes('better near')).name.includes('Nähe'))
+})
+
+test('old settings keep their meaning and both games round-trip the new controls without adding a mod',t=>{
+  for(const kind of ['java','horizon']){
+    const {tools,p,profile,prefs,mods}=fixture(t)
+    const native=kind==='horizon'
+    if(native)Object.assign(p,{engine:kind,mcVersion:'26.3'})
+    const file=native?path.join(profile,'horizon','visual-tools.json'):prefs
+    write(file,{studioKill:3,studioTrail:4,miniMe:true,studioStars:524321,studioSize:2,other:{value:42}})
+    const initial=tools.gameTools(p.id).settings
+    assert.deepEqual([initial.nearMode,initial.motionEcho,initial.studioKill,initial.studioTrail],[0,0,3,4])
+    const selected={...initial}
+    for(const i of [1,3,6,7,8]) {
+      const section=catalog[i]
+      section.items.forEach(({key},index)=>{selected[key]=section.presets[0].values[index]})
+    }
+    const saved=tools.saveGameTools(p.id,selected)
+    const stored=read(file)
+    for(const item of catalog.slice(1).flatMap(page=>page.items)) {
+      assert.equal(saved[item.key],selected[item.key],item.key)
+      assert.equal(stored[item.key],selected[item.key],item.key)
+    }
+    assert.equal(stored.other.value,42)
+    assert.deepEqual([stored.studioStars,stored.studioSize],[524321,2])
+    assert.equal(stored.miniMe,true)
+    assert.equal(fs.existsSync(mods),false)
+    assert.deepEqual(tools.gameTools(p.id).settings,saved)
+  }
+})
+
+test('all 25 shared motion clips interpolate valid colored quads and IDs 1–17 stay byte-compatible',async()=>{
+  const bytes=fs.readFileSync(path.resolve(__dirname,'../src/shared/art/visual-motion.bin'))
+  const assets=load('renderer/src/lib/studio-motion',{'../../../shared/art/visual-motion.bin?url':'data:application/octet-stream;base64,'+bytes.toString('base64')})
+  const data=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)
+  const { clips }=assets.parseMotion(data)
+  assert.equal(clips.length,26)
+  assert.equal(sha(bytes.subarray(5,clips[18].offset-2)), '2b0c5ed67d88416a643a5e6acc21e424f63d094bf920496d5ced4c87b9fab38e')
+  assert.throws(()=>assets.parseMotion(data.slice(0,-1)),/VFX1/)
+  const bad=data.slice(0);new Uint8Array(bad)[4]=17
+  assert.throws(()=>assets.parseMotion(bad),/header/)
+  const motion=await assets.makeMotion()
+  const geo=motion.mesh.geometry
+  try {
+    for(let i=1;i<=25;++i){
+      let visible=0
+      for(let frame=.5;frame<motion.duration(i);frame++){
+        motion.draw(i,frame,0x88ccff,.2,.3,.4,1.25)
+        motion.finish()
+        const count=geo.drawRange.count
+        assert.ok(count%6===0&&count<=clips[i].count*6)
+        if(count>0)visible++
+        for(const name of ['position','color']){
+          const a=geo.attributes[name]
+          const used=a.array.subarray(0,count/6*4*a.itemSize)
+          assert.ok(used.every(Number.isFinite))
+          if(name==='color')assert.ok(used.every(x=>x>=0&&x<=1))
+        }
+      }
+      assert.ok(visible>0,'empty effect #'+i)
+      motion.draw(i,motion.duration(i),0,0,0,0,1)
+      motion.finish()
+      assert.equal(geo.drawRange.count,0)
+    }
+  }finally{motion.dispose()}
 })
 
 test('IPv4, IPv6, unicode DNS, LAN names, ports and hostile addresses',()=>{

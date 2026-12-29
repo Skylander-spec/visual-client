@@ -21,7 +21,8 @@ final class StudioPreview {
         int x=632,y=152,w=344,h=230;
         b.ctx.enableScissor(x,y,x+w,y+h);
         try{
-            if(page==0 || page==1)b.image(x,y,w,h,time,true);
+            if(page==0 || page==1)b.image(x,y,w,h,time,StudioMotionView.active());
+            else if(page==3)StudioMotionView.scene(b,2,x,y,w,h);
             else b.tex(ART,x,y,w,h,(page%2)*768+6,512+6,756,500,1536,1024,0xff746983);
             b.rect(x,y,w,h,page==0?0x33090714:page==1?0x50090714:0xaa0e0e1e);
             b.face(x,y+h-96,w,96,208,384,64,64,0xa5080712);
@@ -35,13 +36,13 @@ final class StudioPreview {
                         elapsed=time%2.1;
                         kill=c.studioKill!=0&&(c.studioHit==0||(int)(time/2.1)%2==0);
                     }
-                    int id=kill?c.studioKill:c.studioHit;
-                    if(kill&&id>0)id+=3;
+                    int id=StudioMotion.impact(kill?c.studioKill:c.studioHit,kill);
                     if(id!=0){
                         float f=(float)(elapsed*20);
                         int life=StudioMotion.duration(id);
+                        if(!StudioMotionView.active()&&time-start>2.35)f=life*.32f;
                         if(f<life)b.light(803,268,124,(Math.round(86*(1-f/life))<<24)|(rgb&0xffffff));
-                        b.motion(id,f,803,id==5?302:268,62,rgb);
+                        b.motion(id,f,803,id==5?302:268,(id>=21?48:62)*c.motionScale/100f,rgb);
                     }else b.center(ui("none"),804,270,18,PAPER);
                     if(c.studioMarker!=0 && elapsed<.38)
                         b.icon(c.studioMarker==3?12:31,783,249,42,Math.round((float)(255*(1-elapsed/.38)))<<24 | 0xffffff);
@@ -107,7 +108,7 @@ final class StudioPreview {
         int x=804+(int)(Math.sin(t*1.5)*5),y=342-Math.round(27*jump);
         b.face(740,331,128,25,64,384,64,64,0x6a090819);
         if(c.studioTrail>0)for(int i=0;i<4*c.studioTrailSize;i++){
-            int id=6+c.studioTrail;
+            int id=StudioMotion.trail(c.studioTrail);
             b.motion(id,(float)((t*20+i*3)%StudioMotion.duration(id)),x-27-i*10,y-i*3,88,tint);
         }
         if(c.studioSteps>0) {

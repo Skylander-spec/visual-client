@@ -2,6 +2,8 @@ package dev.visual.fabric;
 
 import dev.visual.fabric.ui.LauncherLook;
 import dev.visual.fabric.ui.StudioWidgets;
+import dev.visual.fabric.ui.StudioNear;
+import dev.visual.fabric.ui.StudioWorldView;
 
 import dev.visual.fabric.ui.VText;
 import net.minecraft.client.MinecraftClient;
@@ -102,6 +104,27 @@ public final class HudOverlay {
             ctx.drawText(mc.textRenderer, time, x0 + 22, y + 5, TEXT, true);
             y += 22;
         }
+        StudioNear.reserve(x0,y0,62,y-y0);
+    }
+
+    /** Make room for the timer and status icons before laying out the default counters.
+     * User-positioned widgets keep their exact saved position. */
+    private static int topInset(MinecraftClient mc){
+        int demo=mc.isDemo()?17:0;
+        if(mc.player==null||mc.player.getStatusEffects().isEmpty())return demo;
+        int icons=0;
+        for(var effect:mc.player.getStatusEffects()){
+            if(!effect.shouldShowIcon())continue;
+            if(!effect.getEffectType().value().isBeneficial()){icons=50;break;}
+            icons=25;
+        }
+        return demo+icons;
+    }
+
+    private static int[] rightColumn(String key,int w,int h,int inset){
+        int[] p=HudElements.pos(key,w,h);
+        if(inset>0&&!VConfig.get().hudPos.containsKey(key))p[1]=Math.min(p[1]+inset,h-18);
+        return p;
     }
 
     public static void render(DrawContext ctx) {
@@ -111,26 +134,31 @@ public final class HudOverlay {
         int w = ctx.getScaledWindowWidth();
         int h = ctx.getScaledWindowHeight();
 
+        int inset=topInset(mc);
+        StudioNear.beginHud();
+        StudioWorldView.hud(ctx,mc,c.worldStatus==2?ping(mc):-1);
+        if(inset>0)StudioNear.reserve(w-160,0,160,inset);
         if (c.fps) {
-            int[] p = HudElements.pos("fps", w, h);
+            int[] p = rightColumn("fps", w, h, inset);
             infoLine(ctx, mc, mc.getCurrentFps() + " fps", p[0], p[1]);
         }
         if (c.cps) {
-            int[] p = HudElements.pos("cps", w, h);
+            int[] p = rightColumn("cps", w, h, inset);
             infoLine(ctx, mc, ClickTracker.left() + " | " + ClickTracker.right() + " cps", p[0], p[1]);
         }
         if (c.combatTimer && CombatTimer.imKampf()) {
             int[] p = HudElements.pos("combat", w, h);
+            StudioNear.reserve(p[0],p[1],74,22);
             kampfAnzeige(ctx, mc, p[0], p[1]);
         }
         if (c.coords) {
-            int[] p = HudElements.pos("coords", w, h);
+            int[] p = rightColumn("coords", w, h, inset);
             String text = String.format("%.0f %.0f %.0f  %s",
                     mc.player.getX(), mc.player.getY(), mc.player.getZ(), facing(mc.player.getYaw()));
             infoLine(ctx, mc, text, p[0], p[1]);
         }
         if (c.ping) {
-            int[] p = HudElements.pos("ping", w, h);
+            int[] p = rightColumn("ping", w, h, inset);
             infoLine(ctx, mc, ping(mc) + " ms", p[0], p[1]);
         }
         if (c.keystrokes) {
@@ -150,7 +178,7 @@ public final class HudOverlay {
             drawPotions(ctx, mc, p[0], p[1]);
         }
         if (c.scoreboardClean) {
-            int[] p = HudElements.pos("scoreboard", w, h);
+            int[] p = rightColumn("scoreboard", w, h, inset);
             drawScoreboard(ctx, mc, p[0], p[1]);
         }
         if (c.watermark) {
@@ -158,7 +186,7 @@ public final class HudOverlay {
             drawWatermark(ctx, mc, p[0], p[1]);
         }
         if (c.clock) {
-            int[] p = HudElements.pos("clock", w, h);
+            int[] p = rightColumn("clock", w, h, inset);
             infoLine(ctx, mc, java.time.LocalTime.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), p[0], p[1]);
         }
@@ -167,7 +195,7 @@ public final class HudOverlay {
             drawCompass(ctx, mc, p[0], p[1]);
         }
         if (c.targetHud) {
-            int[] p = HudElements.pos("target", w, h);
+            int[] p = rightColumn("target", w, h, inset);
             drawTargetHud(ctx, mc, p[0], p[1]);
         }
         if (c.itemCounter) {
@@ -176,6 +204,7 @@ public final class HudOverlay {
         }
         CombatOverlay.render(ctx, mc);
         dev.visual.fabric.ui.StudioNavDraw.hud(ctx,w,h);
+        StudioNear.hud(ctx,w,h);
         StudioEffects.render(ctx, w, h);
     }
 
@@ -238,6 +267,7 @@ public final class HudOverlay {
         float heading = mc.player == null ? 0 : MathHelper.wrapDegrees(mc.player.getYaw() + 180);
         int w = HudElements.COMPASS_WIDTH;
         int h = HudElements.COMPASS_HEIGHT;
+        StudioNear.reserve(x,y,w,h);
         int center = x + w / 2;
         int first = (int) Math.ceil((heading - 60) / 15) * 15;
         StudioWidgets.hudPanel(ctx,x,y,w,h,PANEL);
@@ -297,6 +327,7 @@ public final class HudOverlay {
         String b = "CLIENT";
         int wa = mc.textRenderer.getWidth(a);
         int total = wa + mc.textRenderer.getWidth(b) + 12;
+        StudioNear.reserve(x,y,total,15);
         StudioWidgets.hudPanel(ctx,x,y,total,15,PANEL);
         ctx.fill(x, y, x + 1, y + 15, accent());
         ctx.drawText(mc.textRenderer, a, x + 5, y + 4, TEXT, false);
@@ -317,6 +348,7 @@ public final class HudOverlay {
         PlayerEntity t = lastTarget;
         int w = 118;
         int h = 40;
+        StudioNear.reserve(x,y,w,h);
         StudioWidgets.hudPanel(ctx,x,y,w,h,PANEL);
         ctx.fill(x, y, x + 1, y + h, accent());
 
@@ -362,6 +394,7 @@ public final class HudOverlay {
             ctx.drawText(mc.textRenderer, String.valueOf(count), x + 24, row + 5, TEXT, false);
             drawn++;
         }
+        StudioNear.reserve(x,y,52,drawn*20);
     }
 
     /**
@@ -388,6 +421,7 @@ public final class HudOverlay {
         for (String l : lines) width = Math.max(width, mc.textRenderer.getWidth(l));
         width += 10;
         int height = 14 + lines.size() * 10 + 4;
+        StudioNear.reserve(x,y,width,height);
 
         ctx.fill(x, y, x + width, y + height, 0x66000000);
         ctx.fill(x, y, x + width, y + 12, 0x88000000);
@@ -422,6 +456,7 @@ public final class HudOverlay {
             if (!stack.isEmpty()) shown.add(stack);
         }
         if (shown.isEmpty()) return;
+        StudioNear.reserve(ox,oy,shown.size()*20,22);
         int step = 20;
         int x = ox;
         int y = oy;
@@ -439,6 +474,7 @@ public final class HudOverlay {
 
     private static void infoLine(DrawContext ctx, MinecraftClient mc, String text, int x, int y) {
         int w = mc.textRenderer.getWidth(text) + 8;
+        StudioNear.reserve(x,y,w,14);
         StudioWidgets.hudPanel(ctx,x,y,w,14,PANEL);
         ctx.fill(x, y, x + 1, y + 14, accent());
         ctx.drawText(mc.textRenderer, text, x + 4, y + 3, TEXT, false);
@@ -453,6 +489,7 @@ public final class HudOverlay {
     }
 
     private static void drawKeystrokes(DrawContext ctx, MinecraftClient mc, int x, int y) {
+        StudioNear.reserve(x,y,64,72);
         int s = 20, gap = 2;
         key(ctx, mc, x + s + gap, y, s, s, "W", mc.options.forwardKey.isPressed());
         key(ctx, mc, x, y + s + gap, s, s, "A", mc.options.leftKey.isPressed());
@@ -478,6 +515,7 @@ public final class HudOverlay {
         if (mc.world == null) return;
         VConfig cfg = VConfig.get();
         int r = Math.max(24, cfg.radarSize);
+        StudioNear.reserve(ox,oy,2*r,2*r);
         int cx = ox + r;
         int cy = oy + r;
         // Hintergrund + Rahmen

@@ -1,7 +1,7 @@
-name: Build Visual Client desktop installers
+name: Build Visual Client 1.10.10 desktop installers
 on:
   push:
-    branches: [codex/visual-multiplayer-1.10.9]
+    branches: [codex/visual-nightfall-1.10.10]
     paths: ['launcher/**', 'fabricmod/**', 'rust-engine/**']
 permissions:
   contents: read
@@ -37,6 +37,8 @@ jobs:
           set -eu
           javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/NavigationData.java tools/NavigationCheck.java
           java -cp "$RUNNER_TEMP/nav" NavigationCheck
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/ui/NearLayout.java tools/NearLayoutCheck.java
+          java -cp "$RUNNER_TEMP/nav" dev.visual.fabric.ui.NearLayoutCheck
           for v in $VERSIONS; do
             gradle --daemon --console=plain --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process "-PmcVer=1.21.$v" remapJar
           done
@@ -116,6 +118,8 @@ jobs:
           test -s build/rust/visual-exporters.zip
           build/rust/visual-client --help >/dev/null
       - run: node --test scripts/test-friends.cjs
+        env:
+          VISUAL_FRIEND_NETWORK_TEST: ${{ matrix.platform == 'linux' && '1' || '0' }}
       - run: npx --no-install electron-vite build
       - name: Package application and create disk image
         if: matrix.platform == 'darwin'
@@ -202,7 +206,8 @@ jobs:
           path: fabricmod/build/libs
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs
+      - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs scripts/test-game-tools.cjs
+      - run: node scripts/bake-visual-motion.mjs --check
       - run: node scripts/stage-visual-runtime.cjs
       - run: npm run build:rust
       - run: npm run build

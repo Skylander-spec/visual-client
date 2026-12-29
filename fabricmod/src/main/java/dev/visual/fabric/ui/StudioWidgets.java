@@ -245,7 +245,7 @@ public final class StudioWidgets {
     // Draw only the chrome. The game's item, health and attack-indicator passes
     // are untouched, so slot positions and visible state cannot drift apart.
     public static boolean hotbar(DrawContext ctx,Identifier id,int x,int y,int w,int h) {
-        if(!LauncherLook.enabled() || w<=0 || h<=0 || !id.getNamespace().equals("minecraft"))return false;
+        if(w<=0 || h<=0 || !id.getNamespace().equals("minecraft"))return false;
         String p=id.getPath();
         int type=switch(p){
             case "hud/hotbar" -> 1;
@@ -256,10 +256,13 @@ public final class StudioWidgets {
             default -> 0;
         };
         if(type==0)return false;
+        int worldBar=VConfig.get().worldHotbar;
+        if(!LauncherLook.enabled()&&(worldBar==0||type>3))return false;
         int width=3*w,height=3*h;
         var b=begin(ctx,x,y);
         try{
-            if(type<=2){
+            if(type<=3 && worldBar>0)StudioWorldView.slot(b,type,x,width,height,worldBar);
+            else if(type<=2){
                 b.round(0,0,width,height,12,0x65d7d7ff);
                 b.round(2,2,width-4,height-4,10,0xf2101018);
                 if(type==1)for(int i=0;i<9;i++)b.round(6+60*i,6,54,54,8,0x1affffff);

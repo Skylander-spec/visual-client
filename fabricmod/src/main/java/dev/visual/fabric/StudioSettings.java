@@ -24,7 +24,8 @@ public final class StudioSettings {
         }
     }
     public record Preset(String[] name, int[] values) {}
-    public record Page(String[] title, String[] description, Item[] items, Preset[] presets) {}
+    public record Module(int tab,int page,int[] slots,int on,String[] name,String[] hint,String tags) {}
+    public record Page(String[] title, String[] description, Item[] items, Preset[] presets, Module[] modules) {}
     public static final Page[] PAGES = load();
     private static Page[] load() {
         try (var stream = new InputStreamReader(Objects.requireNonNull(StudioSettings.class
@@ -71,6 +72,24 @@ public final class StudioSettings {
             case "navDeath" -> c.navDeath;
             case "navBoundary" -> c.navBoundary;
             case "navSpan" -> c.navSpan;
+            case "nearMode" -> c.nearMode;
+            case "nearRadius" -> c.nearRadius;
+            case "nearLimit" -> c.nearLimit;
+            case "nearCorner" -> c.nearCorner;
+            case "nearDetail" -> c.nearDetail;
+            case "nearFilter" -> c.nearFilter;
+            case "motionMenu" -> c.motionMenu;
+            case "motionSpeed" -> c.motionSpeed;
+            case "motionColor" -> c.motionColor;
+            case "motionGlow" -> c.motionGlow;
+            case "motionScale" -> c.motionScale;
+            case "motionEcho" -> c.motionEcho;
+            case "worldGrade" -> c.worldGrade;
+            case "worldStrength" -> c.worldStrength;
+            case "worldAura" -> c.worldAura;
+            case "worldHotbar" -> c.worldHotbar;
+            case "worldGlide" -> c.worldGlide;
+            case "worldStatus" -> c.worldStatus;
             default -> item.initial;
         };
     }
@@ -107,6 +126,24 @@ public final class StudioSettings {
             case "navDeath" -> c.navDeath = value;
             case "navBoundary" -> c.navBoundary = value;
             case "navSpan" -> c.navSpan = value;
+            case "nearMode" -> c.nearMode = value;
+            case "nearRadius" -> c.nearRadius = value;
+            case "nearLimit" -> c.nearLimit = value;
+            case "nearCorner" -> c.nearCorner = value;
+            case "nearDetail" -> c.nearDetail = value;
+            case "nearFilter" -> c.nearFilter = value;
+            case "motionMenu" -> c.motionMenu = value;
+            case "motionSpeed" -> c.motionSpeed = value;
+            case "motionColor" -> c.motionColor = value;
+            case "motionGlow" -> c.motionGlow = value;
+            case "motionScale" -> c.motionScale = value;
+            case "motionEcho" -> c.motionEcho = value;
+            case "worldGrade" -> c.worldGrade = value;
+            case "worldStrength" -> c.worldStrength = value;
+            case "worldAura" -> c.worldAura = value;
+            case "worldHotbar" -> c.worldHotbar = value;
+            case "worldGlide" -> c.worldGlide = value;
+            case "worldStatus" -> c.worldStatus = value;
         }
     }
     static void sanitize(VConfig c) {

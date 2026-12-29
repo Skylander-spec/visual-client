@@ -95,6 +95,7 @@ public class VisualsFabric implements ClientModInitializer {
             VisualsExtras.tick(client);
             dev.visual.fabric.ui.StudioNavigation.tick(client);
             StudioEffects.tick(client);
+            dev.visual.fabric.ui.StudioNear.tick(client);
             applyFullbright(client);
         });
     }
@@ -106,6 +107,11 @@ public class VisualsFabric implements ClientModInitializer {
         if (client == null || client.getWindow() == null || window != client.getWindow().getHandle()) return false;
         if (client.currentScreen instanceof dev.visual.fabric.ui.WelcomeScreen intro) return intro.hotkey(key);
         if (client.currentScreen instanceof dev.visual.fabric.ui.VisualTitleScreen main && main.hotkey(key)) return true;
+        // Remapped menu shortcuts must also be ordinary text in the search box.
+        if (key != org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT
+                && client.currentScreen instanceof VisualQuickMenu menu && menu.searchFocused()) {
+            return menu.hotkey(key);
+        }
         var bound = KeyBindingHelper.getBoundKeyOf(MENU_KEY);
         boolean mapped = bound.getCode() >= 0 && switch (bound.getCategory()) {
             case KEYSYM -> key == bound.getCode();

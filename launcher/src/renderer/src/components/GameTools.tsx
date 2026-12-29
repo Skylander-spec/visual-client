@@ -7,6 +7,8 @@ import { useLang, useT } from '../lib/i18n'
 import Icon from './LauncherIcon'
 import Modal from './Modal'
 import StudioPreview from './StudioPreview'
+import NearPreview from './NearPreview'
+import WorldPreview from './WorldPreview'
 import UtilityPreview from './UtilityPreview'
 
 const icons = { fps:'wave', cps:'mouse', keystrokes:'keyboard', coords:'compass', zoom:'search', crosshair:'crosshair' } as const
@@ -111,7 +113,7 @@ export default function GameTools({profile,onClose}:{profile:Profile;onClose:()=
     </>}>
     {!panel||!s ? error?<button className="btn" onClick={()=>setReload(reload+1)}><Icon name="refresh"/>{t('engine.refreshMods')}</button>:<p>{t('common.loading')}</p>:
     blocked ? <div className="tools-compatibility"><Icon name="keyboard" size={36}/><p>{t('tools.'+support)}</p></div> :
-    <div className="studio-shell">
+    <div className="studio-shell" data-motion={s.motionMenu!==0}>
     <div className="studio-pages" role="group" aria-label={t('tools.sections')}>
       {studioPages.map((group,i)=><button key={i} aria-pressed={i===page} onClick={()=>setPage(i)} title={group.description[locale]}>
         <span className={'studio-art cell-'+i}/><b>{group.title[locale]}</b>
@@ -119,7 +121,7 @@ export default function GameTools({profile,onClose}:{profile:Profile;onClose:()=
     </div>
     <div className="tool-columns" key={page}>
       <div className="tool-left">
-        {page===0?<Preview settings={s}/>:page>=4?<UtilityPreview s={s} page={page} locale={locale}/>:<StudioPreview page={page} s={s}/>}
+        {page===0?<Preview settings={s}/>:page===8?<WorldPreview s={s} locale={locale}/>:page===6?<NearPreview s={s} locale={locale} change={change}/>:page===4||page===5?<UtilityPreview s={s} page={page} locale={locale}/>:<StudioPreview page={page} s={s}/>}
         <div className="tools-key">
           <kbd>{t('tools.key')}</kbd>
           <span>{t('tools.menu')}</span>

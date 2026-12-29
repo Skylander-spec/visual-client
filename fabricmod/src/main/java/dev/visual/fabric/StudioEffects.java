@@ -24,7 +24,8 @@ public final class StudioEffects {
     private static final class Burst {
         final Vec3d at;
         final int kind;
-        int age;
+        float age;
+        boolean preview;
         Burst(Vec3d at, int kind) {this.at=at; this.kind=kind;}
     }
     private static Object world;
@@ -48,7 +49,7 @@ public final class StudioEffects {
         checkWorld(mc);
         if (mc.world == null || mc.player == null || victim == mc.player.getId()) return;
         VConfig c = VConfig.get();
-        if (hits.isEmpty() && !c.hitParticles && (c.studioHit | c.studioKill | c.studioHitSound | c.studioKillSound | c.studioMarker)==0) return;
+        if (hits.isEmpty() && !c.hitParticles && (c.studioHit | c.studioKill | c.studioHitSound | c.studioKillSound | c.studioMarker | c.motionEcho)==0) return;
         Entity entity = mc.world.getEntityById(victim);
         if (!(entity instanceof LivingEntity)) return;
         hits.remove(entity.getUuid());
@@ -75,7 +76,14 @@ public final class StudioEffects {
 
     public static void preview(boolean kill) {
         var p = MinecraftClient.getInstance().player;
-        if (p != null) feedback(p.getEyePos().add(p.getRotationVec(1f).multiply(3.2)).add(0,kill&&VConfig.get().studioKill==2?-.60:-.08,0),kill);
+        if(p==null)return;
+        bursts.removeIf(b->b.preview);
+        var cfg=VConfig.get();
+        int choice=kill?cfg.studioKill:cfg.studioHit;
+        if(choice==0)choice=kill?5:4; // Audition a sample without enabling the setting.
+        double range=choice>=4?4.65:3.2;
+        feedback(p.getEyePos().add(p.getRotationVec(1f).multiply(range)).add(0,kill&&choice==2?-.60:-.08,0),kill,choice);
+        if(!bursts.isEmpty())bursts.getLast().preview=true;
     }
 
     private static void queue(Vec3d at,int kind) {
@@ -83,19 +91,20 @@ public final class StudioEffects {
         // Fast movement never evicts an active hit or kill animation.
         if (bursts.size()>=48) {
             int disposable=0;
-            while(disposable<bursts.size() && bursts.get(disposable).kind<=6)disposable++;
-            if(disposable==bursts.size() && kind>6) return;
+            while(disposable<bursts.size() && StudioMotion.combat(bursts.get(disposable).kind))disposable++;
+            if(disposable==bursts.size() && !StudioMotion.combat(kind)) return;
             bursts.remove(disposable==bursts.size()?0:disposable);
         }
         bursts.add(new Burst(at,kind));
     }
 
-    private static void feedback(Vec3d at,boolean kill) {
+    private static void feedback(Vec3d at,boolean kill) {feedback(at,kill,0);}
+    private static void feedback(Vec3d at,boolean kill,int sample) {
         VConfig c=VConfig.get();
-        if (c.studioMarker!=0) {markerStart=System.nanoTime(); killMarker=kill;}
+        if (c.studioMarker!=0||(c.motionEcho&(kill?2:1))!=0) {markerStart=System.nanoTime(); killMarker=kill;}
         sound(kill?c.studioKillSound:c.studioHitSound);
         int hit=c.studioHit==0 && c.hitParticles ? 1:c.studioHit;
-        queue(at,kill?(c.studioKill==0?0:c.studioKill+3):hit);
+        queue(at,StudioMotion.impact(sample!=0?sample:kill?c.studioKill:hit,kill));
     }
 
     public static void tick(MinecraftClient mc) {
@@ -103,9 +112,10 @@ public final class StudioEffects {
         if(mc.player==null || mc.world==null || mc.isPaused())return;
         ticks++;
         if(!hits.isEmpty() && ticks%20==0) hits.values().removeIf(hit -> ticks-hit.when>20);
+        float speed=VConfig.get().motionSpeed*.01f;
         for(int i=bursts.size()-1;i>=0;i--){
             Burst b=bursts.get(i);
-            if(++b.age>=StudioMotion.duration(b.kind))bursts.remove(i);
+            if((b.age+=speed)>=StudioMotion.duration(b.kind))bursts.remove(i);
         }
         VConfig c=VConfig.get();
         if (c.studioTrail==0 && c.studioSteps==0) {last=null;return;}
@@ -119,8 +129,8 @@ public final class StudioEffects {
             if (d2>.0004 && d2<9 && Math.abs(dy)<2) {
                 if(c.studioTrail!=0 && (c.studioTrailSize>1 || ticks%2==0)) {
                     double side=(ticks%2==0?.106:-.106)/Math.sqrt(d2);
-                    queue(last.add(dz*side,.10,-dx*side),6+c.studioTrail);
-                    if(c.studioTrailSize==3)queue(last.add(dx*.5-dz*side,.16,dz*.5+dx*side),6+c.studioTrail);
+                    queue(last.add(dz*side,.10,-dx*side),StudioMotion.trail(c.studioTrail));
+                    if(c.studioTrailSize==3)queue(last.add(dx*.5-dz*side,.16,dz*.5+dx*side),StudioMotion.trail(c.studioTrail));
                 }
                 if (p.isOnGround() && ticks%6==0 && c.studioSteps>0 && c.studioSteps<4)
                     queue(last.add(0,.027,0),13+c.studioSteps);
@@ -145,29 +155,32 @@ public final class StudioEffects {
         float cos=(float)Math.cos(angle), sin=(float)Math.sin(angle);
         for (Burst b:bursts) {
             if(eye.squaredDistanceTo(b.at)>64*64)continue;
-            draw(b.at.subtract(eye),b.kind,b.age+delta,rgb,cos,sin,entry,target);
+            draw(b.at.subtract(eye),b.kind,b.age+delta*c.motionSpeed*.01f,rgb,cos,sin,entry,target);
         }
         if(c.studioOrbit!=0 && !mc.options.getPerspective().isFirstPerson())
-            draw(mc.player.getLerpedPos(delta).subtract(eye),10+c.studioOrbit,ticks%60+delta,rgb,cos,sin,entry,target);
+            draw(mc.player.getLerpedPos(delta).subtract(eye),10+c.studioOrbit,((ticks%6000+delta)*c.motionSpeed*.01f)%60,rgb,cos,sin,entry,target);
     }
     private static void draw(Vec3d at,int id,float time,int rgb,float cos,float sin,
                              MatrixStack.Entry entry,VertexConsumer target) {
+        float scale=StudioMotion.combat(id)?VConfig.get().motionScale*.01f:1f;
         var mat=entry.getPositionMatrix();
         StudioMotion.sample(id,time,rgb,scratch,(p,col)->{
             for(int j=0;j<12;j+=3) {
-                float x=(float)at.x+cos*p[j]+sin*p[j+2];
-                float z=(float)at.z-sin*p[j]+cos*p[j+2];
-                target.vertex(mat,x,(float)at.y+p[j+1],z).color(col);
+                float x=(float)at.x+scale*(cos*p[j]+sin*p[j+2]);
+                float z=(float)at.z+scale*(-sin*p[j]+cos*p[j+2]);
+                target.vertex(mat,x,(float)at.y+scale*p[j+1],z).color(col);
             }
         });
     }
 
     public static void render(DrawContext ctx,int w,int h) {
         if (markerStart==0) return;
-        double progress=(System.nanoTime()-markerStart)/(killMarker?480_000_000d:270_000_000d);
-        if(progress>=1){markerStart=0;return;}
         VConfig c=VConfig.get();
-        if (c.studioMarker==0) return;
+        double age=(System.nanoTime()-markerStart)*1e-9*c.motionSpeed*.01;
+        if(age>=.70){markerStart=0;return;}
+        dev.visual.fabric.ui.StudioMotionView.edge(ctx,w,h,age,killMarker);
+        double progress=age/(killMarker?.48:.27);
+        if(c.studioMarker==0||progress>=1)return;
         int tint=((int)(255*(1-progress))<<24)|(killMarker?0xffb647:TINT[c.studioColor]);
         int r=6+(int)(Math.sqrt(progress)*(killMarker?11:6)),x=w/2,y=h/2;
         if(c.studioMarker==2) {

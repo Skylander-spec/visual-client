@@ -372,5 +372,20 @@
   "vc.mm.accessories": "Zubehör",
   "vc.mm.choose": "Auswählen",
   "vc.pet.enderling": "Enderling",
-  "vc.pet.redbeanie": "Rote Mütze"
+  "vc.pet.redbeanie": "Rote Mütze",
+  "vc.motion.duo": "Phönix und Blitzschnitt",
+  "vc.motion.still": "Menübewegung aus",
+  "vc.motion.slash": "Blitzschnitt",
+  "vc.motion.phoenix": "Phönix",
+  "vc.motion.example": "Beispiel",
+  "vc.motion.sight": "Nur Spieler in Sichtlinie",
+  "vc.motion.off": "Ausschalten",
+  "vc.motion.enable": "Nähe aktivieren",
+  "vc.motion.bindings": "7–9 Vorlagen     /     H Treffer     /     K Kill",
+  "vc.motion.controls": "Mausrad   /   R Zurücksetzen   /   7–9 Vorlagen",
+  "vc.motion.hud": "1–6 Schalter   /   7–9 Vorlagen   /   Q · Tab Reiter",
+  "vc.studio.presets": "Vorlagen",
+  "vc.studio.viewWorld": "Ansehen",
+  "vc.studio.nextGrade": "Farbwechsel",
+  "vc.studio.worldPreview": "Weltvorschau"
 }

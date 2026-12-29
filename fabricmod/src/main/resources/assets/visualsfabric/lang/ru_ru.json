@@ -338,5 +338,20 @@
   "vc.mm.accessories": "Аксессуары",
   "vc.mm.choose": "Выбрать",
   "vc.pet.enderling": "Эндерлинг",
-  "vc.pet.redbeanie": "Красная шапка"
+  "vc.pet.redbeanie": "Красная шапка",
+  "vc.motion.duo": "Феникс и разряд",
+  "vc.motion.still": "Анимация меню выключена",
+  "vc.motion.slash": "Разряд",
+  "vc.motion.phoenix": "Феникс",
+  "vc.motion.example": "Пример",
+  "vc.motion.sight": "Только в прямой видимости",
+  "vc.motion.off": "Выключить",
+  "vc.motion.enable": "Включить радар",
+  "vc.motion.bindings": "7–9 Наборы     /     H Удар     /     K Убийство",
+  "vc.motion.controls": "Колесо мыши   /   R Сброс   /   7–9 Наборы",
+  "vc.motion.hud": "1–6 Опции   /   7–9 Наборы   /   Q · Tab Страницы",
+  "vc.studio.presets": "Профили",
+  "vc.studio.viewWorld": "В игру",
+  "vc.studio.nextGrade": "Сменить цвет",
+  "vc.studio.worldPreview": "Вид мира"
 }

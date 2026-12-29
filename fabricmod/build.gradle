@@ -99,13 +99,114 @@ kotlin {
     jvmToolchain(21)
 }
 
+// A unit right triangle lets both generations of the Java GUI renderer
+// project the shared moving quads, including the pointed tips of the wings.
+def studioTriangle = tasks.register('studioTriangle') {
+    def png = layout.buildDirectory.file('generated/visual-studio/visual-triangle.png')
+    outputs.file(png)
+    doLast {
+        def file = png.get().asFile
+        file.parentFile.mkdirs()
+        def mask = new java.awt.image.BufferedImage(128, 128, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        for (int y=0; y<128; ++y) {
+            for (int x=0; x<128; ++x) {
+                int alpha = x+y < 127 ? 255 : (x+y == 127 ? 128 : 0)
+                mask.setRGB(x, y, (alpha << 24) | 0xffffff)
+            }
+        }
+        javax.imageio.ImageIO.write(mask, 'png', file)
+    }
+}
+
+// Keep the game-specific post formats in the build. At runtime one shader is
+// used, with small effect descriptions for the 4 palettes and 10 strength steps.
+def studioVersion = mcVer.tokenize('.').last().toInteger()
+def studioHook = tasks.register('studioHook') {
+    def input = file('src/grade/StudioWorldMixin.java.in')
+    def target = layout.buildDirectory.dir("generated/color-hook/" + mcVer)
+    inputs.file input
+    inputs.property 'mcVersion', mcVer
+    outputs.dir target
+    doLast {
+        def out = new File(target.get().asFile, 'dev/visual/fabric/mixin/StudioGradeMixin.java')
+        out.parentFile.mkdirs()
+        out.setText(input.getText('UTF-8')
+            .replace('@POOL@', studioVersion >= 11 ? 'net.minecraft.client.util.memory.ObjectPool' : 'net.minecraft.client.util.Pool')
+            .replace('@EXTRA@', studioVersion == 5 ? ', null' : '')
+            .replace('@RESTORE@', studioVersion <= 4 ? 'finally { client.getFramebuffer().beginWrite(true); }' : ''), 'UTF-8')
+    }
+}
+sourceSets.main.java.srcDir studioHook
+
+def studioGrade = tasks.register('studioGrade') {
+    def input = file('src/grade/world.fsh')
+    def output = layout.buildDirectory.dir("generated/grade-assets/" + mcVer)
+    inputs.file input
+    inputs.property 'mcVersion', mcVer
+    outputs.dir output
+    doLast {
+        def root = output.get().asFile
+        def json = { String sub, data ->
+            def out = new File(root, sub + '.json')
+            out.parentFile.mkdirs()
+            out.setText(groovy.json.JsonOutput.toJson(data), 'UTF-8')
+        }
+        boolean legacy = studioVersion <= 4
+        boolean block = studioVersion >= 6
+        boolean quad = studioVersion >= 9
+        def fsh = new File(root, 'shaders/post/visual_grade.fsh')
+        fsh.parentFile.mkdirs()
+        fsh.setText(input.getText('UTF-8')
+            .replace('@VERSION@', quad ? '330' : '150')
+            .replace('@GRADE_UNIFORM@', block ? 'layout(std140) uniform VisualSettings { vec4 VisualGrade; };' : 'uniform vec4 VisualGrade;'), 'UTF-8')
+        def vertex = quad ? 'minecraft:core/screenquad' : 'minecraft:post/blit'
+        def grade = 'visualsfabric:post/visual_grade'
+        def blit = 'minecraft:post/blit'
+        if (legacy) {
+            def id = (0..15).collect { (it % 5 == 0) ? 1.0 : 0.0 }
+            json('shaders/post/visual_grade', [vertex:vertex, fragment:grade, samplers:[[name:'InSampler']],
+                uniforms:[[name:'ProjMat',type:'matrix4x4',count:16,values:id],
+                          [name:'InSize',type:'float',count:2,values:[1.0,1.0]],
+                          [name:'OutSize',type:'float',count:2,values:[1.0,1.0]],
+                          [name:'VisualGrade',type:'float',count:4,values:[0.0,0.0,0.0,0.0]]]])
+        }
+        (1..4).each { mode ->
+            (1..10).each { level ->
+                def uniform = [mode as float, level * 0.1, 0.0, 0.0]
+                def white = [1.0,1.0,1.0,1.0]
+                def pass = [inputs:[[sampler_name:'In',target:'minecraft:main']], output:'swap']
+                def copy = [inputs:[[sampler_name:'In',target:'swap']], output:'minecraft:main']
+                if (legacy) {
+                    pass.program = grade
+                    pass.uniforms = [[name:'VisualGrade',values:uniform]]
+                    copy.program = blit
+                } else {
+                    pass.vertex_shader = vertex
+                    pass.fragment_shader = grade
+                    copy.vertex_shader = vertex
+                    copy.fragment_shader = blit
+                    pass.uniforms = block ? [VisualSettings:[[name:'VisualGrade',type:'vec4',value:uniform]]] :
+                        [[name:'VisualGrade',type:'vec4',values:uniform]]
+                    copy.uniforms = block ? [BlitConfig:[[name:'ColorModulate',type:'vec4',value:white]]] :
+                        [[name:'ColorModulate',type:'vec4',values:white]]
+                }
+                json('post_effect/grade/' + (mode * 100 + level), [targets:[swap:[:]],passes:[pass,copy]])
+            }
+        }
+    }
+}
+
 processResources {
+    from(studioGrade) { into 'assets/visualsfabric' }
+    from(studioTriangle) { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/shared/studio-catalog.json') { into 'assets/visualsfabric' }
+    from('../launcher/src/renderer/src/assets/visual-nightfall.png') { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/renderer/src/assets/visual-studio.png') { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/shared/art') {
         into 'assets/visualsfabric'
-        exclude 'visual-face.png','studio-de.json','studio-ru.json'
+        exclude 'visual-face.png','visual-grades.png','studio-de.json','studio-ru.json'
     }
+    from('../launcher/src/shared/art/visual-grades.png') { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/shared/art/visual-face.png') { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/renderer/src/assets/visual-summit.png') { into 'assets/visualsfabric/textures/gui' }
     from('../launcher/src/renderer/src/assets/visual-modes.png') { into 'assets/visualsfabric/textures/gui' }

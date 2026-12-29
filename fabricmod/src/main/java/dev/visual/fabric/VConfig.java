@@ -31,6 +31,8 @@ public class VConfig {
     public boolean[] armorOthers = {true, true, true, true};
 
     // The launcher stores the same names in the shared Java settings.
+    public int studioStars = 0;
+    public int studioSize = 0;
     public int studioHat = 0;
     public int studioTrail = 0;
     public int studioColor = 0;
@@ -43,6 +45,24 @@ public class VConfig {
     public int swordY = 0;
     public int swordTilt = 0;
     public int swordSwing = 0;
+    public int nearMode = 0;
+    public int nearRadius = 48;
+    public int nearLimit = 3;
+    public int nearCorner = 1;
+    public int nearDetail = 1;
+    public int nearFilter = 0;
+    public int motionMenu = 2;
+    public int motionSpeed = 100;
+    public int motionColor = 2;
+    public int motionGlow = 70;
+    public int motionScale = 100;
+    public int motionEcho = 0;
+    public int worldGrade = 0;
+    public int worldStrength = 70;
+    public int worldAura = 0;
+    public int worldHotbar = 1;
+    public int worldGlide = 1;
+    public int worldStatus = 2;
     public int studioHit = 0;
     public int studioKill = 0;
     public int studioHitSound = 0;

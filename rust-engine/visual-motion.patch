@@ -1,0 +1,4350 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index ba2ba2b85225d16c5e4ef90176f3b47c88ca1bba..bb2ce57c36b70b29c521bc7270bd7a13ba3c3e68 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -59,6 +59,9 @@ mod execution_role;
+ mod explosion;
+ mod extras;
+ mod visual;
++mod near;
++mod motion;
++mod lens;
+ mod navigation;
+ mod studio;
+ mod falling_damage;
+@@ -5736,6 +5739,7 @@ impl Game<'_> {
+         self.has_singleplayer_server()
+             && !self.is_published()
+             && self.title.is_none()
++            && !(self.visual_open() && self.visual_menu.previous == Some(Screen::Playing))
+             && (matches!(
+                 self.screen,
+                 Screen::Paused
+@@ -6026,7 +6030,7 @@ impl Game<'_> {
+             self.draw_win_screen(&mut batch);
+             return batch;
+         }
+-        if self.screen == Screen::Options {
++        if self.screen == Screen::Options && !self.visual_open() {
+             self.draw_options(&mut batch);
+             return batch;
+         }
+@@ -6064,6 +6068,8 @@ impl Game<'_> {
+         let spectator = self.spectator();
+         let (wi, hi) = (w as i32, h as i32);
+         let show_hud = !self.ui.hide_gui;
++        let sidebar = if show_hud { self.sidebar_draws(&batch) } else { Vec::new() };
++        self.visual_menu.near.reserve_sidebar(&sidebar);
+         // max(Hud.leftHeight, Hud.rightHeight) after the bars: the item name and
+         // the action bar sit above it.
+         let mut bar_height = 39;
+@@ -6105,7 +6111,8 @@ impl Game<'_> {
+                     attack: (indicator == 2).then_some(strength),
+                 };
+                 let draws = hud_layout::hotbar(wi, hi, &inputs);
+-                hud_layout::paint(&mut batch, &self.gui.atlas, &draws);
++                let skip = self.lens_hotbar(&mut batch, &inputs);
++                hud_layout::paint(&mut batch, &self.gui.atlas, &draws[skip..]);
+                 for d in &draws {
+                     if let hud_layout::GuiDraw::Item { slot, x, y, .. } = *d {
+                         let stack = if slot == 40 {
+@@ -6246,7 +6253,7 @@ impl Game<'_> {
+         hud_layout::paint(&mut batch, &self.gui.atlas, &draws);
+         if show_hud {
+             self.draw_titles(&mut batch, bar_height);
+-            self.draw_scoreboard(&mut batch);
++            hud_layout::paint(&mut batch, &self.gui.atlas, &sidebar);
+             self.draw_subtitles(&mut batch);
+         }
+         let atlas = &self.gui.atlas;
+@@ -6270,6 +6277,7 @@ impl Game<'_> {
+             self.screen
+         };
+         match screen {
++            Screen::Options if self.visual_open() => self.draw_visual_menu(&mut batch),
+             Screen::Paused if self.pause_menu => self.draw_pause_menu(&mut batch),
+             // PauseScreen(false): only its title, at the top.
+             Screen::Paused => {
+@@ -9341,6 +9349,7 @@ impl Game<'_> {
+         self.dropped.clear();
+         self.particles.clear();
+         self.visual_menu.studio.clear();
++        self.visual_menu.near.clear();
+         self.pickups.clear();
+         self.orbs.clear();
+         self.mining = None;
+@@ -9587,6 +9596,7 @@ impl Game<'_> {
+         self.bolts.clear();
+         self.particles.clear();
+         self.visual_menu.studio.clear();
++        self.visual_menu.near.clear();
+         self.pickups.clear();
+         self.riding = None;
+         self.persist = Default::default();
+@@ -12100,6 +12110,8 @@ impl Game<'_> {
+         let result = match self.renderer.as_mut() {
+             Some(renderer) => {
+                 renderer.set_pass_timing(self.debug);
++                let [grade, strength, ..] = self.visual_menu.studio.values[7];
++                renderer.set_visual_grade(if frame.title { 0 } else { grade }, strength);
+                 horizon_client::spans::time("renderer", || renderer.render(&frame))
+             }
+             None => Err("renderer".into()),
+@@ -12179,6 +12191,7 @@ impl Game<'_> {
+     /// `Screen.extractBlurredBackground` over the panorama or the world and
+     /// HUD, when `menuBackgroundBlurriness` is at least 1.
+     fn menu_blur(&self) -> Option<f32> {
++        if self.visual_open() { return None; }
+         let loading = self.loading_reason() == Some(horizon_client::level_loading::Reason::Other);
+         let blurred = loading
+             || self.title.as_ref().is_some_and(|t| {
+@@ -13442,7 +13455,7 @@ impl ApplicationHandler for Game<'_> {
+                 WindowEvent::KeyboardInput { event, .. }
+                     if self.screen == Screen::Options && event.state == ElementState::Pressed =>
+                 {
+-                    if self.visual_open() && event.repeat { return Ok(()); }
++                    if self.visual_open() && event.repeat && !self.visual_typing() { return Ok(()); }
+                     if let Some(shortcut) = self.edit_shortcut(&event)
+                         && self.options_shortcut(shortcut)
+                     {
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 6de0c4136203ca22ef1dde4ce50a5f5e02d83dfc..4d4d2599c6866068772c068c6b4d9a6c209d31ba 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -531,12 +531,32 @@ impl Game<'_> {
+                 self.apply_settings();
+                 ok()
+             }
++            "visual-pointer" if self.options.offscreen && self.visual_open() => {
++                let x: f32=arg(1)?.parse()?;
++                let y: f32=arg(2)?.parse()?;
++                if !x.is_finite() || !y.is_finite(){return Err("invalid position".into());}
++                self.cursor=self.dock_position(x,y);
++                match arg(3)? {
++                    "down"=>self.options_mouse(true,false)?,
++                    "move"=>if self.dragging {self.options_drag()?;},
++                    "up"=>self.options_mouse(false,false)?,
++                    "click"=>{self.options_mouse(true,false)?; self.options_mouse(false,false)?;},
++                    "right"=>self.options_mouse(true,true)?,
++                    "wheel"=>self.visual_scroll(arg(4)?.parse()?),
++                    _=>return Err("expected down, move, up, click, right or wheel".into()),
++                }
++                ok()
++            }
+             "visual-status" if cfg!(feature = "visual-client") => Ok(Some(json!({
+                 "launcherLook":horizon_client::visual_look::enabled(),
+                 "page":self.visual_menu.page, "studio":self.visual_menu.studio.values,
++                "paused":self.pause, "blurred":self.menu_blur().is_some(), "ticks":self.ticks, "dock":self.dock_status(),
+                 "pins":self.visual_menu.nav.count(), "boundary":self.visual_menu.nav.bounds().is_some(), "gain":self.visual_gain(),
+                 "marker":self.visual_menu.studio.marker_visible(), "visible":self.visual_open(),
+                 "hud": self.visual_menu.flags, "near": self.streaming.radius,
++                "nearby": self.visual_menu.near.len(),
++                "nearHeads": self.visual_menu.near.bound_heads(&self.gui.atlas),
++                "motionRevision": option_env!("VISUAL_MOTION_REVISION"),
+                 "target": self.settings.render_distance, "far": self.lod_distance(),
+                 "history": self.lod.as_ref().map_or(0, |lod| lod.history_count()),
+                 "tiles": self.lod.as_ref().map(|lod| lod.stats())
+@@ -690,6 +710,7 @@ impl Game<'_> {
+                 match self.screen {
+                     Screen::Chat => self.chat_type(text),
+                     Screen::CommandBlock => self.command_block_type(text),
++                    Screen::Options if self.visual_open() => { self.visual_text(KeyCode::Space,Some(text)); },
+                     Screen::Options => self.ui.options.type_text(&self.gui.atlas, text),
+                     // The port, or the game rules' search and number boxes.
+                     Screen::WorldOptions if text == "\\b" => self.world_options_text(None),
+diff --git a/crates/horizon-client/src/game/dock.rs b/crates/horizon-client/src/game/dock.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..281d85853926ebb440e4efbed1591cb8e94f1818
+--- /dev/null
++++ b/crates/horizon-client/src/game/dock.rs
+@@ -0,0 +1,1208 @@
++//! Live compact controls. The catalogue is shared with the Fabric bridge, including
++//! the order of the switches, translated search terms and inline controls.
++use super::super::studio::{self, Module, PAGES};
++use super::{Game, Layout, PRESETS, VisualMenu, motion};
++use horizon_client::{
++    hud::HudBatch,
++    studio_art::{Canvas, PAPER, width},
++    visual_look,
++};
++use serde_json::{Value, json};
++use std::time::Instant;
++use winit::keyboard::KeyCode;
++const W: f32 = 920.;
++const H: f32 = 550.;
++const TOP: f32 = 80.;
++const END: f32 = 478.;
++const CARD: f32 = 342.;
++const BASE: f32 = 88.;
++const GAP: f32 = 12.;
++const ROW: f32 = 45.;
++const DIM: u32 = 0xffaaa6a7;
++const ACTIVE: u32 = 0xff286cff;
++const LIGHT: u32 = 0xff669cff;
++const LABELS: [[&str; 3]; 5] = [
++    ["Visuals", "Visuals", "Визуалы"],
++    ["HUD", "HUD", "Интерфейс"],
++    ["Werkzeuge", "Tools", "Утилиты"],
++    ["Marken", "Markers", "Метки"],
++    ["Favoriten", "Favourites", "Избранное"],
++];
++const NAV: [usize; 5] = [12, 9, 15, 20, 30];
++const TABS: [usize; 9] = [1, 0, 0, 0, 2, 3, 1, 2, 0];
++const SIZES: [f32; 3] = [1., 1.16, 0.88];
++#[derive(Clone, Copy)]
++enum Drag {
++    Peek,
++    Window(f32, f32),
++    Thumb(f32),
++    Value(usize, usize, f32),
++}
++#[derive(Clone, Copy)]
++struct Tile {
++    id: usize,
++    x: f32,
++    y: f32,
++    h: f32,
++}
++impl Tile {
++    fn spec(self) -> &'static Module {
++        &PAGES[0].modules[self.id]
++    }
++}
++struct Frame {
++    x: f32,
++    y: f32,
++    k: f32,
++    dx: f32,
++    dy: f32,
++}
++impl Frame {
++    fn local(&self, (x, y): (f32, f32)) -> (f32, f32) {
++        ((x - self.x) / self.k, (y - self.y) / self.k)
++    }
++}
++#[derive(Default)]
++pub(super) struct Dock {
++    pub(super) large: bool,
++    anchor: Option<(f32, f32)>,
++    size: usize,
++    drag: Option<Drag>,
++    tab: usize,
++    old_tab: usize,
++    star: u32,
++    memory: [i32; 32],
++    typing: bool,
++    query: String,
++    visible: Vec<usize>,
++    expanded: Option<usize>,
++    at: f32,
++    from: f32,
++    scrolled: Option<Instant>,
++    changed: Option<Instant>,
++    unfold: Option<Instant>,
++    flip: Option<(usize, Instant)>,
++    liked: Option<(usize, Instant)>,
++}
++fn inside((x, y): (f32, f32), l: f32, t: f32, w: f32, h: f32) -> bool {
++    x >= l && x < l + w && y >= t && y < t + h
++}
++fn ease(t: f32) -> f32 {
++    1. - (1. - t.clamp(0., 1.)).powi(3)
++}
++fn fit(b: &mut Canvas<'_>, text: &str, x: f32, y: f32, s: f32, w: f32, color: u32) {
++    b.text(text, x, y, s.min(w * s / width(text, s).max(1.)), color);
++}
++fn value(m: &VisualMenu, s: &Module) -> i32 {
++    let i = s.slots[0];
++    if s.page == 0 {
++        m.flags[i] as i32
++    } else {
++        m.studio.values[s.page - 1][i]
++    }
++}
++impl Dock {
++    pub(super) fn load(v: &Value) -> Self {
++        Self {
++            star: v["studioStars"].as_u64().unwrap_or(0) as u32,
++            size: v["studioSize"].as_u64().unwrap_or(0).min(2) as usize,
++            ..Default::default()
++        }
++    }
++    pub(super) fn store(&self, v: &mut Value) {
++        v["studioStars"] = json!(self.star);
++        v["studioSize"] = json!(self.size);
++    }
++    pub(super) fn open(&mut self, page: usize) {
++        self.large = false;
++        self.drag = None;
++        self.flip = None;
++        self.liked = None;
++        self.category(TABS[page]);
++        self.old_tab = self.tab;
++        self.changed = None;
++    }
++    fn frame(&self, (w, h): (f32, f32)) -> Frame {
++        let k = (w / 1640.).min(h / 920.) * SIZES[self.size];
++        let (a, b) = self.anchor.unwrap_or((0.5, 0.5));
++        let dx = w - W * k;
++        let dy = h - H * k;
++        Frame {
++            x: dx * a,
++            y: dy * b,
++            k,
++            dx,
++            dy,
++        }
++    }
++    fn category(&mut self, tab: usize) {
++        self.old_tab = self.tab;
++        self.tab = tab;
++        self.changed = Some(Instant::now());
++        self.typing = false;
++        self.query.clear();
++        self.rebuild();
++    }
++    fn rebuild(&mut self) {
++        self.expanded = None;
++        self.at = 0.;
++        self.from = 0.;
++        self.scrolled = None;
++        self.visible.clear();
++        let q = self.query.to_lowercase();
++        for (id, s) in PAGES[0].modules.iter().enumerate() {
++            let found = if q.trim().is_empty() {
++                if self.tab == 4 {
++                    self.star & (1 << id) != 0
++                } else {
++                    s.tab == self.tab
++                }
++            } else {
++                let terms = std::iter::once(s.tags.as_str())
++                    .chain(s.name.iter().chain(&s.hint).map(String::as_str));
++                let mut hay = terms.collect::<Vec<_>>().join(" ");
++                if s.page > 0 {
++                    for &i in &s.slots {
++                        let item = &PAGES[s.page].items[i];
++                        for term in item.name.iter().chain(item.labels.iter().flatten()) {
++                            hay.push(' ');
++                            hay.push_str(term);
++                        }
++                    }
++                }
++                let hay = hay.to_lowercase();
++                q.split_whitespace().all(|word| hay.contains(word))
++            };
++            if found {
++                self.visible.push(id);
++            }
++        }
++    }
++    fn progress(time: Option<Instant>, speed: f32, secs: f32) -> f32 {
++        if speed == 0. {
++            return 1.;
++        }
++        time.map_or(1., |at| ease(at.elapsed().as_secs_f32() * speed / secs))
++    }
++    fn offset(&self, speed: f32) -> f32 {
++        self.from + (self.at - self.from) * Self::progress(self.scrolled, speed, 0.16)
++    }
++    fn tiles(&self, speed: f32) -> impl Iterator<Item = Tile> + '_ {
++        let scroll = self.offset(speed);
++        let factor = Self::progress(self.unfold, speed, 0.20);
++        let mut y = [TOP - scroll; 2];
++        self.visible.iter().enumerate().map(move |(n, &id)| {
++            let c = n % 2;
++            let h = BASE
++                + if self.expanded == Some(id) {
++                    factor * ROW * PAGES[0].modules[id].slots.len() as f32
++                } else {
++                    0.
++                };
++            let tile = Tile {
++                id,
++                x: 202. + 354. * c as f32,
++                y: y[c],
++                h,
++            };
++            y[c] += h + GAP;
++            tile
++        })
++    }
++    fn actions_y(&self, speed: f32) -> f32 {
++        self.tiles(speed)
++            .map(|t| t.y + t.h + 14.)
++            .fold(TOP, f32::max)
++    }
++    fn limit(&self) -> f32 {
++        self.tiles(0.)
++            .map(|r| r.y + self.at + r.h + 8. - END)
++            .fold(0., f32::max)
++    }
++    fn scroll(&mut self, to: f32, speed: f32) {
++        self.from = self.offset(speed);
++        self.at = to.clamp(0., self.limit());
++        self.scrolled = if speed > 0. {
++            Some(Instant::now())
++        } else {
++            None
++        };
++    }
++    fn expand(&mut self, id: usize, speed: f32) {
++        self.expanded = if self.expanded == Some(id) {
++            None
++        } else {
++            Some(id)
++        };
++        self.unfold = Some(Instant::now());
++        let mut to = self.at;
++        if let Some(t) = self.tiles(0.).find(|t| t.id == id) {
++            if t.y < TOP {
++                to += t.y - TOP;
++            } else if t.y + t.h > END {
++                to += t.y + t.h - END + 4.;
++            }
++        }
++        self.scroll(to, speed);
++    }
++}
++// Twin trails skim the rim on opening. No timer, animation work while idle,
++// or extra atlas entry. All drawing stays outside the controls.
++fn trace(b: &mut Canvas<'_>, settings: [i32; 6], time: f32) {
++    use std::f32::consts::{FRAC_PI_2, PI};
++    if time <= 0. || settings[0] < 2 || settings[3] == 0 {
++        return;
++    }
++    let epic = settings[0] == 3;
++    let u = time / if epic { 0.94 } else { 0.70 };
++    if u >= 1. {
++        return;
++    }
++    let arc = 23. * FRAC_PI_2;
++    let length = W - 40. + H - 40. + 2. * arc;
++    let strength = 1f32.min(u * 11.).min((1. - u) * 8.) * settings[3] as f32 * 0.01;
++    let n = if epic { 32 } else { 19 };
++    for i in (0..=n).rev() {
++        let d = u * length - i as f32 * 6.;
++        if d < 0. {
++            continue;
++        }
++        let (x, y, angle) = if d < 440. {
++            (460. + d, -3., 0.)
++        } else if d < 440. + arc {
++            let a = (d - 440.) / 23.;
++            (900. + 23. * a.sin(), 20. - 23. * a.cos(), a)
++        } else if d < 950. + arc {
++            (923., 20. + d - 440. - arc, FRAC_PI_2)
++        } else if d < 950. + 2. * arc {
++            let a = FRAC_PI_2 + (d - 950. - arc) / 23.;
++            (900. + 23. * a.sin(), 530. - 23. * a.cos(), a)
++        } else {
++            (460. + length - d, 553., PI)
++        };
++        let a = strength * (1. - i as f32 / (n + 1) as f32).powf(1.6);
++        let tint = if epic {
++            motion::tint(settings, 240. * a)
++        } else {
++            (ACTIVE & 0x00ffffff) | (((255. * a) as u32) << 24)
++        };
++        for (px, r) in [(x, angle), (W - x, -angle)] {
++            b.glow(
++                px,
++                y,
++                if epic { 22. } else { 14. },
++                (tint & 0x00ffffff) | (((75. * a) as u32) << 24),
++            );
++            b.spin(px, y, r, -4., -1., 8., 2., 134., 390., 2., 2., tint);
++            if i == 0 {
++                b.glow(px, y, 37., tint);
++                b.disc(px, y, 3., 0x00ffffff | (((255. * strength) as u32) << 24));
++                if epic {
++                    for j in 0..2 {
++                        b.spin(
++                            px,
++                            y,
++                            5. * time + j as f32 * FRAC_PI_2,
++                            -1.,
++                            -10.,
++                            2.,
++                            20.,
++                            134.,
++                            390.,
++                            2.,
++                            2.,
++                            tint,
++                        );
++                    }
++                }
++            }
++        }
++    }
++}
++fn speed(m: &VisualMenu) -> f32 {
++    let s = m.studio.values[6];
++    if motion::active(s) {
++        motion::rate(s)
++    } else {
++        0.
++    }
++}
++impl Game<'_> {
++    pub(in super::super) fn visual_typing(&self) -> bool {
++        self.visual_open() && !self.visual_menu.dock.large && self.visual_menu.dock.typing
++    }
++    pub(in super::super) fn visual_text(&mut self, key: KeyCode, text: Option<&str>) -> bool {
++        if !self.visual_typing() {
++            return false;
++        }
++        let d = &mut self.visual_menu.dock;
++        match key {
++            KeyCode::Escape => {
++                d.typing = false;
++                d.query.clear();
++            }
++            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => {
++                d.typing = false;
++                return true;
++            }
++            KeyCode::Backspace => {
++                d.query.pop();
++            }
++            KeyCode::ShiftRight => return false,
++            _ => {
++                if let Some(s) = text {
++                    let available = 28_usize.saturating_sub(d.query.chars().count());
++                    d.query
++                        .extend(s.chars().filter(|c| !c.is_control()).take(available));
++                } else {
++                    return true;
++                }
++            }
++        }
++        d.rebuild();
++        true
++    }
++    pub(in super::super) fn dock_status(&self) -> Value {
++        let d = &self.visual_menu.dock;
++        let f = d.frame(self.gui_size());
++        json!({"compact":!d.large,"peeking":matches!(d.drag,Some(Drag::Peek)),"typing":d.typing,"matches":d.visible.len(),"expanded":d.expanded,"tab":d.tab,"stars":d.star.count_ones(),"offset":d.at,"limit":d.limit(),"origin":[f.x,f.y],"scale":f.k})
++    }
++    fn dock_page(&mut self, p: usize) {
++        if self.visual_menu.page != p {
++            self.visual_choose(motion::tab(p), 1);
++        }
++    }
++    fn dock_studio(&mut self) {
++        self.visual_release();
++        let m = &mut self.visual_menu;
++        if m.dock.large {
++            m.dock.open(m.page);
++        } else {
++            m.dock.large = true;
++            m.dock.typing = false;
++        }
++        m.started = Some(Instant::now());
++        m.anim.reset(m.page);
++        m.focus = 0;
++        m.keyboard = false;
++    }
++    pub(super) fn dock_key(&mut self, key: KeyCode) -> bool {
++        use KeyCode::*;
++        if key == KeyV {
++            self.dock_studio();
++            return true;
++        }
++        if self.visual_menu.dock.large {
++            return false;
++        }
++        if self.visual_menu.dock.drag.is_some() && key != Escape && key != KeyE {
++            return true;
++        }
++        let m = &mut self.visual_menu;
++        match key {
++            KeyF => {
++                m.dock.typing = true;
++                true
++            }
++            Escape if !m.dock.query.is_empty() => {
++                m.dock.query.clear();
++                m.dock.rebuild();
++                true
++            }
++            Tab | KeyQ => {
++                let p = (m.page + if key == Tab { 1 } else { 8 }) % 9;
++                m.dock.category(TABS[p]);
++                if let Some(idx) = m
++                    .dock
++                    .visible
++                    .iter()
++                    .position(|&i| PAGES[0].modules[i].page == p)
++                {
++                    m.dock.scroll((idx / 2) as f32 * (BASE + GAP), 0.);
++                    if matches!(p, 2 | 3 | 6 | 7 | 8) {
++                        let id = m.dock.visible[idx];
++                        m.dock.expand(id, speed(m));
++                    }
++                }
++                self.dock_page(p);
++                true
++            }
++            PageUp | PageDown => {
++                m.dock.scroll(
++                    m.dock.at + if key == PageDown { 295. } else { -295. },
++                    speed(m),
++                );
++                true
++            }
++            _ => false,
++        }
++    }
++    fn dock_flip(&mut self, id: usize) {
++        let s = &PAGES[0].modules[id];
++        let slot = s.slots[0];
++        let m = &mut self.visual_menu;
++        let old = value(m, s);
++        m.dock.flip = Some((id, Instant::now()));
++        if s.page == 0 {
++            self.visual_choose(slot, 1);
++            return;
++        }
++        let next = if old != 0 {
++            m.dock.memory[id] = old;
++            0
++        } else if m.dock.memory[id] > 0 {
++            m.dock.memory[id]
++        } else {
++            s.on
++        };
++        m.studio.values[s.page - 1][slot] = next;
++        m.save();
++        if s.page == 3 && (2..=3).contains(&slot) && next > 0 {
++            self.visual_sound(next);
++        }
++    }
++    pub(super) fn dock_click(&mut self, right: bool) -> bool {
++        let size = self.gui_size();
++        if self.visual_menu.dock.large {
++            let l = Layout::new(size);
++            if !right
++                && inside(
++                    (l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k),
++                    804.,
++                    14.,
++                    125.,
++                    33.,
++                )
++            {
++                self.dock_studio();
++                return true;
++            }
++            return false;
++        }
++        self.dock_release();
++        let speed = speed(&self.visual_menu);
++        let d = &mut self.visual_menu.dock;
++        let frame = d.frame(size);
++        let (x, y) = frame.local(self.cursor);
++        let hit = |l, t, w, h| inside((x, y), l, t, w, h);
++        d.typing = hit(478., 15., 312., 40.);
++        if d.typing {
++            if right || x >= 752. && !d.query.is_empty() {
++                d.query.clear();
++                d.rebuild();
++            }
++            return true;
++        }
++        if hit(868., 13., 42., 44.) {
++            self.close_visual_menu();
++            return true;
++        }
++        if hit(799., 13., 62., 44.) {
++            d.size = if right { 0 } else { (d.size + 1) % 3 };
++            self.visual_menu.save();
++            return true;
++        }
++        if hit(0., 0., 470., 68.) {
++            if right {
++                d.anchor = None;
++            } else {
++                d.drag = Some(Drag::Window(x, y));
++                self.dragging = true;
++            }
++            return true;
++        }
++        for i in 0..5 {
++            if hit(13., 90. + i as f32 * 54., 157., 46.) {
++                d.category(i);
++                if i < 4 {
++                    self.dock_page([1, 0, 4, 5][i]);
++                }
++                return true;
++            }
++        }
++        if hit(14., 362., 154., 42.) {
++            if !right {
++                d.drag = Some(Drag::Peek);
++            }
++            return true;
++        }
++        if hit(14., 412., 154., 44.) {
++            self.visual_choose(25, 1);
++            return true;
++        }
++        if hit(12., 482., 158., 55.) {
++            self.dock_studio();
++            return true;
++        }
++        if hit(202., 489., 196., 55.) {
++            self.dock_studio();
++            return true;
++        }
++        for i in 0..3 {
++            if hit(406. + 166. * i as f32, 495., 157., 39.) {
++                self.visual_choose(6 + i, 1);
++                return true;
++            }
++        }
++        if !(TOP..END).contains(&y) {
++            return true;
++        }
++        if hit(900., TOP, 20., END - TOP) && d.limit() > 0. {
++            let limit = d.limit();
++            let extent = END - TOP;
++            let thumb = extent * extent / (extent + limit);
++            let over = y - TOP - (extent - thumb) * d.offset(speed) / limit;
++            d.drag = Some(Drag::Thumb(if (0.0..thumb).contains(&over) {
++                over
++            } else {
++                thumb * 0.5
++            }));
++            self.dragging = true;
++            self.dock_drag();
++            return true;
++        }
++        if d.tab == 3 && d.query.is_empty() {
++            let ay = d.actions_y(speed);
++            if hit(202., ay, 342., 49.) {
++                self.nav_action(6);
++                return true;
++            }
++            if hit(556., ay, 342., 49.) {
++                self.dock_page(5);
++                self.dock_studio();
++                return true;
++            }
++        }
++        let tile = d.tiles(speed).find(|t| hit(t.x, t.y, CARD, t.h));
++        let Some(t) = tile else {
++            return true;
++        };
++        let (u, v) = (x - t.x, y - t.y);
++        let s = t.spec();
++        if v < BASE && (222.0..260.0).contains(&u) {
++            d.star ^= 1 << t.id;
++            d.liked = (d.star & (1 << t.id) != 0).then(|| (t.id, Instant::now()));
++            if d.tab == 4 {
++                d.rebuild();
++            }
++            self.visual_menu.save();
++            return true;
++        }
++        self.dock_page(s.page);
++        if v < BASE && s.page == 3 && s.slots[0] < 2 && (181.0..222.0).contains(&u) {
++            self.visual_choose(23 + s.slots[0], 1);
++            return true;
++        }
++        let m = &mut self.visual_menu;
++        if v < BASE {
++            if s.page == 0 || s.on > 0 && (260.0..311.0).contains(&u) && !right {
++                self.dock_flip(t.id);
++            } else {
++                m.dock.expand(t.id, speed);
++            }
++            return true;
++        }
++        if let Some(&slot) = s.slots.get(((v - BASE) / ROW) as usize) {
++            let item = &PAGES[s.page].items[slot];
++            if item.labels.is_empty() && !right {
++                m.dock.drag = Some(Drag::Value(s.page, slot, t.x + 139.));
++                self.dragging = true;
++                self.dock_drag();
++            } else {
++                self.visual_choose(slot, if right || u < 191. { -1 } else { 1 });
++            }
++        }
++        true
++    }
++    pub(super) fn dock_drag(&mut self) -> bool {
++        let size = self.gui_size();
++        let d = &mut self.visual_menu.dock;
++        if d.large {
++            return false;
++        }
++        let f = d.frame(size);
++        let (x, y) = f.local(self.cursor);
++        match d.drag {
++            None | Some(Drag::Peek) => {}
++            Some(Drag::Window(a, b)) => {
++                let pos = |n: f32, delta: f32| (n / delta.max(1.)).clamp(0., 1.);
++                d.anchor = Some((
++                    pos(self.cursor.0 - f.k * a, f.dx),
++                    pos(self.cursor.1 - f.k * b, f.dy),
++                ));
++            }
++            Some(Drag::Thumb(off)) => {
++                let span = END - TOP;
++                d.scroll((y - TOP - off) * (span + d.limit()) / span, 0.);
++            }
++            Some(Drag::Value(page, i, left)) => {
++                let item = &PAGES[page].items[i];
++                let fraction = ((x - left) / 180.).clamp(0., 1.);
++                let n = item.min
++                    + ((item.max - item.min) as f32 * fraction / item.step as f32).round() as i32
++                        * item.step;
++                self.visual_menu.studio.values[page - 1][i] = n.clamp(item.min, item.max);
++            }
++        }
++        true
++    }
++    pub(super) fn dock_release(&mut self) {
++        if let Some(drag) = self.visual_menu.dock.drag.take() {
++            self.dragging = false;
++            if let Drag::Value(p, i, _) = drag {
++                self.visual_menu.save();
++                if p == 3 && i == 4 {
++                    let s = self.visual_menu.studio.values[2];
++                    self.visual_sound(s[2].max(s[3]));
++                }
++            }
++        }
++    }
++    pub(super) fn dock_scroll(&mut self, amount: f32) -> bool {
++        if self.visual_menu.dock.large {
++            return false;
++        }
++        let m = &mut self.visual_menu;
++        if m.dock.drag.is_none() && amount.is_finite() && amount != 0. {
++            m.dock
++                .scroll(m.dock.at - (amount * 73.).clamp(-288., 288.), speed(m));
++        }
++        true
++    }
++
++    pub(in super::super) fn dock_position(&self, x: f32, y: f32) -> (f32, f32) {
++        let f = self.visual_menu.dock.frame(self.gui_size());
++        (f.x + x * f.k, f.y + y * f.k)
++    }
++    pub(super) fn draw_dock(&self, batch: &mut HudBatch) {
++        let m = &self.visual_menu;
++        let d = &m.dock;
++        if matches!(d.drag, Some(Drag::Peek)) {
++            return;
++        }
++        let f = d.frame((batch.width, batch.height));
++        let mouse = f.local(self.cursor);
++        let lang = studio::language(&self.settings.language);
++        let tr = |de, en, ru| [de, en, ru][lang];
++        let hover = |x, y, w, h| inside(mouse, x, y, w, h);
++        let speed = speed(m);
++        let t = m.started.map_or(0., |s| s.elapsed().as_secs_f32() * speed);
++        let intro = if speed > 0. { 1. - ease(t / 0.25) } else { 0. };
++        let u = Dock::progress(d.changed, speed, 0.26);
++        let a = &self.gui.atlas;
++        batch.fill(a, 0., 0., batch.width, batch.height, 0x27080403);
++        let mut b = Canvas {
++            a,
++            b: batch,
++            ox: f.x,
++            oy: f.y + intro * 13. * f.k,
++            k: f.k,
++        };
++        for i in 1..=5 {
++            let r = i as f32 * 3.5;
++            b.round(-r, 4. - r, W + 2. * r, H + 2. * r, 20. + r, 0x0b080404);
++        }
++        b.round(-1., -1., W + 2., H + 2., 21., 0x38ffffff);
++        b.round(0., 0., W, H, 20., 0xfc151314);
++        b.round(0., 0., 181., H, 20., 0xff1a1718);
++        b.rect(151., 0., 30., H, 0xff1a1718);
++        b.rect(181., 0., 1., H, 0x12ffffff);
++        b.rect(182., 68., W - 182., 1., 0x12ffffff);
++        trace(&mut b, m.studio.values[6], t);
++        b.glow(42., 35., 44., 0x303b6aff);
++        b.icon(0, 21., 17., 38., ACTIVE);
++        b.text("Visual", 67., 36., 25., PAPER);
++        let nav_y = |i: usize| 90. + 54. * i as f32;
++        let anchor = nav_y(d.old_tab) + (nav_y(d.tab) - nav_y(d.old_tab)) * u;
++        b.glow(95., anchor + 22., 74., 0x23356aff);
++        b.round(13., anchor, 157., 46., 13., ACTIVE);
++        b.round(14., anchor + 1., 155., 21., 11., 0x0effffff);
++        for (i, labels) in LABELS.iter().enumerate() {
++            let y = nav_y(i);
++            let over = hover(13., y, 157., 46.);
++            if over && i != d.tab {
++                b.round(13., y, 157., 46., 13., 0x0fffffff);
++            }
++            let color = if d.tab == i || over {
++                PAPER
++            } else {
++                0xffcfcbcb
++            };
++            b.icon(NAV[i], 25., y + 12., 22., color);
++            fit(&mut b, labels[lang], 55., y + 23., 18., 108., color);
++        }
++        let peek = hover(14., 362., 154., 42.);
++        if peek {
++            b.round(14., 362., 154., 42., 11., 0x16ffffff);
++        }
++        b.icon(21, 22., 373., 20., if peek { LIGHT } else { DIM });
++        fit(
++            &mut b,
++            tr("Blick halten", "Hold to peek", "Мир (зажми)"),
++            51.,
++            383.,
++            16.,
++            110.,
++            if peek { PAPER } else { DIM },
++        );
++        let look = visual_look::enabled();
++        b.round(
++            14.,
++            412.,
++            154.,
++            44.,
++            11.,
++            if hover(14., 412., 154., 44.) {
++                0x19ffffff
++            } else {
++                0x09ffffff
++            },
++        );
++        b.disc(32., 434., 4.5, if look { ACTIVE } else { DIM });
++        fit(
++            &mut b,
++            tr("Spiel-Design", "Game theme", "Стиль игры"),
++            45.,
++            434.,
++            15.,
++            95.,
++            PAPER,
++        );
++        b.center("L", 151., 434., 15., DIM);
++        b.rect(19., 470., 142., 1., 0x16ffffff);
++        b.icon(
++            27,
++            24.,
++            494.,
++            28.,
++            if hover(12., 482., 158., 55.) {
++                LIGHT
++            } else {
++                PAPER
++            },
++        );
++        b.text(tr("Studio", "Studio", "Студия"), 61., 508., 19., PAPER);
++        b.round(133., 496., 24., 24., 6., 0x12ffffff);
++        b.center("V", 145., 508., 14., DIM);
++        let title = if d.query.is_empty() {
++            LABELS[d.tab][lang]
++        } else {
++            tr("Treffer", "Results", "Результаты")
++        };
++        b.text(title, 205. + (1. - u) * 8., 35., 22., PAPER);
++        let n = 205. + width(title, 22.) + 16.;
++        b.round(n, 23., 37., 24., 8., 0x0fffffff);
++        b.center(&d.visible.len().to_string(), n + 18.5, 35., 15., DIM);
++        b.round(
++            478.,
++            15.,
++            312.,
++            40.,
++            11.,
++            if d.typing { ACTIVE } else { 0x16ffffff },
++        );
++        b.round(479., 16., 310., 38., 10., 0xff211f20);
++        b.icon(28, 490., 25., 20., if d.typing { LIGHT } else { DIM });
++        let q = &d.query;
++        if q.is_empty() && !d.typing {
++            b.text(tr("Suchen", "Search", "Поиск"), 522., 35., 17., DIM);
++            b.center("F", 769., 35., 15., DIM);
++        } else {
++            let s = 17f32.min(17. * 221. / width(q, 17.).max(1.));
++            b.text(q, 522., 35., s, PAPER);
++            if d.typing && (t * 2.) as u32 % 2 == 0 {
++                b.rect(525. + width(q, s), 26., 2., 18., LIGHT);
++            }
++            if !q.is_empty() {
++                b.icon(13, 759., 26., 18., DIM);
++            }
++        }
++        b.round(
++            799.,
++            15.,
++            62.,
++            40.,
++            11.,
++            if hover(799., 13., 62., 44.) {
++                0x24ffffff
++            } else {
++                0x0dffffff
++            },
++        );
++        b.center(["100%", "116%", "88%"][d.size], 830., 35., 16., DIM);
++        b.icon(
++            13,
++            877.,
++            23.,
++            24.,
++            if hover(868., 13., 42., 44.) {
++                LIGHT
++            } else {
++                DIM
++            },
++        );
++        if d.visible.is_empty() {
++            b.icon(if q.is_empty() { 30 } else { 28 }, 523., 213., 54., LIGHT);
++            b.center(
++                if q.is_empty() {
++                    tr(
++                        "Herz anklicken, um etwas zu merken",
++                        "Tap a heart to save a favourite",
++                        "Нажми на сердечко, чтобы добавить в избранное",
++                    )
++                } else {
++                    tr("Keine Treffer", "No matches", "Ничего не найдено")
++                },
++                550.,
++                303.,
++                20.,
++                PAPER,
++            );
++        }
++        for tile in d.tiles(speed) {
++            if tile.y >= END || tile.y + tile.h <= TOP {
++                continue;
++            }
++            let start = b.b.vertices.len();
++            let s = tile.spec();
++            let (x, y) = (tile.x, tile.y);
++            let selected = d.expanded == Some(tile.id);
++            let visible = (TOP..END).contains(&mouse.1);
++            let over = visible && hover(x, y, CARD, tile.h);
++            let on = s.on > 0 && value(m, s) != 0;
++            let fav = d.star & (1 << tile.id) != 0;
++            if selected {
++                b.round(x - 1., y - 1., CARD + 2., tile.h + 2., 14., 0x553377ff);
++            }
++            b.round(
++                x,
++                y,
++                CARD,
++                tile.h,
++                13.,
++                if over {
++                    0xff282527
++                } else if selected {
++                    0xff242223
++                } else {
++                    0xff201e1f
++                },
++            );
++            let preview = s.page == 3 && s.slots[0] < 2;
++            if preview {
++                let hot = over && hover(x + 181., y, 41., BASE);
++                b.round(
++                    x + 184.,
++                    y + 13.,
++                    37.,
++                    29.,
++                    9.,
++                    if hot { 0x543d78ff } else { 0x13ffffff },
++                );
++                b.icon(16, x + 188., y + 20., 15., if hot { PAPER } else { LIGHT });
++                b.center(
++                    if s.slots[0] == 0 { "H" } else { "K" },
++                    211. + x,
++                    y + 28.,
++                    13.,
++                    if hot { PAPER } else { DIM },
++                );
++            }
++            let shift = 6. * (1. - u);
++            fit(
++                &mut b,
++                &s.name[lang],
++                x + 16. + shift,
++                y + 28.,
++                19.,
++                if preview { 158. } else { 203. },
++                PAPER,
++            );
++            fit(
++                &mut b,
++                &s.hint[lang],
++                x + 16. + shift,
++                y + 60.,
++                15.5,
++                307.,
++                DIM,
++            );
++            let mut growth = 0.;
++            if speed > 0.
++                && let Some((id, at)) = d.liked
++                && id == tile.id
++            {
++                let t = at.elapsed().as_secs_f32() * speed / 0.38;
++                if t < 1. {
++                    growth = 4. * (t * std::f32::consts::PI).sin();
++                    for j in 0..6 {
++                        let a = j as f32 * std::f32::consts::FRAC_PI_3 + t * 0.52;
++                        let r = 10. + 13. * ease(t);
++                        b.disc(
++                            x + 240. + a.cos() * r,
++                            y + 27. + a.sin() * r,
++                            if t < 0.58 { 2. } else { 1. },
++                            (LIGHT & 0x00ffffff) | (((245. * (1. - t)) as u32) << 24),
++                        );
++                    }
++                }
++            }
++            b.icon(
++                30,
++                x + 231. - growth,
++                y + 18. - growth,
++                19. + growth * 2.,
++                if fav {
++                    LIGHT
++                } else if over && hover(x + 222., y, 38., BASE) {
++                    PAPER
++                } else {
++                    0xff676264
++                },
++            );
++            if s.on > 0 {
++                let anim = d.flip.filter(|p| p.0 == tile.id).map(|p| p.1);
++                let k = Dock::progress(anim, speed, 0.18);
++                let p = if on { k } else { 1. - k };
++                if on {
++                    b.glow(x + 284., y + 28., 25., 0x243b6aff);
++                }
++                b.round(
++                    x + 263.,
++                    y + 17.,
++                    42.,
++                    22.,
++                    11.,
++                    if on { ACTIVE } else { 0xff474346 },
++                );
++                b.disc(
++                    x + 274. + 20. * p,
++                    y + 28.,
++                    8.5,
++                    if on { PAPER } else { 0xffc7c2c2 },
++                );
++            }
++            if s.page > 0 {
++                let at = x + 321.;
++                let up = if selected { -1. } else { 1. };
++                for i in -5i32..=5 {
++                    b.disc(
++                        at + i as f32,
++                        y + 28. + up * (2. - i.abs() as f32 * 0.85),
++                        1.25,
++                        if over { PAPER } else { DIM },
++                    );
++                }
++            }
++            if selected {
++                for (j, &slot) in s.slots.iter().enumerate() {
++                    let o = &PAGES[s.page].items[slot];
++                    let n = m.studio.values[s.page - 1][slot];
++                    let title = o.format(n, lang);
++                    let cy = y + BASE + (j as f32 + 0.5) * ROW;
++                    if cy - ROW * 0.5 >= y + tile.h {
++                        break;
++                    }
++                    b.rect(x + 15., cy - ROW * 0.5, CARD - 30., 1., 0x10ffffff);
++                    let c = if visible && hover(x, cy - ROW * 0.5, CARD, ROW) {
++                        PAPER
++                    } else {
++                        0xffd5d2d2
++                    };
++                    fit(&mut b, &o.name[lang], x + 16., cy, 16., 115., c);
++                    if o.labels.is_empty() {
++                        let k = (n - o.min) as f32 / (o.max - o.min) as f32;
++                        b.right(&title, x + 319., cy - 9., 15., LIGHT);
++                        b.round(x + 139., cy + 6., 180., 4., 2., 0xff494546);
++                        b.round(x + 139., cy + 6., 180. * k, 4., 2., ACTIVE);
++                        b.disc(x + 139. + 180. * k, cy + 8., 6.5, PAPER);
++                    } else {
++                        b.icon(8, x + 149., cy - 9., 18., DIM);
++                        b.icon(7, x + 307., cy - 9., 18., DIM);
++                        b.center(
++                            &title,
++                            x + 237.,
++                            cy,
++                            16f32.min(16. * 126. / width(&title, 16.).max(1.)),
++                            if n == 0 { DIM } else { LIGHT },
++                        );
++                    }
++                }
++            }
++            if y < TOP || y + tile.h > END || selected && tile.h < BASE + ROW * s.slots.len() as f32
++            {
++                b.b.clip_since(
++                    start,
++                    b.ox,
++                    b.oy + TOP * b.k,
++                    b.ox + W * b.k,
++                    b.oy + END.min(y + tile.h) * b.k,
++                );
++            }
++        }
++        if d.tab == 3 && q.is_empty() {
++            let dy = d.actions_y(speed);
++            for (i, text) in [
++                tr("Hier markieren", "Mark here", "Отметить здесь"),
++                tr("Karte öffnen", "Open map", "Открыть карту"),
++            ]
++            .iter()
++            .enumerate()
++            {
++                let x = 202. + 354. * i as f32;
++                let hot = hover(x, dy, CARD, 49.);
++                b.round(
++                    x,
++                    dy,
++                    CARD,
++                    49.,
++                    11.,
++                    if hot { 0x323d77ff } else { 0x0effffff },
++                );
++                b.icon(if i == 0 { 24 } else { 20 }, x + 18., dy + 13., 23., LIGHT);
++                b.center(text, x + 171., dy + 24., 17., PAPER);
++            }
++            b.right(&m.nav.count().to_string(), 878., dy + 24., 16., DIM);
++        }
++        let limit = d.limit();
++        if limit > 0. {
++            let span = END - TOP;
++            let thumb = span * span / (span + limit);
++            b.round(908., TOP, 3., span, 1.5, 0x0fffffff);
++            b.round(
++                908.,
++                TOP + (span - thumb) * d.offset(speed).clamp(0., limit) / limit,
++                3.,
++                thumb,
++                1.5,
++                ACTIVE,
++            );
++        }
++        b.rect(182., 485., W - 182., 1., 0x14ffffff);
++        let p = &PAGES[m.page];
++        b.icon(
++            15,
++            204.,
++            504.,
++            22.,
++            if hover(202., 489., 196., 55.) {
++                LIGHT
++            } else {
++                DIM
++            },
++        );
++        fit(
++            &mut b,
++            if m.failed {
++                tr("Speicherfehler", "Save failed", "Ошибка записи")
++            } else {
++                &p.title[lang]
++            },
++            237.,
++            515.,
++            17.,
++            152.,
++            if m.failed { LIGHT } else { PAPER },
++        );
++        for i in 0..3 {
++            let x = 406. + 166. * i as f32;
++            let (on, text) = if m.page == 0 {
++                (
++                    m.flags == PRESETS[i],
++                    [
++                        tr("Kampf", "Combat", "Бой"),
++                        tr("Erkunden", "Explore", "Мир"),
++                        tr("Minimal", "Minimal", "Минимум"),
++                    ][i],
++                )
++            } else {
++                (
++                    p.presets[i].values == m.studio.values[m.page - 1],
++                    p.presets[i].name[lang].as_str(),
++                )
++            };
++            b.round(
++                x,
++                495.,
++                157.,
++                39.,
++                10.,
++                if on {
++                    0x30386bff
++                } else if hover(x, 495., 157., 39.) {
++                    0x20ffffff
++                } else {
++                    0x0cffffff
++                },
++            );
++            b.center(
++                &["7", "8", "9"][i],
++                x + 19.,
++                515.,
++                14.,
++                if on { LIGHT } else { DIM },
++            );
++            b.center(
++                text,
++                x + 90.,
++                515.,
++                16f32.min(16. * 116. / width(text, 16.).max(1.)),
++                if on { LIGHT } else { PAPER },
++            );
++        }
++    }
++}
++#[cfg(all(test, feature = "visual-client"))]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_dock_catalogue_and_geometry() {
++        let mut d = Dock::default();
++        d.open(0);
++        let mut used = [[false; 6]; 9];
++        assert!(PAGES[0].modules.len() <= 32);
++        for (id, m) in PAGES[0].modules.iter().enumerate() {
++            assert!(m.tab < 4 && m.page < 9);
++            let mut seen = [false; 6];
++            for &s in &m.slots {
++                assert!(!seen[s]);
++                seen[s] = true;
++                used[m.page][s] = true;
++                if m.page > 0 && m.on > 0 && s == m.slots[0] {
++                    let item = &PAGES[m.page].items[s];
++                    assert!(item.min == 0 && item.max >= m.on && !item.labels.is_empty());
++                }
++            }
++            d.category(m.tab);
++            d.expand(id, 0.);
++            let tile = d.tiles(0.).find(|t| t.id == id).unwrap();
++            assert!(tile.y >= TOP && tile.y + tile.h <= END);
++        }
++        assert!(used.iter().flatten().all(|n| *n));
++        for size in 0..3 {
++            d.size = size;
++            for window in [(1920., 1080.), (320., 180.), (400., 300.), (640., 240.)] {
++                let f = d.frame(window);
++                assert!(f.x > 0. && f.y > 0. && f.k * W < window.0 && f.k * H < window.1);
++            }
++        }
++    }
++    #[test]
++    fn visual_dock_search_favourites_and_persistence() {
++        let mut d = Dock::default();
++        d.open(1);
++        for q in ["BETTER near", "Игроки", "nähe"] {
++            d.query = q.into();
++            d.rebuild();
++            assert!(d.visible.contains(&10));
++        }
++        d.star = 1 << 10;
++        d.size = 1;
++        let mut v = json!({});
++        d.store(&mut v);
++        let mut next = Dock::load(&v);
++        next.category(4);
++        assert_eq!(next.visible, vec![10]);
++        assert_eq!(next.size, 1);
++    }
++}
+diff --git a/crates/horizon-client/src/game/extras.rs b/crates/horizon-client/src/game/extras.rs
+index cc0755f7c1394c8f29fb37b82ad87f722b83f2a4..be6fe54f9ff0302b129d1f42c164bac8e215c59c 100644
+--- a/crates/horizon-client/src/game/extras.rs
++++ b/crates/horizon-client/src/game/extras.rs
+@@ -58,7 +58,7 @@ impl Game<'_> {
+         }
+         self.update_minimap();
+         // For mods (`render.frame-stats`).
+-        if self.mods.running() || (cfg!(feature = "visual-client") && self.visual_menu.flags[0]) {
++        if self.mods.running() || (cfg!(feature = "visual-client") && (self.visual_menu.flags[0] || self.visual_menu.studio.values[7][5]==2)) {
+             let now = self.extras_now();
+             self.extras.fps.record(now, elapsed.as_secs_f32() * 1000.0);
+         } else {
+diff --git a/crates/horizon-client/src/game/lens.rs b/crates/horizon-client/src/game/lens.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..aad78a8b9d31a35488f6082bf4c69829c01da525
+--- /dev/null
++++ b/crates/horizon-client/src/game/lens.rs
+@@ -0,0 +1,426 @@
++//! Visual's world styling and slot animation. All positions are in GUI units.
++//! Item icons, stack counts, armour and attack indicators remain native.
++use super::{Game, motion, studio};
++use horizon_client::{
++    extras::Corner,
++    extras_hud::Corners,
++    hud::HudBatch,
++    hud_layout::HotbarInputs,
++    studio_art::{Canvas, DIM, INK, PAPER, SLOT, width},
++};
++use std::time::Instant;
++
++#[derive(Default)]
++pub(super) struct Glide {
++    last: Option<Instant>,
++    position: f32,
++}
++impl Glide {
++    fn offset(&mut self, now: Instant, index: i32, enabled: bool, rate: f32) -> f32 {
++        let target = index as f32 * 20.;
++        let dt = self
++            .last
++            .replace(now)
++            .map_or(1., |v| now.saturating_duration_since(v).as_secs_f32());
++        if !enabled || dt > 0.3 {
++            self.position = target;
++        } else {
++            self.position += (target - self.position) * (1. - (-dt * 27. * rate).exp());
++        }
++        self.position - target
++    }
++}
++
++fn base(b: &mut Canvas<'_>, mode: i32, x: f32, y: f32, w: f32, h: f32, off: bool) {
++    let pad = h / 22.;
++    if mode == 2 && !off {
++        let cell = (w - 2. * pad) / 9.;
++        for i in 0..9 {
++            b.round(
++                x + pad + i as f32 * cell + pad,
++                y + pad,
++                cell - pad * 2.,
++                h - 2. * pad,
++                h / 5.,
++                0xe2191010,
++            );
++        }
++        return;
++    }
++    b.round(
++        x,
++        y,
++        w,
++        h,
++        h / 4.,
++        if mode == 3 { 0x7d100807 } else { 0xd9180f0d },
++    );
++    if mode == 1 {
++        b.round(
++            x + pad * 3.,
++            y + 0.33,
++            w - 6. * pad,
++            pad,
++            pad / 2.,
++            0x2dffffff,
++        );
++        if !off {
++            for i in 1..9 {
++                b.rect(
++                    x + pad + i as f32 * (w - 2. * pad) / 9.,
++                    y + h / 3.,
++                    0.6 * pad,
++                    h / 3.,
++                    0x31ffffff,
++                );
++            }
++        }
++    }
++}
++
++fn mark(b: &mut Canvas<'_>, s: [i32; 6], v: [i32; 6], x: f32, y: f32, size: f32, offset: f32) {
++    let pad = size / 24.;
++    let c = motion::tint(s, 255.);
++    if v[3] != 3 {
++        b.round(
++            x + pad,
++            y + pad,
++            size - pad * 2.,
++            size - pad * 2.,
++            size / 5.,
++            motion::tint(s, 118.),
++        );
++        b.round(
++            x + pad * 2.,
++            y + pad * 2.,
++            size - pad * 4.,
++            size - pad * 4.,
++            size / 6.,
++            0xc8180f0f,
++        );
++    }
++    let cx = x + size / 2. + offset;
++    let cy = y + size - pad * 2.;
++    let glow = s[3] as f32 * 0.01;
++    if glow > 0. {
++        b.glow(
++            cx,
++            cy - size / 4.,
++            size * 2. / 3.,
++            motion::tint(s, 135. * glow),
++        );
++        if offset.abs() > 0.35 && v[4] == 2 {
++            for j in 1..=6 {
++                let tx = cx + offset * j as f32 / 13.;
++                b.disc(
++                    tx,
++                    cy - (j % 3) as f32 * pad,
++                    pad,
++                    motion::tint(s, glow * (175. - j as f32 * 20.)),
++                );
++            }
++        }
++    }
++    b.round(x + size / 3., y + pad, size / 3., pad, pad / 2., c);
++    b.round(cx - size / 4., cy - pad, size / 2., 2. * pad, pad, c);
++    b.round(cx - size / 8., cy - pad, size / 4., pad, pad / 2., PAPER);
++}
++
++// Screen-space lights are kept away from the crosshair and never query the world.
++fn motes(b: &mut Canvas<'_>, s: [i32; 6], mode: i32, x: f32, y: f32, w: f32, h: f32, t: f32) {
++    if mode == 0 || !motion::active(s) {
++        return;
++    }
++    let rgb = match mode {
++        1 => 0x84e6ff,
++        2 => 0x5187ff,
++        _ => motion::tint(s, 0.),
++    };
++    let glow = s[3] as f32 * 0.01;
++    for j in 0..20 {
++        let f = (t * (0.063 + 0.012 * (j % 3) as f32) * if mode == 2 { 1.65 } else { 1. }
++            + j as f32 * 0.381966)
++            .fract();
++        let d = 0.027 + ((j * 13) % 19) as f32 * 0.009 + 0.018 * (t * 1.6 + j as f32).sin();
++        let px = x + w * if j % 2 == 0 { d } else { 1. - d };
++        let py = y + h * (0.93 - 0.88 * f);
++        let a = (std::f32::consts::PI * f).sin() * (0.81 + 0.19 * (j as f32 + t * 2.).cos());
++        let r = (h / 410.).clamp(0.52, 1.3) + 0.25 * (j % 2) as f32;
++        let color = |k: f32| rgb | (((k * a) as u32) << 24);
++        if glow > 0. {
++            b.glow(px, py, 6. * r, color(105. * glow));
++        }
++        b.disc(px, py, r, color(217.));
++        if mode == 3 && j % 3 == 0 {
++            b.face(
++                px - 3. * r,
++                py - 3. * r,
++                6. * r,
++                6. * r,
++                80.,
++                518.,
++                77.,
++                77.,
++                color(221.),
++            );
++        }
++    }
++}
++fn badge_width(fps: &str, ping: &str) -> f32 {
++    105. + if fps.is_empty() {
++        0.
++    } else {
++        width(fps, 18.) + 33.
++    } + if ping.is_empty() {
++        0.
++    } else {
++        width(ping, 18.) + 34.
++    }
++}
++fn badge(b: &mut Canvas<'_>, s: [i32; 6], x: f32, y: f32, fps: &str, ping: &str) {
++    b.round(x, y, badge_width(fps, ping), 42., 15., 0xdf170e0c);
++    b.icon(0, x + 6., y + 5., 31., motion::tint(s, 255.));
++    b.text("Visual", x + 39., y + 21., 18., PAPER);
++    let mut tx = x + 99.;
++    if !fps.is_empty() {
++        b.rect(tx + 4., y + 11., 1., 20., 0x35ffffff);
++        b.text(fps, tx + 18., y + 21., 18., PAPER);
++        tx += width(fps, 18.) + 33.;
++    }
++    if !ping.is_empty() {
++        for i in 0..3 {
++            let h = 5. * (i + 1) as f32;
++            b.rect(
++                tx + 5. * i as f32,
++                y + 28. - h,
++                3.,
++                h,
++                motion::tint(s, 240.),
++            );
++        }
++        b.text(ping, tx + 19., y + 21., 18., PAPER);
++    }
++}
++
++impl Game<'_> {
++    pub(super) fn lens_hotbar(&mut self, b: &mut HudBatch, i: &HotbarInputs) -> usize {
++        let v = self.visual_menu.studio.values[7];
++        if !cfg!(feature = "visual-client") || v[3] == 0 {
++            return 0;
++        }
++        let s = self.visual_menu.studio.values[6];
++        let offset = self.visual_menu.slot.offset(
++            Instant::now(),
++            i.selected,
++            v[4] != 0 && motion::active(s),
++            motion::rate(s),
++        );
++        let x = (b.width * 0.5).floor() - 91.;
++        let y = b.height - 22.;
++        let mut tile = Canvas {
++            ox: x,
++            oy: y,
++            k: 1.,
++            a: &self.gui.atlas,
++            b,
++        };
++        base(&mut tile, v[3], 0., 0., 182., 22., false);
++        if i.offhand {
++            base(
++                &mut tile,
++                v[3],
++                if i.right_handed { -29. } else { 182. },
++                -1.,
++                29.,
++                24.,
++                true,
++            );
++        }
++        mark(&mut tile, s, v, i.selected as f32 * 20., 0., 22., offset);
++        // Only the two plate sprites and the optional off-hand plate precede item draws.
++        2 + usize::from(i.offhand)
++    }
++    pub(super) fn lens_hud(&self, b: &mut HudBatch, corners: &mut Corners) {
++        let s = self.visual_menu.studio.values[6];
++        let v = self.visual_menu.studio.values[7];
++        if v[2] > 0 {
++            let (w, h) = (b.width, b.height);
++            let mut canvas = Canvas {
++                ox: 0.,
++                oy: 0.,
++                k: 1.,
++                a: &self.gui.atlas,
++                b,
++            };
++            motes(
++                &mut canvas,
++                s,
++                v[2],
++                0.,
++                0.,
++                w,
++                h,
++                self.started.elapsed().as_secs_f32() * motion::rate(s),
++            );
++        }
++        if v[5] == 0 {
++            return;
++        }
++        let mut fps = String::new();
++        let mut latency = String::new();
++        if v[5] == 2 {
++            let (n, _, _) = self.frame_reading();
++            if n > 0 {
++                fps = format!("{n} FPS");
++            }
++            if let Some(ping) = self.visual_latency() {
++                latency = format!("{ping} ms");
++            }
++        }
++        let k = 1. / 3.;
++        let (x, y) = corners.place(Corner::TopLeft, badge_width(&fps, &latency) * k, 42. * k);
++        let mut tile = Canvas {
++            ox: x,
++            oy: y,
++            k,
++            a: &self.gui.atlas,
++            b,
++        };
++        badge(&mut tile, s, 0., 0., &fps, &latency);
++    }
++}
++pub(super) fn preview(
++    b: &mut Canvas<'_>,
++    v: [i32; 6],
++    s: [i32; 6],
++    lang: usize,
++    t: f32,
++    hover: Option<usize>,
++) {
++    let mode = v[0];
++    let intensity = if mode == 0 { 0 } else { v[1] };
++    b.disc(642., 123., 5., motion::tint(s, 255.));
++    b.text(
++        ["Weltvorschau", "World preview", "Вид мира"][lang],
++        658.,
++        123.,
++        18.,
++        PAPER,
++    );
++    b.right(&format!("{intensity}%"), 970., 123., 16., DIM);
++    b.tex(
++        "visual/grades",
++        632.,
++        152.,
++        344.,
++        230.,
++        0.,
++        0.,
++        344.,
++        230.,
++        0xffffffff,
++    );
++    if mode > 0 {
++        b.tex(
++            "visual/grades",
++            632.,
++            152.,
++            344.,
++            230.,
++            344. * mode as f32,
++            0.,
++            344.,
++            230.,
++            0xffffff | (((intensity * 255 / 100) as u32) << 24),
++        );
++    }
++    motes(b, s, v[2], 632., 152., 344., 230., t);
++    if v[5] > 0 {
++        badge(b, s, 643., 164., if v[5] == 2 { "FPS" } else { "" }, "");
++    }
++    if v[3] > 0 {
++        base(b, v[3], 676., 338., 256., 32., false);
++        let j = if v[4] == 0 || !motion::active(s) {
++            4.
++        } else {
++            4. + 3.99 * (t * 1.88).sin()
++        };
++        mark(
++            b,
++            s,
++            v,
++            678. + j.round() * 28.,
++            339.,
++            30.,
++            (j - j.round()) * 28.,
++        );
++    }
++    b.center(
++        &studio::PAGES[8].items[0].format(mode, lang),
++        804.,
++        409.,
++        18.,
++        DIM,
++    );
++    for (i, names) in [
++        ["Farbwechsel", "Next grade", "Сменить цвет"],
++        ["Ansehen", "View world", "В игру"],
++    ]
++    .iter()
++    .enumerate()
++    {
++        let x = 632. + 178. * i as f32;
++        let over = hover == Some(23 + i);
++        b.round(
++            x,
++            438.,
++            166.,
++            50.,
++            12.,
++            if over { motion::tint(s, 255.) } else { SLOT },
++        );
++        b.icon(
++            if i == 0 { 14 } else { 16 },
++            x + 9.,
++            451.,
++            24.,
++            if over { INK } else { motion::tint(s, 255.) },
++        );
++        let label = names[lang];
++        b.center(
++            label,
++            x + 96.,
++            463.,
++            17f32.min(17. * 126. / width(label, 17.).max(1.)),
++            if over { INK } else { PAPER },
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_slot_glide_respects_pause_and_reduced_motion() {
++        use std::time::Duration;
++        let mut g = Glide::default();
++        let now = Instant::now();
++        assert_eq!(g.offset(now, 5, true, 1.), 0.);
++        let first = g.offset(now + Duration::from_millis(16), 7, true, 1.);
++        assert!(first < 0. && first > -40.);
++        let next = g.offset(now + Duration::from_millis(32), 7, true, 1.);
++        assert!(next > first && next < 0.);
++        assert_eq!(g.offset(now + Duration::from_millis(40), 3, false, 1.), 0.);
++        assert_eq!(g.offset(now + Duration::from_secs(2), 0, true, 1.), 0.);
++    }
++    #[test]
++    fn visual_world_defaults_and_classic_preset() {
++        let mut s = studio::Studio::load(&serde_json::json!({"studioKill":3,"worldGrade":99}));
++        assert_eq!(s.values[7], [0, 70, 0, 1, 1, 2]);
++        s.adjust(8, 7, 1);
++        assert_eq!(s.values[7], [0,70,0,0,0,0]);
++        assert_eq!(s.values[2][1], 3);
++        s.adjust(8, 6, 1);
++        assert_eq!(s.values[7], [2, 90, 1, 2, 2, 2]);
++    }
++}
+diff --git a/crates/horizon-client/src/game/motion.rs b/crates/horizon-client/src/game/motion.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..662eb62c59a859fad5c71bc42ac48a3a45f58538
+--- /dev/null
++++ b/crates/horizon-client/src/game/motion.rs
+@@ -0,0 +1,452 @@
++//! Presentation and local hit feedback. No extra textures or allocations per particle.
++use super::studio::{PAGES, PALETTE};
++use horizon_client::{
++    hud::{HudAtlas, HudBatch, rgba},
++    studio_art::{ACCENT, Canvas, DIM, HOT, INK, PAPER, SLOT, width},
++};
++use std::time::Instant;
++
++pub(super) const TABS: usize = 9;
++pub(super) const LEFT: f32 = -204.;
++pub(super) const PITCH: f32 = 50.;
++pub(super) const TILE: f32 = 186.;
++pub(super) const TOP: f32 = 99.;
++pub(super) const H: f32 = 44.;
++pub(super) fn tint(s: [i32; 6], a: f32) -> u32 {
++    let [r, g, b] = PALETTE[s[2] as usize];
++    rgba(r, g, b, a.clamp(0., 255.) as u8)
++}
++fn light(b: &mut Canvas<'_>, x: f32, y: f32, r: f32, c: u32) {
++    b.glow(x, y, r * 3.1, c);
++    b.disc(x, y, r, c);
++    b.disc(x, y, r * 0.49, c | 0xffffff);
++}
++fn spark(b: &mut Canvas<'_>, x: f32, y: f32, d: f32, a: f32, c: u32) {
++    for j in 0..2 {
++        let v = d * if j == 0 { 1. } else { 0.65 };
++        b.spin(
++            x,
++            y,
++            a + j as f32 * std::f32::consts::FRAC_PI_2,
++            -v * 0.13,
++            -v,
++            v * 0.26,
++            v * 2.,
++            134.,
++            390.,
++            2.,
++            2.,
++            c,
++        );
++    }
++}
++pub(super) fn active(s: [i32; 6]) -> bool {
++    s[0] != 0 && horizon_client::visual_look::motion()
++}
++pub(super) fn rate(s: [i32; 6]) -> f32 {
++    s[1] as f32 * 0.01
++}
++pub(super) fn tab(i: usize) -> usize {
++    if i == 8 { 26 } else { i + 15 }
++}
++fn orbit(b: &mut Canvas<'_>, s: [i32; 6], t: f32, switch: f32) {
++    let power = s[3] as f32 * 0.01;
++    let reveal = 1. - (1. - (t / 0.42).min(1.)).powi(3);
++    let pulse = (switch * std::f32::consts::PI).sin();
++    for side in [-1., 1.] {
++        let x0 = if side < 0. { -218. } else { 1024. };
++        let y0 = 341. + 198. * (t * 0.82 + side).sin();
++        b.glow(
++            x0,
++            y0,
++            210. * reveal,
++            tint(s, (98. + 32. * pulse) * power * reveal),
++        );
++        let len = if s[0] == 3 { 24 } else { 11 };
++        for j in (0..=len).rev() {
++            let v = t * if s[0] == 3 { 0.29 } else { 0.16 } + side * 1.6 - j as f32 * 0.012;
++            let z = 0.5 + 0.5 * (v * std::f32::consts::TAU).sin();
++            let y = 30. + 624. * z;
++            let x = x0
++                + side
++                    * reveal
++                    * (5. + if s[0] == 3 { 61. } else { 31. } * (z * std::f32::consts::PI).sin());
++            let f = (1. - j as f32 / (len + 1) as f32) * power * reveal;
++            b.glow(x, y, if s[0] == 3 { 23. } else { 14. }, tint(s, 58. * f));
++            if j == 0 {
++                light(b, x, y, 3., tint(s, 240. * f));
++                spark(b, x, y, 9., t, tint(s, 250. * f));
++            } else {
++                b.disc(x, y, if j < 9 { 2. } else { 1. }, tint(s, 202. * f * f));
++            }
++        }
++    }
++    if s[0] == 3 {
++        for j in 0..20 {
++            let v = (t * 0.15 + j as f32 * 0.38197).fract();
++            let x = -177. + 1180. * v;
++            let y = if j % 2 == 0 { 4. } else { 692. }
++                + if j % 2 == 0 { -1. } else { 1. }
++                    * reveal
++                    * (8. + 22. * (5.2 * t + j as f32).sin());
++            spark(
++                b,
++                x,
++                y,
++                2. + (j % 4) as f32,
++                t + j as f32,
++                tint(s, 174. * power * reveal * (std::f32::consts::PI * v).sin()),
++            );
++        }
++    }
++}
++#[derive(Default)]
++pub(super) struct Animation {
++    switched: Option<Instant>,
++    previous: usize,
++    pulse: Option<(Instant, usize)>,
++}
++impl Animation {
++    pub fn reset(&mut self, page: usize) {
++        self.switched = None;
++        self.pulse = None;
++        self.previous = page;
++    }
++    pub fn select(&mut self, page: usize) {
++        self.previous = page;
++        self.switched = Some(Instant::now());
++        self.pulse = None;
++    }
++    pub fn tap(&mut self, row: usize) {
++        self.pulse = Some((Instant::now(), row));
++    }
++    pub fn progress(&self, s: [i32; 6]) -> f32 {
++        if !active(s) {
++            return 1.;
++        }
++        self.switched.map_or(1., |at| {
++            (at.elapsed().as_secs_f32() * rate(s) / 0.31).min(1.)
++        })
++    }
++    pub fn row(&self, s: [i32; 6], i: usize) -> f32 {
++        if !active(s) {
++            return 1.;
++        }
++        self.pulse
++            .filter(|(_, row)| *row == i || *row > 5)
++            .map_or(1., |(at, _)| {
++                (at.elapsed().as_secs_f32() * rate(s) * 4.5).min(1.)
++            })
++    }
++    pub fn header(
++        &self,
++        b: &mut Canvas<'_>,
++        s: [i32; 6],
++        p: usize,
++        lang: usize,
++        t: f32,
++        hover: Option<usize>,
++    ) {
++        let mode = if active(s) { s[0] } else { 0 };
++        let power = s[3] as f32 / 100.;
++        let u = self.progress(s);
++        let accent = tint(s, 255.);
++        if mode >= 2 && power > 0. {
++            orbit(b, s, t, u);
++        }
++        b.round(-226., 4., 1254., 698., 29., 0x39000000);
++        b.panel(-222., 1., 1246., 690., 25., 0xf9191212);
++        b.round(-218., 5., 217., 682., 22., 0xdd211919);
++        b.rect(-30., 5., 29., 682., 0xff211919);
++        b.rect(-1., 20., 1., 650., 0x12ffffff);
++        b.rect(24., 87., 965., 1., 0x18ffffff);
++        b.rect(24., 608., 965., 1., 0x18ffffff);
++        b.glow(-160., 46., 87., tint(s, power * 63.));
++        b.icon(0, -195., 24., 46., accent);
++        b.face(-142., 36., 101., 25., 403., 384., 400., 99., PAPER);
++        b.rect(-199., 87., 172., 1., 0x18ffffff);
++        let target = TOP + PITCH * p as f32;
++        let cursor =
++            TOP + PITCH * (p as f32 + (self.previous as f32 - p as f32) * (1. - u).powi(3));
++        if mode != 0 && (cursor - target).abs() > 2. {
++            b.round(LEFT, cursor, TILE, H, 14., tint(s, 38.));
++        }
++        b.glow(LEFT + 23., cursor + H / 2., 67., tint(s, power * 93.));
++        b.round(LEFT, target, TILE, H, 13., accent);
++        b.round(-220., cursor + 9., 4., H - 18., 2., accent);
++        const ICONS: [usize; TABS] = [9, 10, 11, 12, 31, 20, 28, 23, 2];
++        for (i, page) in PAGES.iter().enumerate() {
++            let y = TOP + i as f32 * PITCH;
++            let selected = p == i;
++            let over = hover == Some(tab(i));
++            let shift = if mode == 0 {
++                0.
++            } else {
++                21. * (1. - (4.5 * t - 0.08 * i as f32).clamp(0., 1.)).powi(3)
++            };
++            if over && !selected {
++                b.round(LEFT, y, TILE, H, 13., 0x14ffffff);
++            }
++            let tx = LEFT
++                + 14.
++                + shift
++                + if over && !selected && mode != 0 {
++                    4.
++                } else {
++                    0.
++                };
++            b.icon(
++                ICONS.get(i).copied().unwrap_or(19),
++                tx,
++                y + 9.,
++                26.,
++                if selected {
++                    INK
++                } else if over {
++                    accent
++                } else {
++                    DIM
++                },
++            );
++            let name = &page.title[lang];
++            b.text(
++                name,
++                tx + 39.,
++                y + 22.,
++                19f32.min(19. * (128. - shift) / width(name, 19.).max(1.)),
++                if selected {
++                    INK
++                } else if over {
++                    PAPER
++                } else {
++                    0xfff1e5e6
++                },
++            );
++        }
++        b.round(LEFT - 1., 558., TILE + 2., 113., 13., 0x3cffffff);
++        b.tab_art(p, LEFT, 559., TILE, 109.);
++        b.face(LEFT, 607., TILE, 61., 208., 384., 64., 64., 0x95160b09);
++        b.round(LEFT, 657., TILE, 13., 4., 0xff211919);
++        if mode >= 2 {
++            for j in 0..13 {
++                let f = (t * 0.32 + j as f32 * 0.38197).fract();
++                let x = LEFT + 12. + (151. * j as f32 + t * 8.) % 157.;
++                let y = 651. - 80. * f;
++                let c = tint(s, 228. * power * (f * std::f32::consts::PI).sin());
++                if j % 3 == 0 {
++                    spark(b, x, y, 4., t + j as f32, c)
++                } else {
++                    b.disc(x, y, 1., c);
++                }
++            }
++        }
++        let shift = 23. * (1. - u).powi(3);
++        b.text(&PAGES[p].title[lang], 24. + shift, 31., 31., PAPER);
++        let desc = &PAGES[p].description[lang];
++        b.text(
++            desc,
++            25. + shift,
++            64.,
++            17f32.min(17. * (912. - shift) / width(desc, 17.).max(1.)),
++            DIM,
++        );
++        b.round(
++            949.,
++            22.,
++            44.,
++            44.,
++            12.,
++            if hover == Some(14) {
++                0x368767ff
++            } else {
++                0x10ffffff
++            },
++        );
++        b.icon(
++            13,
++            957.,
++            30.,
++            28.,
++            if hover == Some(14) { 0xff9378ff } else { PAPER },
++        );
++        if mode >= 2 && power > 0. {
++            let head = 24. + 955. * (t * 0.17).fract();
++            let f = ((head - 24.) / 100.).min(1.) * ((985. - head) / 60.).min(1.) * power;
++            for j in 0..15 {
++                let x = head - 6. * j as f32;
++                if x < 24. {
++                    break;
++                }
++                b.rect(x, 86., 6., 2., tint(s, 216. * f * (1. - j as f32 / 15.)));
++            }
++            b.glow(head, 87., 25., tint(s, 210. * f));
++        }
++    }
++}
++pub(super) fn scene(b: &mut Canvas<'_>, id: usize, x: f32, y: f32, w: f32, h: f32) {
++    b.tex(
++        "visual/nightfall",
++        x,
++        y,
++        w,
++        h,
++        1. + (id % 2) as f32 * 192.,
++        1. + (id / 2) as f32 * 128.,
++        190.,
++        126.,
++        0xffffffff,
++    );
++}
++fn beam(b: &mut Canvas<'_>, x: f32, y: f32, a: f32, l: f32, w: f32, c: u32) {
++    b.spin(x, y, a, -l, -w * 0.5, l, w, 134., 390., 2., 2., c);
++}
++fn fringe(b: &mut Canvas<'_>, w: f32, h: f32, s: [i32; 6], u: f32, kill: bool) {
++    if !(0.0..1.0).contains(&u) || s[3] == 0 {
++        return;
++    }
++    let strength = (std::f32::consts::PI * u).sin() * (1. - u).sqrt() * s[3] as f32 / 100.;
++    let reach = w.min(h) * if kill { 0.34 } else { 0.20 };
++    for side in [0., 1.] {
++        b.glow(side * w, h * 0.48, reach * 1.14, tint(s, 154. * strength));
++        let n = if kill { 15 } else { 8 };
++        for j in 0..n {
++            let f = j as f32 / n as f32;
++            let y = h * (0.16 + f * 0.68);
++            let x = w * side;
++            let angle = (y - h * 0.5).atan2(x - w * 0.5);
++            let r = reach * (0.23 + 0.24 * (j as f32 * 45.4).sin().abs()) * strength;
++            beam(b, x, y, angle, r, h * 0.015, tint(s, 51. * strength));
++            beam(
++                b,
++                x,
++                y,
++                angle,
++                r * 0.94,
++                (h * 0.004).max(0.7),
++                tint(s, 198. * strength),
++            );
++        }
++    }
++}
++pub(super) fn edge(batch: &mut HudBatch, a: &HudAtlas, s: [i32; 6], age: f32, kill: bool) {
++    let w = batch.width;
++    let h = batch.height;
++    let mut b = Canvas {
++        a,
++        b: batch,
++        ox: 0.,
++        oy: 0.,
++        k: 1.,
++    };
++    fringe(&mut b, w, h, s, age / if kill { 0.7 } else { 0.42 }, kill);
++}
++pub(super) fn preview(
++    b: &mut Canvas<'_>,
++    s: [i32; 6],
++    lang: usize,
++    t: f32,
++    play: Option<(f32, bool)>,
++    hover: Option<usize>,
++) {
++    let label = |v: [&'static str; 3]| v[lang];
++    let running = active(s);
++    let elapsed = play.map_or(if running { t % 2.24 } else { 0.52 }, |(age, _)| age);
++    let kill = play.is_none_or(|(_, k)| k);
++    let power = s[3] as f32 / 100.;
++    let n = if kill { 22 } else { 18 };
++    b.disc(642., 123., 5., tint(s, 255.));
++    b.text(
++        label(["Vorschau", "Preview", "Просмотр"]),
++        658.,
++        123.,
++        18.,
++        PAPER,
++    );
++    b.right(&format!("{}%", s[1]), 970., 123., 16., DIM);
++    let start = b.b.vertices.len();
++    scene(b, 2, 632., 152., 344., 230.);
++    b.rect(632., 152., 344., 230., 0x7d180a0a);
++    b.glow(
++        804.,
++        259.,
++        132.,
++        tint(s, power * (100. + 45. * (t * 4.).sin())),
++    );
++    b.motion(
++        n,
++        elapsed * 20.,
++        804.,
++        273.,
++        48. * s[4] as f32 / 100.,
++        PALETTE[s[2] as usize],
++    );
++    if s[5] & (if kill { 2 } else { 1 }) != 0 {
++        let (x, y) = (b.ox, b.oy);
++        b.ox += 632. * b.k;
++        b.oy += 152. * b.k;
++        fringe(
++            b,
++            344.,
++            230.,
++            s,
++            elapsed / if kill { 0.7 } else { 0.42 },
++            kill,
++        );
++        b.ox = x;
++        b.oy = y;
++    }
++    if running && s[0] >= 2 && power > 0. {
++        for j in 0..16 {
++            let f = ((j as f32) * 0.382 + t * 0.22).fract();
++            let x = 641. + (j * 47 % 322) as f32 + 8. * (t + j as f32).sin();
++            let y = 381. - 223. * f;
++            spark(
++                b,
++                x,
++                y,
++                2. + (j % 4) as f32,
++                t,
++                tint(s, power * 224. * (f * 3.14).sin()),
++            );
++        }
++    }
++    b.b.clip_preview_since(
++        start,
++        b.ox + 632. * b.k,
++        b.oy + 152. * b.k,
++        b.ox + 976. * b.k,
++        b.oy + 382. * b.k,
++    );
++    b.center(
++        if running {
++            label([
++                "Phönix und Blitzschnitt",
++                "Phoenix and arc slash",
++                "Феникс и разряд",
++            ])
++        } else {
++            label([
++                "Menübewegung aus",
++                "Menu motion off",
++                "Анимация меню выключена",
++            ])
++        },
++        804.,
++        408.,
++        16.,
++        DIM,
++    );
++    for (i, name) in [
++        label(["Blitzschnitt", "Arc slash", "Разряд"]),
++        label(["Phönix", "Phoenix", "Феникс"]),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let x = 632. + i as f32 * 178.;
++        let over = hover == Some(23 + i);
++        b.round(x, 438., 166., 50., 11., if over { ACCENT } else { SLOT });
++        b.icon(16, x + 11., 451., 24., if over { INK } else { HOT });
++        b.center(name, x + 94., 463., 17., if over { INK } else { PAPER });
++    }
++}
+diff --git a/crates/horizon-client/src/game/navigation.rs b/crates/horizon-client/src/game/navigation.rs
+index 77e1f2ea556986d5f9923065f06448f009e47ad3..da1105bc8092465f29709c85864f9b7d6f70999d 100644
+--- a/crates/horizon-client/src/game/navigation.rs
++++ b/crates/horizon-client/src/game/navigation.rs
+@@ -436,7 +436,7 @@ impl Navigation {
+             d.ceil() as i32
+         )
+     }
+-    pub(super) fn visible(&self, v: &[[i32; 6]; 5]) -> bool {
++    pub(super) fn visible(&self, v: &[[i32; 6]]) -> bool {
+         v[3][4] != 0
+             || v[3][5] != 0
+             || (v[4][0] != 0 && self.count() > 0)
+diff --git a/crates/horizon-client/src/game/near.rs b/crates/horizon-client/src/game/near.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f3a0aad787eab92492b00a88e6b15eb97b7df57
+--- /dev/null
++++ b/crates/horizon-client/src/game/near.rs
+@@ -0,0 +1,608 @@
++//! Optional local proximity display. No player tracking history, chat commands or network requests.
++use super::{Game, Screen, motion, studio};
++use horizon_client::{
++    extras::Corner,
++    extras_hud::Corners,
++    hud::HudBatch,
++    hud_layout::GuiDraw,
++    mobs::Mob,
++    scoreboard as sb,
++    studio_art::{ACCENT, Canvas, DIM, HOT, INK, PAPER, SLOT, width},
++};
++use horizon_core::geometry::Vec3;
++const BUDGET: usize = 16;
++#[derive(Default)]
++pub(super) struct Nearby {
++    rows: Vec<Row>,
++    sidebar: Option<[f32; 3]>,
++    config: [i32; 6],
++    last: u64,
++}
++struct Row {
++    tag: String,
++    skin: Option<String>,
++    distance: String,
++    height: String,
++    angle: f32,
++    fraction: f32,
++    team: bool,
++}
++impl Nearby {
++    /// Keep the server's actual sidebar clear, using the same two rectangles it paints.
++    /// No second scoreboard walk, sorting, text measurement or frame of lag.
++    pub(super) fn reserve_sidebar(&mut self, draws: &[GuiDraw]) {
++        self.sidebar = match draws {
++            [GuiDraw::Fill { x0, y0, .. }, GuiDraw::Fill { y1, .. }, ..]
++                if !self.rows.is_empty() =>
++            {
++                Some([*x0 as f32, *y0 as f32, *y1 as f32])
++            }
++            _ => None,
++        };
++    }
++    pub fn clear(&mut self) {
++        self.rows.clear();
++        self.sidebar = None;
++        self.config = [0; 6];
++        self.last = 0;
++    }
++    pub(super) fn bound_heads(&self, atlas: &horizon_client::hud::HudAtlas) -> usize {
++        self.rows
++            .iter()
++            .filter(|row| {
++                row.skin
++                    .as_ref()
++                    .is_some_and(|key| atlas.sprites.contains_key(key))
++            })
++            .count()
++    }
++    pub fn len(&self) -> usize {
++        self.rows.len()
++    }
++}
++fn bearing(dx: f64, dz: f64) -> f32 {
++    (-dx).atan2(dz) as f32
++}
++fn eligible(dist2: f64, radius: i32, group: i32, team: bool) -> bool {
++    dist2.is_finite()
++        && dist2 <= (radius * radius) as f64
++        && match group {
++            1 => team,
++            2 => !team,
++            _ => true,
++        }
++}
++fn row(name: &str, delta: [f64; 3], n: usize, team: bool, cfg: [i32; 6]) -> Row {
++    let [x, y, z] = delta;
++    let dist = (x * x + y * y + z * z).sqrt();
++    let mut tag = if cfg[4] == 2 {
++        format!("#{:02}", n + 1)
++    } else {
++        name.chars()
++            .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
++            .take(16)
++            .collect::<String>()
++    };
++    if tag.is_empty() {
++        tag = format!("#{:02}", n + 1);
++    }
++    if width(&tag, 19.) > 119. {
++        while width(&tag, 19.) > 98. {
++            tag.pop();
++        }
++        tag.push_str("...");
++    }
++    Row {
++        tag,
++        skin: None,
++        distance: if dist < 10. {
++            format!("{dist:.1} m")
++        } else {
++            format!("{dist:.0} m")
++        },
++        height: if cfg[4] == 1 && y.abs() >= 1.5 {
++            format!("{:+}", y.round() as i32)
++        } else {
++            String::new()
++        },
++        angle: if x.abs() + z.abs() < 0.05 {
++            0.
++        } else {
++            bearing(x, z)
++        },
++        fraction: ((x * x + z * z).sqrt() / cfg[1].max(1) as f64) as f32,
++        team,
++    }
++}
++impl Game<'_> {
++    pub(super) fn near_tick(&mut self) {
++        let cfg = self.visual_menu.studio.values[5];
++        let now = self.ticks as u64;
++        if cfg[0] == 0
++            || self.ui.hide_gui
++            || self.player.is_none()
++            || self.spectator()
++            || self.screen == Screen::Dead
++            || (self.lan.is_none() && self.remote.is_none())
++        {
++            if self.visual_menu.near.config[0] != 0 {
++                self.visual_menu.near.clear();
++            }
++            return;
++        }
++        let cache = &self.visual_menu.near;
++        if cache.config == cfg && now.wrapping_sub(cache.last) < 4 {
++            return;
++        }
++        let p = self.player.as_ref().unwrap();
++        let pos = p.position;
++        let eye = Vec3::new(pos.x, pos.y + f64::from(p.dimensions.eye_height), pos.z);
++        let viewer = self.player_team();
++        // Keep only the nearest candidates and cap eye rays even in crowded lobbies.
++        let mut candidates = Vec::with_capacity(BUDGET + 1);
++        let mut visit = |m: &Mob, name: &str| {
++            if !m.alive() || m.invisible || m.has_effect("minecraft:invisibility") {
++                return;
++            }
++            let delta = [
++                m.position.x - pos.x,
++                m.position.y - pos.y,
++                m.position.z - pos.z,
++            ];
++            let d2 = delta.iter().map(|n| n * n).sum::<f64>();
++            let team = self.score.board.players_team(name);
++            let ally = team.zip(viewer).is_some_and(|(a, b)| a.name == b.name);
++            if !eligible(d2, cfg[1], cfg[5], ally)
++                || !sb::name_shown(
++                    team,
++                    viewer,
++                    sb::NameView {
++                        discrete: m.extra.crouching,
++                        distance_sqr: d2,
++                        invisible_to_viewer: false,
++                        hud_hidden: false,
++                        is_camera: false,
++                        is_vehicle: false,
++                    },
++                )
++            {
++                return;
++            }
++            let key = (d2, m.id);
++            let at = candidates.partition_point(|(k, _, _, _, _, _)| *k < key);
++            if at >= BUDGET {
++                return;
++            }
++            let head = Vec3::new(m.position.x, m.eye_y(), m.position.z);
++            candidates.insert(
++                at,
++                (
++                    key,
++                    head,
++                    delta,
++                    ally,
++                    name.chars().take(16).collect::<String>(),
++                    // A host-side LAN model can use its base texture without a
++                    // custom skin override. Read exactly what the player model draws.
++                    (cfg[4] != 2 && cfg[0] & 1 != 0)
++                        .then(|| m.skin.as_deref().unwrap_or(&m.kind.texture).to_owned()),
++                ),
++            );
++            candidates.truncate(BUDGET);
++        };
++        if let Some(host) = &self.lan {
++            for (conn, m) in &host.models {
++                if let Some(g) = host.hub.guest(*conn)
++                    && host.hub.here(g)
++                    && g.loaded
++                    && !g.dead
++                    && !g.spectator()
++                {
++                    visit(m, &g.name);
++                }
++            }
++        }
++        if self.remote.is_some() {
++            for m in &self.mobs {
++                if &*m.kind.id == "minecraft:player"
++                    && let Some(name) = self.near_remote_name(m.id)
++                {
++                    visit(m, name);
++                }
++            }
++        }
++        let mut rows = std::mem::take(&mut self.visual_menu.near.rows);
++        rows.clear();
++        let world = self.mob_world_base(&[]);
++        for (_, head, delta, ally, name, skin) in candidates {
++            if world.line_of_sight(eye, head) {
++                let mut entry = row(&name, delta, rows.len(), ally, cfg);
++                entry.skin = skin;
++                rows.push(entry);
++                if rows.len() >= cfg[2] as usize {
++                    break;
++                }
++            }
++        }
++        self.visual_menu.near = Nearby {
++            sidebar: None,
++            rows,
++            last: now,
++            config: cfg,
++        };
++    }
++    pub(super) fn near_hud(&self, batch: &mut HudBatch, corners: &mut Corners) {
++        let s = &self.visual_menu.studio.values;
++        let cfg = s[5];
++        let rows = &self.visual_menu.near.rows;
++        if cfg[0] == 0 || rows.is_empty() || cfg != self.visual_menu.near.config {
++            return;
++        }
++        let (w, h) = size(cfg, rows.len());
++        let k = 0.46f32.min(batch.width / 840.).min(batch.height / 570.);
++        let corner = Corner::ALL[cfg[3] as usize];
++        let map = cfg[3] == 1
++            && (self.visual_menu.nav.bounds().is_some() && s[4][4] != 0
++                || s[4][0] == 2 && self.visual_menu.nav.count() > 0);
++        let map_floor = if map {
++            194. * 0.4f32.min(batch.height / 530.).min(batch.width / 780.)
++        } else {
++            0.
++        };
++        let (x, oy) = place_clear(
++            corners,
++            [batch.width, batch.height],
++            [w * k, h * k],
++            corner,
++            map_floor,
++            self.visual_menu.near.sidebar,
++        );
++        let mut b = Canvas {
++            a: &self.gui.atlas,
++            b: batch,
++            ox: x,
++            oy,
++            k,
++        };
++        panel(
++            &mut b,
++            cfg,
++            s[6],
++            rows,
++            self.yaw.to_radians(),
++            studio::language(&self.settings.language),
++            self.ticks as f32 / 20.,
++        );
++    }
++}
++/// Choose a clear spot on the requested side first. Very narrow windows
++/// may need the other column. Its minimap and panels are kept in the stack.
++fn place_clear(
++    corners: &mut Corners,
++    bounds: [f32; 2],
++    size: [f32; 2],
++    corner: Corner,
++    map_floor: f32,
++    sidebar: Option<[f32; 3]>,
++) -> (f32, f32) {
++    let [width, height] = bounds;
++    let [w, h] = size;
++    let (x, preferred) = corners.place(corner, w, h);
++    let fit = |y: f32| y.clamp(2., (height - h - 3.).max(2.));
++    let y = fit(preferred.max(map_floor));
++    if let Some([left, top, bottom]) = sidebar
++        && !corner.left()
++        && y + h > top - 4.
++        && y < bottom + 4.
++        && x + w > left - 4.
++    {
++        let beside = left - 4. - w;
++        if beside >= width * 0.5 + 12. {
++            return (beside, y);
++        }
++        if corner.top() && bottom + 4. + h <= height - 4. {
++            return (x, bottom + 4.);
++        }
++        if !corner.top() && top - 4. - h >= 2. {
++            return (x, top - 4. - h);
++        }
++        let opposite = if corner.top() {
++            Corner::TopLeft
++        } else {
++            Corner::BottomLeft
++        };
++        let (ox, oy) = corners.place(opposite, w, h);
++        return (ox, fit(oy));
++    }
++    (x, y)
++}
++fn size(c: [i32; 6], n: usize) -> (f32, f32) {
++    let list = c[0] & 1 != 0;
++    let radar = c[0] & 2 != 0;
++    (
++        if list { 268. } else { 180. },
++        44. + if radar { 141. } else { 0. } + if list { n as f32 * 32. } else { 0. },
++    )
++}
++fn head(b: &mut Canvas<'_>, x: f32, y: f32, r: f32, a: f32, c: u32) {
++    // A rotating chevron. Yaw zero looks towards positive Z, right is negative X.
++    let (dy, dx) = a.sin_cos();
++    for side in [-1., 1.] {
++        b.spin(
++            x + r * dy,
++            y - r * dx,
++            a + side * 0.55,
++            -1.7,
++            -0.5,
++            3.4,
++            r * 1.6,
++            134.,
++            390.,
++            2.,
++            2.,
++            c,
++        );
++    }
++}
++fn panel(
++    b: &mut Canvas<'_>,
++    cfg: [i32; 6],
++    s: [i32; 6],
++    rows: &[Row],
++    yaw: f32,
++    lang: usize,
++    time: f32,
++) {
++    let (w, h) = size(cfg, rows.len());
++    let accent = motion::tint(s, 255.);
++    b.panel(0., 0., w, h, 13., 0xe9181516);
++    b.icon(4, 11., 10., 20., 0xff3d78ff);
++    b.text(&studio::PAGES[6].title[lang], 39., 20., 18., PAPER);
++    b.rect(9., 36., w - 18., 1., 0x24ffffff);
++    b.right(&format!("{} m", cfg[1]), w - 13., 20., 16., DIM);
++    let mut top = 38.;
++    let color = |r: &Row, i: usize| {
++        if r.team {
++            0xffb7f95c
++        } else if i == 0 {
++            accent
++        } else {
++            0xffedd7ba
++        }
++    };
++    if cfg[0] & 2 != 0 {
++        let x = w * 0.5;
++        let y = top + 66.;
++        b.glow(x, y, 91., motion::tint(s, 0.82 * s[3] as f32));
++        b.disc(x, y, 65., 0x66e8cdbb);
++        b.disc(x, y, 63., 0xfa2b211f);
++        b.disc(x, y, 34., 0x40fcdfc9);
++        b.disc(x, y, 32., 0xff302722);
++        b.rect(x - 63., y - 0.8, 126., 1.6, 0x33ffffff);
++        b.rect(x - 0.8, y - 63., 1.6, 126., 0x33ffffff);
++        if motion::active(s) && s[3] > 0 {
++            let turn = time * 1.65 * motion::rate(s);
++            b.spin(
++                x,
++                y,
++                turn,
++                -0.6,
++                -62.,
++                1.2,
++                62.,
++                134.,
++                390.,
++                2.,
++                2.,
++                motion::tint(s, s[3] as f32),
++            );
++        }
++        head(b, x, y, 6., 0., PAPER);
++        for (i, p) in rows.iter().enumerate().rev() {
++            let (dx, dz) = (p.angle - yaw).sin_cos();
++            let d = 10. + p.fraction.min(1.) * 47.;
++            let (px, py) = (x + dx * d, y - dz * d);
++            b.disc(px, py, 7., INK);
++            b.disc(px, py, 5., color(p, i));
++        }
++        top += 141.;
++    }
++    if cfg[0] & 1 != 0 {
++        for (i, p) in rows.iter().enumerate() {
++            let y = top + i as f32 * 32. + 14.;
++            if i == 0 {
++                b.round(6., y - 15., w - 12., 30., 7., 0x18ffffff);
++            }
++            // Use the current sprite key, not a saved UV. Slots may be evicted between ticks.
++            if let Some(key) = p
++                .skin
++                .as_deref()
++                .filter(|key| cfg[4] != 2 && b.a.sprites.contains_key(*key))
++            {
++                b.tex(key, 13., y - 10., 20., 20., 8., 8., 8., 8., u32::MAX);
++                b.tex(key, 12., y - 11., 22., 22., 40., 8., 8., 8., u32::MAX);
++            } else {
++                b.round(12., y - 11., 22., 22., 6., 0x16ffffff);
++                b.icon(4, 15., y - 8., 16., DIM);
++            }
++            let w_name = if p.height.is_empty() { 128. } else { 96. };
++            let text_size = 18f32.min(18. * w_name / width(&p.tag, 18.).max(1.));
++            b.text(
++                &p.tag,
++                42.,
++                y,
++                text_size,
++                if p.team { 0xffc1e87e } else { PAPER },
++            );
++            b.right(&p.height, 175., y, 15., DIM);
++            b.right(&p.distance, w - 34., y, 17., PAPER);
++            head(
++                b,
++                w - 18.,
++                y,
++                8.,
++                p.angle - yaw,
++                if p.team { 0xffc1e87e } else { 0xff3d78ff },
++            );
++        }
++    }
++}
++pub(super) fn preview(
++    b: &mut Canvas<'_>,
++    mut cfg: [i32; 6],
++    s: [i32; 6],
++    lang: usize,
++    t: f32,
++    hover: Option<usize>,
++) {
++    let label = |v: [&'static str; 3]| v[lang];
++    let enabled = cfg[0] != 0;
++    if !enabled {
++        cfg[0] = 3;
++    }
++    b.disc(642., 123., 5., 0xffc7ffa0);
++    b.text(
++        label(["Beispiel", "Example", "Пример"]),
++        658.,
++        123.,
++        18.,
++        PAPER,
++    );
++    b.right(&format!("{} m", cfg[1]), 970., 123., 16., DIM);
++    motion::scene(b, 0, 632., 152., 344., 230.);
++    b.rect(632., 152., 344., 230., 0x651e0c08);
++    let mut rows = Vec::with_capacity(5);
++    for (i, name) in ["Luna", "Kai", "Nova", "Oslo", "Pico"].iter().enumerate() {
++        let team = i % 2 == 1;
++        if cfg[5] == 1 && !team || cfg[5] == 2 && team {
++            continue;
++        }
++        let d = cfg[1] as f64 * (0.2 + i as f64 * 0.15);
++        let a = i as f64 * 2.35 + 0.75;
++        rows.push(row(
++            name,
++            [a.sin() * d, if i % 2 == 0 { 2. } else { -1. }, a.cos() * d],
++            rows.len(),
++            team,
++            cfg,
++        ));
++        if rows.len() >= cfg[2] as usize {
++            break;
++        }
++    }
++    let (w, h) = size(cfg, rows.len());
++    let (x, y, k) = (b.ox, b.oy, b.k);
++    let f = (209. / h).min(0.82);
++    b.ox += k * (if cfg[3] % 2 == 0 { 644. } else { 964. - w * f });
++    b.oy += k * (if cfg[3] < 2 { 163. } else { 371. - h * f });
++    b.k *= f;
++    panel(b, cfg, s, &rows, t * 0.43, lang, t);
++    (b.ox, b.oy, b.k) = (x, y, k);
++    b.center(
++        label([
++            "Nur Spieler in Sichtlinie",
++            "Line of sight only",
++            "Только в прямой видимости",
++        ]),
++        804.,
++        408.,
++        16.,
++        DIM,
++    );
++    let title = if enabled {
++        label(["Ausschalten", "Turn off", "Выключить"])
++    } else {
++        label(["Nähe aktivieren", "Enable Near", "Включить радар"])
++    };
++    let hot = matches!(hover, Some(23 | 24));
++    b.round(
++        632.,
++        438.,
++        344.,
++        50.,
++        12.,
++        if hot {
++            HOT
++        } else if enabled {
++            SLOT
++        } else {
++            ACCENT
++        },
++    );
++    b.center(
++        title,
++        804.,
++        463.,
++        18.,
++        if hot || !enabled { INK } else { PAPER },
++    );
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn visual_near_layout_keeps_sidebars_clear() {
++        let mut layout = Corners::new(700., 400., 25.);
++        let at = place_clear(
++            &mut layout,
++            [700., 400.],
++            [120., 145.],
++            Corner::TopRight,
++            76.,
++            Some([580., 108., 251.]),
++        );
++        assert_eq!(at, (456., 76.));
++        let mut short = Corners::new(460., 310., 0.);
++        let at = place_clear(
++            &mut short,
++            [460., 310.],
++            [120., 96.],
++            Corner::TopRight,
++            0.,
++            Some([320., 80., 195.]),
++        );
++        assert_eq!(at, (338., 199.));
++        let mut tiny = Corners::new(320., 220., 0.);
++        tiny.place(Corner::TopLeft, 50., 16.);
++        let at = place_clear(
++            &mut tiny,
++            [320., 220.],
++            [92., 130.],
++            Corner::TopRight,
++            0.,
++            Some([180., 28., 160.]),
++        );
++        assert_eq!(at, (2., 20.));
++        let mut clear = Corners::new(640., 410., 25.);
++        assert_eq!(
++            place_clear(
++                &mut clear,
++                [640., 410.],
++                [110., 100.],
++                Corner::TopRight,
++                0.,
++                None
++            ),
++            (528., 27.)
++        );
++    }
++    #[test]
++    fn visual_near_limits_visibility_and_rotates() {
++        assert!(!eligible(f64::NAN, 48, 0, true));
++        assert!(!eligible(49. * 49., 48, 0, true));
++        assert!(eligible(48. * 48., 48, 1, true));
++        assert!(!eligible(1., 48, 1, false));
++        assert!(!eligible(1., 48, 2, true));
++        assert!(eligible(1., 48, 2, false));
++        assert_eq!(bearing(0., 1.), 0.);
++        assert!((bearing(-1., 0.) - std::f32::consts::FRAC_PI_2).abs() < 0.001);
++        assert!(bearing(1., 0.) < 0.);
++        let r = row("Sample", [3., 2., 4.], 1, false, [1, 48, 3, 1, 2, 0]);
++        assert_eq!(r.tag, "#02");
++        assert_eq!(r.height, "");
++        for mode in 1..=3 {
++            let (w, h) = size([mode, 96, 5, 0, 0, 0], 5);
++            assert!(w <= 268. && h <= 345.);
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/options.rs b/crates/horizon-client/src/game/options.rs
+index d8dc8a791858e5641fb06426a3e9a63439f803ab..e2760ef140ef83017057e74fed384dfcc75b77f3 100644
+--- a/crates/horizon-client/src/game/options.rs
++++ b/crates/horizon-client/src/game/options.rs
+@@ -169,7 +169,7 @@ impl Game<'_> {
+     }
+     pub(super) fn options_key(&mut self, key: KeyCode, text: Option<&str>) -> Result<()> {
+         if self.visual_open() {
+-            self.visual_key(key);
++            if !self.visual_text(key,text){self.visual_key(key);}
+             return Ok(());
+         }
+         let mut ui = std::mem::take(&mut self.ui.options);
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 229d2c5d6be88646f26aae530e04795c6978739e..f756138e5a7ac96324577c9c01fd3c953b5faad7 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -669,6 +669,11 @@ impl Game<'_> {
+                 .unwrap_or("minecraft:air"),
+         )
+     }
++    /// Display only the tab-list latency supplied for this connection.
++    pub(super) fn visual_latency(&self) -> Option<i32> {
++        let r = self.remote.as_ref()?;
++        r.tab_players.get(&r.profile).map(|p| p.latency).filter(|v| *v >= 0)
++    }
+     /// The server's network id of a mob effect (`brewing::EFFECTS` id).
+     pub(super) fn remote_effect_network_id(&self, effect: &str) -> Option<i32> {
+         let r = self.remote.as_ref()?;
+@@ -6143,6 +6148,13 @@ impl Game<'_> {
+         }))
+     }
+ 
++    pub(super) fn near_remote_name(&self, id: u32) -> Option<&str> {
++        let r = self.remote.as_ref()?;
++        let uuid = r.level_players.get(&(id as i32))?;
++        let info = r.tab_players.get(uuid)?;
++        if info.game_mode == SPECTATOR { return None; }
++        self.remote_player_name(id)
++    }
+     pub(super) fn remote_player_name(&self, id: u32) -> Option<&str> {
+         let r = self.remote.as_ref()?;
+         let uuid = r.level_players.get(&(id as i32))?;
+diff --git a/crates/horizon-client/src/game/scoreboard.rs b/crates/horizon-client/src/game/scoreboard.rs
+index 397434f1f06d832ef2824ced282492db864769e0..b7f3416235d52e6f159d6aefb8944a5d9726eb7c 100644
+--- a/crates/horizon-client/src/game/scoreboard.rs
++++ b/crates/horizon-client/src/game/scoreboard.rs
+@@ -635,21 +635,19 @@ impl Game<'_> {
+     }
+ 
+     /// `Hud.extractScoreboardSidebar` / `displayScoreboardSidebar`.
+-    pub(super) fn draw_scoreboard(&self, batch: &mut HudBatch) {
+-        let board = &self.score.board;
++    pub(super) fn sidebar_draws(&self, batch: &HudBatch) -> Vec<hud_layout::GuiDraw> {
+         let Some(objective) = self.sidebar_objective() else {
+-            return;
++            return Vec::new();
+         };
+-        let draws = hud_overlays::sidebar(
++        hud_overlays::sidebar(
+             batch.width as i32,
+             batch.height as i32,
+-            board,
++            &self.score.board,
+             objective,
+             &self.gui.atlas.font,
+             self.settings.text_background(0.3),
+             self.settings.text_background(0.4),
+-        );
+-        hud_layout::paint(batch, &self.gui.atlas, &draws);
++        )
+     }
+ }
+ 
+diff --git a/crates/horizon-client/src/game/studio.rs b/crates/horizon-client/src/game/studio.rs
+index 8180232637f13c801509aae0acf877411576d611..dc400cfd24f762bba7685fe200722762936873c9 100644
+--- a/crates/horizon-client/src/game/studio.rs
++++ b/crates/horizon-client/src/game/studio.rs
+@@ -52,8 +52,21 @@ pub(super) struct Preset {
+     pub values: [i32; 6],
+ }
+ #[derive(Deserialize)]
++pub(super) struct Module {
++    pub tab: usize,
++    pub page: usize,
++    pub slots: Vec<usize>,
++    pub on: i32,
++    pub name: Label,
++    pub hint: Label,
++    pub tags: String,
++}
++#[derive(Deserialize)]
+ pub(super) struct Page {
++    #[serde(default)]
++    pub modules: Vec<Module>,
+     pub title: Label,
++    pub description: Label,
+     pub items: Vec<Item>,
+     pub presets: Vec<Preset>,
+ }
+@@ -89,8 +102,8 @@ const SOUNDS: [&str; 4] = [
+ ];
+ #[derive(Default)]
+ pub(super) struct Studio {
+-    // Style, weapon and feedback, six controls per page, in studio-catalog order.
+-    pub values: [[i32; 6]; 5],
++    // Eight settings pages, excluding the HUD switches. Keep in studio-catalog order.
++    pub values: [[i32; 6]; 8],
+     recent: Vec<(i32, u32, [f64; 3])>,
+     bursts: Vec<Burst>,
+     last_pos: Option<([f64; 3], bool)>,
+@@ -99,8 +112,19 @@ pub(super) struct Studio {
+ struct Burst {
+     at: [f64; 3],
+     effect: i32,
+-    age: u32,
++    age: f32,
++    preview: bool,
+ }
++pub(super) fn impact(n: i32, kill: bool) -> i32 {
++    match (n, kill) {
++        (1..=3,false) => n, (1..=3,true) => n + 3,
++        (4..=6,false) => n + 14, (4..=6,true) => n + 17, _ => 0
++    }
++}
++pub(super) fn trail_id(n: i32) -> i32 {
++    match n { 1..=4=>n + 6,5..=6=>n+19,_=>0 }
++}
++fn combat(id: i32) -> bool { matches!(id, 1..=6|18..=23) }
+ impl Studio {
+     pub fn load(v: &serde_json::Value) -> Self {
+         let mut s = Self::default();
+@@ -152,16 +176,21 @@ impl Studio {
+             * Mat4::from_scale(Vec3::splat(size as f32 / 100.))
+     }
+     pub fn marker_visible(&self) -> bool {
+-        self.values[2][5] != 0
++        (self.values[2][5] != 0 || self.values[6][5] != 0)
+             && self
+                 .marker
+-                .is_some_and(|(t, _)| t.elapsed().as_millis() < 480)
++                .is_some_and(|(t, _)| t.elapsed().as_millis() < 1400)
+     }
+     pub fn draw_marker(&self, b: &mut HudBatch, a: &HudAtlas) {
+         let Some((t, kill)) = self.marker else {
+             return;
+         };
+-        let k = t.elapsed().as_secs_f32() / if kill { 0.48 } else { 0.27 };
++        let motion = self.values[6];
++        let age = t.elapsed().as_secs_f32() * motion[1] as f32 * 0.01;
++        if motion[5] & if kill { 2 } else { 1 } != 0 && age < 0.7 && motion[3] != 0 {
++            super::motion::edge(b, a, motion, age, kill);
++        }
++        let k = age / if kill { 0.48 } else { 0.27 };
+         if k >= 1. || self.values[2][5] == 0 {
+             return;
+         }
+@@ -204,13 +233,13 @@ impl Studio {
+             return;
+         }
+         if self.bursts.len() >= 48 {
+-            let at = self.bursts.iter().position(|b| b.effect > 6);
+-            if at.is_none() && effect > 6 {
++            let at = self.bursts.iter().position(|b| !combat(b.effect));
++            if at.is_none() && !combat(effect) {
+                 return;
+             }
+             self.bursts.remove(at.unwrap_or(0));
+         }
+-        self.bursts.push(Burst { at, effect, age: 0 });
++        self.bursts.push(Burst { at, effect, age: 0., preview: false });
+     }
+     fn record(&mut self, id: i32, tick: u32, at: Option<[f64; 3]>) {
+         self.recent
+@@ -246,7 +275,7 @@ impl Game<'_> {
+             return;
+         }
+         let settings = self.visual_menu.studio.values[2];
+-        if !ours || settings == [0, 0, 0, 0, settings[4], 0] {
++        if !ours || (self.visual_menu.studio.values[6][5] == 0 && settings == [0, 0, 0, 0, settings[4], 0]) {
+             self.visual_menu.studio.record(id, self.ticks as u32, None);
+             return;
+         }
+@@ -273,34 +302,37 @@ impl Game<'_> {
+     }
+     pub(super) fn visual_feedback(&mut self, at: [f64; 3], kill: bool) {
+         let m = &mut self.visual_menu.studio;
+-        let [hit, death, hit_sound, kill_sound, _, marker] = m.values[2];
+-        if marker != 0 {
++        let choice=m.values[2][usize::from(kill)];
++        self.visual_feedback_as(at,kill,choice);
++    }
++    fn visual_feedback_as(&mut self, at: [f64; 3], kill: bool, choice:i32) {
++        let m = &mut self.visual_menu.studio;
++        let [_, _, hit_sound, kill_sound, _, marker] = m.values[2];
++        if marker != 0 || (m.values[6][5] & (if kill { 2 } else { 1 })) != 0 {
+             m.marker = Some((Instant::now(), kill));
+         }
+-        m.queue(
+-            at,
+-            if kill {
+-                if death > 0 { death + 3 } else { 0 }
+-            } else {
+-                hit
+-            },
+-        );
++        m.queue(at, impact(choice, kill));
+         self.visual_sound(if kill { kill_sound } else { hit_sound });
+     }
+     pub(super) fn visual_preview(&mut self, kill: bool) {
+         if let Some(p) = &self.player {
+-            let (s, c) = (self.yaw as f64).to_radians().sin_cos();
+-            let at = [
+-                p.position.x - s * 3.2,
+-                p.position.y
+-                    + if kill && self.visual_menu.studio.values[2][1] == 2 {
+-                        1.0
+-                    } else {
+-                        1.54
+-                    },
+-                p.position.z + c * 3.2,
++            let m = &mut self.visual_menu.studio;
++            m.bursts.retain(|b| !b.preview);
++            // The preview can audition a sample without changing the saved setting.
++            let choice=match m.values[2][usize::from(kill)] {0 if kill=>5, 0=>4, id=>id};
++            let range = if choice >= 4 { 4.65 } else { 3.2 };
++            let (s,c)=(self.yaw as f64).to_radians().sin_cos();
++            let (u,v)=(self.pitch as f64).to_radians().sin_cos();
++            let at=[
++                p.position.x - s*v*range,
++                p.position.y + f64::from(p.dimensions.eye_height) - u*range
++                    - if kill && choice==2 {0.6} else {0.08},
++                p.position.z + c*v*range,
+             ];
+-            self.visual_feedback(at, kill);
++            self.visual_feedback_as(at, kill,choice);
++            if let Some(b)=self.visual_menu.studio.bursts.last_mut() {
++                b.preview=true;
++            }
+         }
+     }
+     pub(super) fn visual_tick(&mut self) {
+@@ -308,6 +340,7 @@ impl Game<'_> {
+             return;
+         }
+         self.nav_tick();
++        self.near_tick();
+         let m = &mut self.visual_menu.studio;
+         let [_, trail, _, density, aura, steps] = m.values[0];
+         let Some(pl) = self.player.as_ref() else {
+@@ -318,9 +351,10 @@ impl Game<'_> {
+             m.last_pos = None;
+             return;
+         }
++        let speed = m.values[6][1] as f32 * 0.01;
+         m.bursts.retain_mut(|b| {
+-            b.age += 1;
+-            b.age < duration(b.effect)
++            b.age += speed;
++            b.age < duration(b.effect) as f32
+         });
+         let ticks = self.ticks as u32;
+         let (x, y, z) = (pl.position.x, pl.position.y, pl.position.z);
+@@ -336,7 +370,7 @@ impl Game<'_> {
+             if d2 > 0.0004 && d2 < 9.0 && (y - py).abs() < 2. {
+                 if trail != 0 && (density != 1 || ticks % 2 == 0) {
+                     let side = if ticks % 2 == 0 { 0.106 } else { -0.106 } / d2.sqrt();
+-                    m.queue([px + dz * side, py + 0.10, pz - dx * side], 6 + trail);
++                    m.queue([px + dz * side, py + 0.10, pz - dx * side], trail_id(trail));
+                     if density == 3 {
+                         m.queue(
+                             [
+@@ -344,7 +378,7 @@ impl Game<'_> {
+                                 py + 0.16,
+                                 pz + dz * 0.5 + dx * side,
+                             ],
+-                            6 + trail,
++                            trail_id(trail),
+                         );
+                     }
+                 }
+@@ -381,7 +415,7 @@ impl Game<'_> {
+             sample(id, t, tint, |quad, color| {
+                 for p in quad {
+                     out.push(Vertex {
+-                        pos: (delta + rot * Vec3::from_array(p)).to_array(),
++                        pos: (delta + rot * Vec3::from_array(p) * if combat(id) { s.values[6][4] as f32 * 0.01 } else { 1. }).to_array(),
+                         uv,
+                         layer: horizon_client::gfx::TRANSLUCENT_PARTICLE_OVERLAY,
+                         color,
+@@ -396,7 +430,7 @@ impl Game<'_> {
+             draw(
+                 glam::DVec3::from_array(b.at),
+                 b.effect,
+-                b.age as f32 + alpha,
++                b.age + alpha * s.values[6][1] as f32 * 0.01,
+             );
+         }
+         if aura != 0
+@@ -406,7 +440,7 @@ impl Game<'_> {
+             draw(
+                 glam::DVec3::new(p.position.x, p.position.y, p.position.z),
+                 10 + aura,
+-                (self.ticks % 60) as f32 + alpha,
++                (((self.ticks % 6000) as f32 + alpha) * s.values[6][1] as f32 * 0.01) % 60.,
+             );
+         }
+     }
+@@ -502,7 +536,7 @@ mod tests {
+     fn visual_catalog_roundtrip_and_bounds() {
+         let mut v = serde_json::json!({"custom":true,"swordSize":7777,"studioHat":1});
+         let mut s = Studio::load(&v);
+-        assert_eq!(PAGES.len(), 6);
++        assert_eq!(PAGES.len(), 9);
+         assert_eq!(s.values[0][0], 1);
+         assert_eq!(s.values[1][1], 100);
+         assert_eq!(s.weapon(false, 0.), Mat4::IDENTITY);
+@@ -529,6 +563,22 @@ mod tests {
+         assert_eq!(s.values, Studio::load(&v).values);
+     }
+     #[test]
++    fn visual_effect_ids_are_stable_and_not_confused_with_trails() {
++        let ids = (1..=6).flat_map(|n|[impact(n,false),impact(n,true),trail_id(n)]).collect::<std::collections::BTreeSet<_>>();
++        assert_eq!(ids.len(),18);
++        for id in ids {assert!(duration(id)>0)}
++        assert_eq!(impact(0,true),0);
++        assert_eq!(impact(3,true),6);
++        assert_eq!(trail_id(4),10);
++        let mut s=Studio::default();
++        for _ in 0..48 {s.queue([0.;3],22);}
++        s.queue([1.;3],24);
++        assert!(s.bursts.iter().all(|b|b.effect==22));
++        s.bursts[2].effect=24;
++        s.queue([0.;3],18);
++        assert!(s.bursts.iter().all(|b|combat(b.effect)));
++    }
++    #[test]
+     fn visual_death_requires_our_recent_hit_once() {
+         let mut s = Studio::default();
+         s.record(2, 1, Some([0.; 3]));
+diff --git a/crates/horizon-client/src/game/visual.rs b/crates/horizon-client/src/game/visual.rs
+index 43d819b4c8c6b8d6452fe36af08b90bcd2c02bc4..5906235d3d51229c0976299873893e2dba765f97 100644
+--- a/crates/horizon-client/src/game/visual.rs
++++ b/crates/horizon-client/src/game/visual.rs
+@@ -1,5 +1,7 @@
+ //! Visual's local HUD and quick controls. No input synthesis, gameplay or packet hooks.
+-use super::{Game, Screen};
++#[path = "dock.rs"]
++mod dock;
++use super::{Game, Screen, motion};
+ use horizon_client::visual_look;
+ use horizon_client::{
+     extras::Corner,
+@@ -26,11 +28,15 @@ const FAR: &[u32] = &[
+ 
+ #[derive(Default)]
+ pub(super) struct VisualMenu {
++    dock: dock::Dock,
+     pub(super) previous: Option<Screen>,
+     pub(super) flags: [bool; 6],
+     pub(super) page: usize,
+     pub(super) studio: super::studio::Studio,
++    pub(super) slot: super::lens::Glide,
+     pub(super) nav: super::navigation::Navigation,
++    pub(super) near:super::near::Nearby,
++    anim:motion::Animation,
+     style: u8,
+     color: u32,
+     focus: usize,
+@@ -62,6 +68,8 @@ impl VisualMenu {
+         }
+         Self {
+             flags,
++            dock: dock::Dock::load(&v),
++            page: 1,
+             studio: super::studio::Studio::load(&v),
+             style: v["crosshairStyle"].as_u64().unwrap_or(0).min(2) as u8,
+             color: v["crosshairColor"]
+@@ -89,6 +97,7 @@ impl VisualMenu {
+         v["crosshairStyle"] = json!(self.style);
+         v["crosshairColor"] = json!(self.color);
+         self.studio.write(&mut v);
++        self.dock.store(&mut v);
+         for (i, key) in NAMES.iter().enumerate() {
+             v[*key] = json!(self.flags[i]);
+         }
+@@ -104,6 +113,8 @@ impl VisualMenu {
+         cfg!(feature = "visual-client")
+             && (self.flags[..4].iter().any(|&v| v)
+                 || self.studio.marker_visible()
++                || self.studio.values[7][5] > 0 || self.studio.values[7][2] > 0
++                || self.near.len()>0
+                 || self.nav.visible(&self.studio.values))
+     }
+ }
+@@ -137,13 +148,13 @@ impl Rect {
+ struct Layout {
+     frame: Rect,
+     k: f32,
+-    buttons: [Rect; 24],
++    buttons: [Rect; 27],
+ }
+ impl Layout {
+     fn new((width, height): (f32, f32)) -> Self {
+-        let k = (width / 1350.).min(height / 852.);
+-        let x = (width - 1008. * k) * 0.5;
+-        let y = (height - 612. * k) * 0.5;
++        let k = (width / 1450.).min(height / 818.);
++        let x = (width - 802. * k) * 0.5;
++        let y = (height - 692. * k) * 0.5;
+         // Compute shared edges in the same order. Separately scaling the
+         // width or height can make a boundary select the adjacent row.
+         let area = |l: f32, t: f32, w: f32, h: f32| {
+@@ -151,7 +162,7 @@ impl Layout {
+             let top = y + t * k;
+             Rect(left, top, (x + (l + w) * k) - left, (y + (t + h) * k) - top)
+         };
+-        let mut buttons = [Rect(0., 0., 0., 0.); 24];
++        let mut buttons = [Rect(0., 0., 0., 0.); 27];
+         for i in 0..6 {
+             buttons[i] = area(22., 168. + i as f32 * 56., 572., 56.);
+         }
+@@ -164,13 +175,13 @@ impl Layout {
+             buttons[10 + 2 * i] = area(l + 264., 546., 48., 46.);
+         }
+         buttons[13] = area(722., 544., 254., 50.);
+-        buttons[14] = area(954., -11., 44., 55.);
+-        for i in 0..6 {
+-            buttons[15 + i] = area(78. + i as f32 * 145., -23., 136., 75.);
++        buttons[14] = area(949., 22., 44., 44.);
++        for i in 0..motion::TABS {
++            buttons[motion::tab(i)] = area(motion::LEFT, motion::TOP + i as f32 * motion::PITCH, motion::TILE, motion::H);
+         }
+-        buttons[21] = area(632., 438., 172., 50.);
+-        buttons[22] = area(804., 438., 172., 50.);
+-        buttons[23] = area(0., 622., 310., 54.);
++        buttons[23] = area(632., 438., 172., 50.);
++        buttons[24] = area(804., 438., 172., 50.);
++        buttons[25] = area(0., 622., 310., 54.);
+         Self {
+             frame: area(0., 0., 1008., 612.),
+             k,
+@@ -230,7 +241,9 @@ impl Game<'_> {
+             return false;
+         }
+         self.visual_menu.previous = Some(self.screen);
++        self.visual_menu.dock.open(self.visual_menu.page);
+         self.visual_menu.started = Some(std::time::Instant::now());
++        self.visual_menu.anim.reset(self.visual_menu.page);
+         self.visual_menu.audition = None;
+         self.visual_menu.drag = None;
+         self.visual_menu.focus = 0;
+@@ -254,12 +267,15 @@ impl Game<'_> {
+     }
+     fn visual_choose(&mut self, i: usize, dir: i32) {
+         let page = self.visual_menu.page;
++        if i<=8 {self.visual_menu.anim.tap(i);}
+         match i {
+-            23 => self.visual_menu.failed = !visual_look::toggle(),
++            25 => self.visual_menu.failed = !visual_look::toggle(),
+             0..=8 if page > 0 => {
+                 self.visual_menu.studio.adjust(page, i, dir);
+-                if (page == 3 && i <= 1) || (page == 2 && i == 5) || i > 5 {
+-                    self.visual_menu.audition = Some((std::time::Instant::now(), i != 0));
++                if (page == 3 && i <= 1) || (page == 2 && i == 5) || i > 5 || page == 7 {
++                    let vivid = motion::active(self.visual_menu.studio.values[6]);
++                    let kill = if page == 7 { i != 1 } else { i != 0 };
++                    self.visual_menu.audition = vivid.then(|| (std::time::Instant::now(), kill));
+                 }
+                 self.visual_menu.save();
+                 if page == 3 && (2..=4).contains(&i) {
+@@ -276,8 +292,16 @@ impl Game<'_> {
+                 self.visual_menu.save();
+             }
+             9..=13 if page == 5 => self.nav_action(i - 9),
+-            21 | 22 if page == 5 => self.nav_action(i - 15),
+-            21 | 22 if page == 4 => {}
++            23 | 24 if page == 5 => self.nav_action(i - 17),
++            23 | 24 if page == 4 => {}
++            23 if page==8 => self.visual_choose(0,1),
++            24 if page==8 => self.close_visual_menu(),
++            23 | 24 if page == 6 => {
++                let mode=&mut self.visual_menu.studio.values[5][0];
++                *mode=if *mode==0{3}else{0};
++                self.visual_menu.anim.tap(0);
++                self.visual_menu.save();
++            }
+             9..=12 => {
+                 if i < 11 {
+                     self.settings.render_distance =
+@@ -289,17 +313,19 @@ impl Game<'_> {
+                 self.apply_settings();
+                 self.settings.save(&Self::options_path());
+             }
+-            21 | 22 if page == 0 => self.close_visual_menu(),
+-            21 | 22 if page == 3 => {
++            23 | 24 if page == 0 => self.close_visual_menu(),
++            23 | 24 if page == 3 => {
+                 self.close_visual_menu();
+-                self.visual_preview(i == 22);
++                self.visual_preview(i == 24);
+             }
+-            21 | 22 => self.visual_menu.audition = Some((std::time::Instant::now(), i == 22)),
++            23 | 24 => self.visual_menu.audition = Some((std::time::Instant::now(), i == 24)),
+             13 => self.open_options_at(false, Page::Horizon),
+             14 => self.close_visual_menu(),
+-            15..=20 => {
++            15..=22 | 26 => {
+                 self.visual_release();
+-                self.visual_menu.page = i - 15;
++                let selected=if i==26 {8}else{i-15};
++                if page!=selected {self.visual_menu.anim.select(page);}
++                self.visual_menu.page = selected;
+                 self.visual_menu.audition = None;
+                 self.visual_menu.focus = 0;
+             }
+@@ -308,10 +334,11 @@ impl Game<'_> {
+     }
+     pub(super) fn visual_click(&mut self, right: bool) {
+         self.visual_menu.keyboard = false;
++        if self.dock_click(right) {return;}
+         let l = Layout::new(self.gui_size());
+         let x = l.local_x(self.cursor);
+-        if l.hit(self.cursor) == Some(23) {
+-            if !right && self.visual_menu.drag.is_none() { self.visual_choose(23,1); }
++        if l.hit(self.cursor) == Some(25) {
++            if !right && self.visual_menu.drag.is_none() { self.visual_choose(25,1); }
+             return;
+         }
+         if self.visual_menu.page == 5 {
+@@ -342,8 +369,9 @@ impl Game<'_> {
+                     self.visual_drag();
+                     return;
+                 }
+-                if (page == 1 || page == 5) && i == 2 && (346.0..581.0).contains(&x) {
++                if matches!(page,1|5|7) && i == 2 && (346.0..581.0).contains(&x) {
+                     self.visual_menu.studio.values[page - 1][2] = ((x - 346.) / 47.) as i32;
++                    self.visual_menu.anim.tap(2);
+                     self.visual_menu.save();
+                     return;
+                 }
+@@ -358,7 +386,10 @@ impl Game<'_> {
+                     },
+                 );
+             }
+-        } else if self.visual_menu.page > 0
++        } else if self.visual_menu.page==8 && !right && (632.0..976.0).contains(&x)
++            && (152.0..382.0).contains(&((self.cursor.1-l.frame.1)/l.k)) {
++            self.visual_choose(0,1);
++        } else if matches!(self.visual_menu.page,1|2|3|7)
+             && (632.0..976.0).contains(&x)
+             && (152.0..382.0).contains(&((self.cursor.1 - l.frame.1) / l.k))
+         {
+@@ -369,6 +400,7 @@ impl Game<'_> {
+         }
+     }
+     pub(super) fn visual_drag(&mut self) {
++        if self.dock_drag() {return;}
+         let Some(i) = self.visual_menu.drag else {
+             return;
+         };
+@@ -380,6 +412,7 @@ impl Game<'_> {
+         self.visual_menu.studio.values[page - 1][i] = n.clamp(opt.min, opt.max);
+     }
+     pub(super) fn visual_release(&mut self) {
++        self.dock_release();
+         if let Some(i) = self.visual_menu.drag.take() {
+             self.dragging = false;
+             self.visual_menu.save();
+@@ -390,6 +423,7 @@ impl Game<'_> {
+         }
+     }
+     pub(super) fn visual_scroll(&mut self, amount: f32) {
++        if self.dock_scroll(amount) {return;}
+         if self.visual_menu.page == 0 || amount.abs() < 0.001 {
+             return;
+         }
+@@ -399,7 +433,8 @@ impl Game<'_> {
+     }
+     pub(super) fn visual_key(&mut self, key: KeyCode) {
+         use KeyCode::*;
+-        let hovered = Layout::new(self.gui_size()).hit(self.cursor);
++        if self.dock_key(key) {return;}
++        let hovered = if self.visual_menu.dock.large {Layout::new(self.gui_size()).hit(self.cursor)}else{None};
+         let m = &mut self.visual_menu;
+         let focus = if key == KeyR && !m.keyboard {
+             hovered.filter(|n| *n < 6).unwrap_or(m.focus)
+@@ -410,12 +445,19 @@ impl Game<'_> {
+         let page = m.page;
+         match key {
+             Escape | KeyE => self.close_visual_menu(),
+-            KeyL if m.drag.is_none() => self.visual_choose(23, 1),
++            KeyL if m.drag.is_none() => self.visual_choose(25, 1),
+             Enter | NumpadEnter | Space => self.visual_choose(focus, 1),
+-            KeyQ => self.visual_choose(15 + (page + 5) % 6, 1),
+-            Tab => self.visual_choose(15 + (page + 1) % 6, 1),
+-            Minus | NumpadSubtract if page > 0 && focus < 6 => self.visual_choose(focus, -1),
+-            Equal | NumpadAdd if page > 0 && focus < 6 => self.visual_choose(focus, 1),
++            KeyQ => self.visual_choose(motion::tab((page + motion::TABS - 1) % motion::TABS), 1),
++            Tab => self.visual_choose(motion::tab((page + 1) % motion::TABS), 1),
++            KeyH | KeyK if matches!(page, 3 | 7) && m.drag.is_none() => {
++                self.visual_choose(if key == KeyK { 24 } else { 23 }, 1);
++            }
++            Digit7 | Digit8 | Digit9 if m.drag.is_none() => {
++                let slot = if key == Digit7 { 6 } else if key == Digit8 { 7 } else { 8 };
++                self.visual_choose(slot, 1);
++            }
++            Minus | NumpadSubtract | ArrowLeft if page > 0 && focus < 6 => self.visual_choose(focus, -1),
++            Equal | NumpadAdd | ArrowRight if page > 0 && focus < 6 => self.visual_choose(focus, 1),
+             KeyR if page > 0 && focus < 6 => self.visual_choose(focus, 0),
+             ArrowRight => m.focus = (focus + 1) % 15,
+             ArrowLeft => m.focus = (focus + 14) % 15,
+@@ -435,11 +477,19 @@ impl Game<'_> {
+     pub(super) fn draw_visual_menu(&self, batch: &mut HudBatch) {
+         use horizon_client::hud::rgba;
+         use horizon_client::studio_art::{
+-            ACCENT, CARD, Canvas, DIM, HOT, INK, LINE, PAPER, SLOT, width,
++            Canvas, DIM, INK, LINE, PAPER, SLOT, width,
+         };
++        if !self.visual_menu.dock.large {return self.draw_dock(batch);}
+         let l = Layout::new((batch.width, batch.height));
+         let m = &self.visual_menu;
+-        let t = m.started.map_or(0., |start| start.elapsed().as_secs_f32());
++        let style=m.studio.values[6];
++        let accent=motion::tint(style,255.);
++        let t = if motion::active(style) {
++            m.started.map_or(0., |start| start.elapsed().as_secs_f32())*motion::rate(style)
++        }else{0.};
++        let intro=if motion::active(style){(-t*18.).exp()}else{0.};
++        let switched=m.anim.progress(style);
++        let glow=style[3] as f32*0.01;
+         let lang = &self.settings.language;
+         let lang_i = super::studio::language(lang);
+         let s = |d, e, r| tr(lang, d, e, r);
+@@ -456,56 +506,20 @@ impl Game<'_> {
+             a,
+             b: batch,
+             ox: frame.0,
+-            oy: frame.1 + l.k * 14. * (-18. * t).exp(),
++            oy: frame.1,
+             k: l.k,
+         };
+-        b.panel(0., -35., 1008., 99., 17., CARD);
+-        b.icon(0, 12., -12., 46., ACCENT);
+-        b.face(13., 33., 47., 12., 403., 384., 400., 99., PAPER);
+-        for i in 0..6 {
+-            let x = 78. + 145. * i as f32;
+-            let act = m.page == i;
+-            let over = hover == Some(15 + i);
+-            b.panel(
+-                x,
+-                -23.,
+-                136.,
+-                75.,
+-                11.,
+-                if act {
+-                    ACCENT
+-                } else if over {
+-                    0xff3f3643
+-                } else {
+-                    0xff211d24
+-                },
+-            );
+-            b.tab_art(i, x, -23., 136., 42.);
+-            let c = if act {
+-                INK
+-            } else if over {
+-                HOT
+-            } else {
+-                PAPER
+-            };
+-            let label = &super::studio::PAGES[i].title[lang_i];
+-            let f = if width(label, 17.) > 99. { 15. } else { 17. };
+-            let x = x + (136. - 28. - width(label, f)) * 0.5;
+-            b.icon([9, 10, 11, 12, 15, 20][i], x, 25., 22., c);
+-            b.text(label, x + 27., 36., f, c);
+-        }
+-        if hover == Some(14) {
+-            b.round(954., -7., 44., 44., 11., SLOT);
+-        }
+-        b.icon(13, 962., 1., 28., PAPER);
+-        visual_look::switch(&mut b,0.,622.,310.,54.,lang,hover == Some(23),true);
+-        b.round(320.,622.,688.,54.,14.,0xe3271b20);
++        m.anim.header(&mut b,style,m.page,lang_i,t,hover);
++        b.round(804.,14.,125.,33.,9.,SLOT);
++        b.center(s("Klein · V","Compact · V","Мини · V"),866.,31.,16.,PAPER);
++        visual_look::switch(&mut b,0.,622.,310.,54.,lang,hover == Some(25),true);
++        b.round(320.,622.,688.,54.,14.,0x08ffffff);
+         b.round(904.,634.,88.,30.,8.,SLOT);
+         b.center("Esc / E",948.,649.,16.,DIM);
+-        b.panel(0., 78., 1008., 534., 18., CARD);
+-        b.rect(607., 104., 1., 396., LINE);
+-        b.rect(22., 524., 964., 1., LINE);
+-        b.text(&page.title[lang_i], 36., 123., 29., PAPER);
++        b.glow(837.,341.,174.,motion::tint(style,glow*31.));
++        b.round(615.,99.,378.,404.,17.,0x08ffffff);
++        b.rect(22.,524.,964.,1.,LINE);
++        b.text(s("Vorlagen","Presets","Профили"),27.,123.,19.,DIM);
+         let presets = [
+             s("Kampf", "Combat", "Бой"),
+             s("Erkunden", "Explore", "Мир"),
+@@ -521,29 +535,16 @@ impl Game<'_> {
+                     page.presets[i].name[lang_i].as_str(),
+                 )
+             };
+-            b.round(
+-                x,
+-                103.,
+-                124.,
+-                40.,
+-                11.,
+-                if on {
+-                    0xff292d49
+-                } else if hover == Some(6 + i) {
+-                    0xff433434
+-                } else {
+-                    SLOT
+-                },
+-            );
++            b.round(x,103.,124.,40.,12.,if on {motion::tint(style,45.)}else if hover==Some(6+i){0x25ffffff}else{0x10ffffff});
++            if on{b.round(x+40.,140.,44.,3.,1.,accent);}
+             b.center(
+                 name,
+                 x + 62.,
+                 123.,
+                 if width(name, 17.) > 113. { 15. } else { 17. },
+-                if on { HOT } else { PAPER },
++                if on { accent } else { PAPER },
+             );
+         }
+-        b.rect(30., 157., 552., 1., LINE);
+         let titles = [
+             "FPS",
+             "CPS",
+@@ -568,29 +569,18 @@ impl Game<'_> {
+             let y = 168. + i as f32 * 56.;
+             let cy = y + 27.;
+             let over = hover == Some(i) || m.drag == Some(i);
+-            if over {
+-                b.round(22., y + 1., 572., 52., 10., 0x12ffffff);
+-            }
+-            if i < 5 {
+-                b.rect(36., y + 55., 540., 1., LINE);
++            let progress=m.anim.row(style,i);
++            let pulse=(progress*std::f32::consts::PI).sin();
++            let slide=if motion::active(style){(1.-((switched*1.35 - i as f32*0.065).max(0.)).min(1.)).powi(3)*14.+intro*12.}else{0.};
++            b.round(22.,y+2.,572.,50.,12.,if over {0x18ffffff}else{0x0cffffff});
++            if pulse>0.01{
++                b.round(22.,y+1.,572.,52.,10.,motion::tint(style,52.*pulse));
+             }
+-            b.round(
+-                36.,
+-                cy - 13.,
+-                26.,
+-                26.,
+-                6.,
+-                if over { 0x395b89ff } else { 0x14ffffff },
+-            );
+-            b.center(
+-                &(i + 1).to_string(),
+-                49.,
+-                cy,
+-                15.,
+-                if over { HOT } else { DIM },
+-            );
++            if over { b.round(22.,cy-12.,3.,24.,1.,accent); }
++            b.round(35.,cy-13.,26.,26.,8.,if over{motion::tint(style,45.)}else{0x0effffff});
++            b.center(&(i+1).to_string(),48.,cy,15.,if over{accent}else{DIM});
+             if m.page == 0 {
+-                b.text(titles[i], 78., cy, 19., PAPER);
++                b.text(titles[i], 78.+slide, cy, 19., PAPER);
+                 b.right(info[i], 502., cy, 16., DIM);
+                 let on = m.flags[i];
+                 b.round(
+@@ -599,10 +589,10 @@ impl Game<'_> {
+                     51.,
+                     28.,
+                     14.,
+-                    if on { ACCENT } else { 0xff504241 },
++                    if on { accent } else { 0xff504241 },
+                 );
+                 b.disc(
+-                    if on { 561. } else { 538. },
++                    if on { 561.-23.*(1.-progress).powi(3) } else { 538.+23.*(1.-progress).powi(3) },
+                     cy,
+                     10.,
+                     if on { INK } else { PAPER },
+@@ -611,8 +601,8 @@ impl Game<'_> {
+                 let item = &page.items[i];
+                 let n = m.studio.values[m.page - 1][i];
+                 let cap = item.format(n, lang_i);
+-                b.text(&item.name[lang_i], 78., cy, 19., PAPER);
+-                if (m.page == 1 || m.page == 5) && i == 2 {
++                b.text(&item.name[lang_i], 78.+slide, cy, 19f32.min(19.*(180.-slide)/width(&item.name[lang_i],19.).max(1.)), PAPER);
++                if matches!(m.page,1|5|7) && i == 2 {
+                     for (j, &[r, g, h]) in super::studio::PALETTE.iter().enumerate() {
+                         let x = 369. + 47. * j as f32;
+                         if n as usize == j {
+@@ -628,27 +618,36 @@ impl Game<'_> {
+                     let fill = (n - item.min) as f32 * 226. / (item.max - item.min) as f32;
+                     b.round(270., cy - 3., 226., 6., 3., 0xff4c3d3d);
+                     if fill > 0. {
+-                        b.round(270., cy - 3., fill, 6., 3., ACCENT);
++                        b.round(270., cy - 3., fill, 6., 3., accent);
+                     }
++                    if over{b.glow(270.+fill,cy,30.,motion::tint(style,146.*glow));}
+                     b.disc(270. + fill, cy, if over { 10. } else { 8. }, PAPER);
+-                    b.right(&cap, 574., cy, 18., if over { HOT } else { PAPER });
++                    b.right(&cap, 574., cy, 18., if over { accent } else { PAPER });
+                 } else {
+-                    b.icon(8, 333., cy - 14., 28., if over { HOT } else { DIM });
++                    b.round(324.,cy-18.,262.,36.,9.,0x51120a08);
++                    b.icon(8, 333., cy - 14., 28., if over { accent } else { DIM });
+                     b.center(
+                         &cap,
+                         455.,
+                         cy,
+                         18.,
+-                        if n != item.initial { HOT } else { DIM },
++                        if n != item.initial { accent } else { PAPER },
+                     );
+-                    b.icon(7, 550., cy - 14., 28., if over { HOT } else { DIM });
++                    b.icon(7, 550., cy - 14., 28., if over { accent } else { DIM });
+                 }
+             }
+         }
+         if m.page == 5 {
+             return self.nav_preview(&mut b, hover);
+         }
+-        if m.page == 4 {
++        if m.page==8 {
++            super::lens::preview(&mut b,m.studio.values[7],style,lang_i,t,hover);
++        }else if m.page==6 {
++            super::near::preview(&mut b,m.studio.values[5],style,lang_i,t,hover);
++        } else if m.page==7 {
++            let play=m.audition.map(|(at,k)|(at.elapsed().as_secs_f32()*motion::rate(style),k)).filter(|(age,_)|*age<=2.3);
++            motion::preview(&mut b,style,lang_i,t,play,hover);
++        } else if m.page == 4 {
+             self.focus_preview(&mut b);
+         } else {
+             self.studio_preview(&mut b, t, hover);
+@@ -679,14 +678,14 @@ impl Game<'_> {
+                 x + 9.,
+                 554.,
+                 30.,
+-                if hover == Some(9 + 2 * i) { HOT } else { DIM },
++                if hover == Some(9 + 2 * i) { accent } else { DIM },
+             );
+             b.icon(
+                 24,
+                 x + 273.,
+                 554.,
+                 30.,
+-                if hover == Some(10 + 2 * i) { HOT } else { DIM },
++                if hover == Some(10 + 2 * i) { accent } else { DIM },
+             );
+             b.center(name, x + 156., 569., 18., PAPER);
+         }
+@@ -696,12 +695,12 @@ impl Game<'_> {
+             254.,
+             50.,
+             12.,
+-            if hover == Some(13) { HOT } else { ACCENT },
++            if hover == Some(13) { PAPER } else { accent },
+         );
+         let label = s("Grafik", "Graphics", "Графика");
+         b.icon(15, 824. - width(label, 18.) / 2., 555., 28., INK);
+         b.center(label, 866., 569., 18., INK);
+-        let status = if hover == Some(23) && !m.failed {
++        let status = if hover == Some(25) && !m.failed {
+             visual_look::hint(lang).to_owned()
+         } else if m.failed {
+             s(
+@@ -710,10 +709,13 @@ impl Game<'_> {
+                 "Ошибка сохранения",
+             )
+             .to_string()
++        } else if matches!(m.page, 3 | 7) {
++            s("7–9 Vorlagen     /     H Treffer     /     K Kill", "7–9 Presets     /     H Hit     /     K Kill", "7–9 Наборы     /     H Удар     /     K Убийство").into()
+         } else if let Some(remote) = self.remote.as_ref().filter(|_| self.integrated.is_none()) {
+             let count = self.lod.as_ref().map_or(0, |l| l.history_count());
+             format!(
+-                "Server {}   /   {} {}",
++                "{} {}   /   {} {}",
++                s("Server", "Server", "Сервер"),
+                 remote.view_distance,
+                 s("Puffer", "Cache", "Кэш"),
+                 count
+@@ -725,12 +727,12 @@ impl Game<'_> {
+                 s("Chunks", "chunks", "чанков")
+             )
+         } else if m.page == 0 {
+-            s("1–6 zum Umschalten", "Press 1–6 to toggle", "Клавиши 1–6").into()
++            s("1–6 Schalter   /   7–9 Vorlagen   /   Q · Tab Reiter", "1–6 Toggle   /   7–9 Presets   /   Q · Tab Pages", "1–6 Опции   /   7–9 Наборы   /   Q · Tab Страницы").into()
+         } else {
+             s(
+-                "Mausrad zum Ändern     /     R   Zurücksetzen",
+-                "Scroll to adjust     /     R   Reset",
+-                "Меняй колесом мыши     /     R   Сброс",
++                "Mausrad   /   R Zurücksetzen   /   7–9 Vorlagen",
++                "Scroll to adjust   /   R Reset   /   7–9 Presets",
++                "Колесо мыши   /   R Сброс   /   7–9 Наборы",
+             )
+             .into()
+         };
+@@ -757,7 +759,7 @@ impl Game<'_> {
+         let tint = super::studio::PALETTE[style[2] as usize];
+         let rgb = rgba(tint[0], tint[1], tint[2], 255);
+         let (elapsed, kill) = m.audition.map_or((t + 10., true), |(stamp, kill)| {
+-            (stamp.elapsed().as_secs_f32(), kill)
++            (stamp.elapsed().as_secs_f32()*motion::rate(m.studio.values[6]), kill)
+         });
+         b.disc(642., 123., 5., 0xffc4e475);
+         b.text(s("Vorschau", "Preview", "Просмотр"), 658., 123., 18., PAPER);
+@@ -771,6 +773,8 @@ impl Game<'_> {
+         let start = b.b.vertices.len();
+         if m.page < 2 {
+             b.image(632., 152., 344., 230., t);
++        } else if m.page==3 {
++            motion::scene(b,2,632.,152.,344.,230.);
+         } else {
+             b.tex(
+                 "visual/studio",
+@@ -847,7 +851,7 @@ impl Game<'_> {
+                 b.face(740., 331., 128., 25., 64., 384., 64., 64., 0x6a190809);
+                 if trail > 0 {
+                     for i in 0..4 * density {
+-                        let id = 6 + trail;
++                        let id = super::studio::trail_id(trail);
+                         b.motion(
+                             id,
+                             (t * 20. + i as f32 * 3.) % duration(id) as f32,
+@@ -978,15 +982,9 @@ impl Game<'_> {
+                 } else {
+                     (elapsed, kill)
+                 };
+-                let id = if kill && fx[1] != 0 {
+-                    3 + fx[1]
+-                } else if !kill {
+-                    fx[0]
+-                } else {
+-                    0
+-                };
++                let id = super::studio::impact(if kill {fx[1]}else{fx[0]},kill);
+                 if id != 0 {
+-                    let f = age * 20.;
++                    let f = if !motion::active(m.studio.values[6]) && elapsed>2.35 {duration(id) as f32*0.32}else{age*20.};
+                     let length = duration(id) as f32;
+                     if f < length {
+                         b.glow(
+@@ -996,7 +994,7 @@ impl Game<'_> {
+                             rgba(tint[0], tint[1], tint[2], (86. * (1. - f / length)) as u8),
+                         );
+                     }
+-                    b.motion(id, f, 803., if id == 5 { 302. } else { 268. }, 62., tint);
++                    b.motion(id, f, 803., if id == 5 { 302. } else { 268. }, if id>=21 {48.}else{62.} *m.studio.values[6][4] as f32*0.01, tint);
+                 } else {
+                     b.center(
+                         s("Effekt auswählen", "Choose an effect", "Выбери эффект"),
+@@ -1017,7 +1015,7 @@ impl Game<'_> {
+                 }
+             }
+         }
+-        b.b.clip_since(
++        b.b.clip_preview_since(
+             start,
+             b.ox + 632. * b.k,
+             b.oy + 152. * b.k,
+@@ -1061,13 +1059,13 @@ impl Game<'_> {
+                 632.,
+                 166.,
+                 s("Treffertest", "Test hit", "Тест удара"),
+-                hover == Some(21),
++                hover == Some(23),
+             );
+             button(
+                 810.,
+                 166.,
+                 s("Kill-Test", "Test kill", "Тест победы"),
+-                hover == Some(22),
++                hover == Some(24),
+             );
+         } else {
+             let name = match m.page {
+@@ -1075,7 +1073,7 @@ impl Game<'_> {
+                 1 => s("Springen", "Jump", "Прыжок"),
+                 _ => s("Schwert schwingen", "Swing sword", "Взмах мечом"),
+             };
+-            button(632., 344., name, matches!(hover, Some(21 | 22)));
++            button(632., 344., name, matches!(hover, Some(23 | 24)));
+         }
+     }
+ 
+@@ -1118,18 +1116,20 @@ impl Game<'_> {
+         if !cfg!(feature = "visual-client")
+             || self.title.is_some()
+             || self.debug
+-            || self.screen != Screen::Playing
++            || (self.screen != Screen::Playing && !self.visual_open())
+             || self.ui.hide_gui
+         {
+             return;
+         }
++        self.lens_hud(b,corners);
+         self.nav_hud(b);
++        self.near_hud(b,corners);
+         self.visual_menu.studio.draw_marker(b, &self.gui.atlas);
+         let f = self.visual_menu.flags;
+         let mut line = String::new();
+         if f[0] {
+             let (fps, _, low) = self.frame_reading();
+-            line = format!("{fps} FPS  /  {low} 1% low");
++            line = if self.visual_menu.studio.values[7][5]==2 {format!("{low} FPS 1% low")}else{format!("{fps} FPS  /  {low} 1% low")};
+         }
+         if f[1] {
+             let ((l, r), _) = self.mouse_reading();
+diff --git a/crates/horizon-client/src/gfx.rs b/crates/horizon-client/src/gfx.rs
+index 7f14c77a6ccb5bb17cd570f8617646747a4ea7b5..819867cf2cabf9c71d12698b917b14ad5426dec1 100644
+--- a/crates/horizon-client/src/gfx.rs
++++ b/crates/horizon-client/src/gfx.rs
+@@ -3231,6 +3231,10 @@ impl Renderer {
+             self.send_hdr_metadata();
+         }
+     }
++    pub fn set_visual_grade(&mut self, mode: i32, level: i32) {
++        self.world_post.set_grade(&self.queue, mode, level);
++    }
++
+     pub fn set_world_post(&mut self, scale: f32, antialias: bool) {
+         self.world_post.scale = scale.clamp(0.25, 2.0);
+         self.world_post.antialias = antialias;
+@@ -4511,6 +4515,12 @@ impl Renderer {
+                 .as_ref()
+                 .and_then(|p| p.1.as_ref())
+                 .is_some_and(|p| p.has_weather());
++        let pack_output = self.world_post.pack_target(
++            &self.device,
++            [self.config.width, self.config.height],
++            pack_reads_world,
++        );
++        let pack_destination = pack_output.as_ref().unwrap_or(&view_target);
+         let scaled = self.world_post.prepare(
+             &self.device,
+             [self.config.width, self.config.height],
+@@ -5017,7 +5027,7 @@ impl Renderer {
+                 &mut encoder,
+                 color,
+                 depth,
+-                &view_target,
++                pack_destination,
+                 frame,
+                 &frame.pack,
+                 size,
+@@ -5036,13 +5046,16 @@ impl Renderer {
+                 &self.device,
+                 &mut encoder,
+                 (color, depth),
+-                &view_target,
++                pack_destination,
+                 size,
+                 native.timing.as_mut(),
+             );
+         } else if scaled.is_some() {
+             self.world_post.finish(&mut encoder, &view_target);
+         }
++        if pack_output.is_some() {
++            self.world_post.finish_pack_grade(&mut encoder, &view_target);
++        }
+         if let Some(hdr) = &self.hdr {
+             hdr.keep_world(&mut encoder);
+         }
+diff --git a/crates/horizon-client/src/gfx/world_post.rs b/crates/horizon-client/src/gfx/world_post.rs
+index 17609d27d758281ccf810b26742b87e5a04732b3..4e000d00e49a58d5ba9d2e984ac6e67f795b9d42 100644
+--- a/crates/horizon-client/src/gfx/world_post.rs
++++ b/crates/horizon-client/src/gfx/world_post.rs
+@@ -10,6 +10,13 @@ struct WorldTarget {
+     group: wgpu::BindGroup,
+ }
+ 
++/// Allocated only for a shader pack that supplies its own final compositor.
++struct PackOutput {
++    size: [u32; 2],
++    color: wgpu::TextureView,
++    group: wgpu::BindGroup,
++}
++
+ pub struct Post {
+     layout: wgpu::BindGroupLayout,
+     sampler: wgpu::Sampler,
+@@ -20,6 +27,9 @@ pub struct Post {
+     pub scale: f32,
+     pub antialias: bool,
+     target: Option<WorldTarget>,
++    grade: wgpu::Buffer,
++    last_grade: [i32; 2],
++    pack_output: Option<PackOutput>,
+ }
+ 
+ impl Post {
+@@ -47,6 +57,16 @@ impl Post {
+                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                     count: None,
+                 },
++                wgpu::BindGroupLayoutEntry {
++                    binding: 2,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Buffer {
++                        ty: wgpu::BufferBindingType::Uniform,
++                        has_dynamic_offset: false,
++                        min_binding_size: None,
++                    },
++                    count: None,
++                },
+             ],
+         });
+         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+@@ -96,6 +116,73 @@ impl Post {
+             scale: 1.0,
+             antialias: false,
+             target: None,
++            grade: device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("Visual colour grade"),
++                size: 16,
++                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++                mapped_at_creation: false,
++            }),
++            last_grade: [0; 2],
++            pack_output: None,
++        }
++    }
++
++    /// Reuse the normal copy/FXAA pass. The original path renders directly
++    /// into the surface when both scaling and grading are disabled.
++    pub fn set_grade(&mut self, queue: &wgpu::Queue, mode: i32, level: i32) {
++        let next = if (1..=4).contains(&mode) && level > 0 {
++            [mode, level.min(100)]
++        } else {
++            [0; 2]
++        };
++        if next != self.last_grade {
++            self.last_grade = next;
++            let block = [next[0] as f32, next[1] as f32 * 0.01, 0., 0.];
++            queue.write_buffer(&self.grade, 0, bytemuck::bytes_of(&block));
++        }
++    }
++
++    pub fn pack_target(
++        &mut self,
++        device: &wgpu::Device,
++        size: [u32; 2],
++        composite: bool,
++    ) -> Option<wgpu::TextureView> {
++        if !composite || self.last_grade[0] == 0 {
++            self.pack_output = None;
++            return None;
++        }
++        if self.pack_output.as_ref().is_none_or(|t| t.size != size) {
++            let color = device
++                .create_texture(&wgpu::TextureDescriptor {
++                    label: Some("Visual shader pack output"),
++                    size: wgpu::Extent3d {
++                        width: size[0],
++                        height: size[1],
++                        depth_or_array_layers: 1,
++                    },
++                    mip_level_count: 1,
++                    sample_count: 1,
++                    dimension: wgpu::TextureDimension::D2,
++                    format: self.format,
++                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
++                        | wgpu::TextureUsages::TEXTURE_BINDING,
++                    view_formats: &[],
++                })
++                .create_view(&Default::default());
++            let group = self.bind(device, &color);
++            self.pack_output = Some(PackOutput { size, color, group });
++        }
++        self.pack_output.as_ref().map(|t| t.color.clone())
++    }
++
++    pub fn finish_pack_grade(
++        &self,
++        encoder: &mut wgpu::CommandEncoder,
++        screen: &wgpu::TextureView,
++    ) {
++        if let Some(target) = &self.pack_output {
++            self.finish_with(encoder, screen, &target.group);
+         }
+     }
+ 
+@@ -108,7 +195,7 @@ impl Post {
+         window: [u32; 2],
+         always: bool,
+     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+-        if self.scale == 1.0 && !self.antialias && !always {
++        if self.scale == 1.0 && !self.antialias && !always && self.last_grade[0] == 0 {
+             self.target = None;
+             return None;
+         }
+@@ -176,6 +263,10 @@ impl Post {
+                     binding: 1,
+                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                 },
++                wgpu::BindGroupEntry {
++                    binding: 2,
++                    resource: self.grade.as_entire_binding(),
++                },
+             ],
+         })
+     }
+@@ -207,7 +298,7 @@ impl Post {
+             color_attachments: &attachments,
+             ..Default::default()
+         });
+-        pass.set_pipeline(if self.antialias {
++        pass.set_pipeline(if self.antialias && self.pack_output.is_none() {
+             &self.fxaa
+         } else {
+             &self.copy
+diff --git a/crates/horizon-client/src/hud.rs b/crates/horizon-client/src/hud.rs
+index db497640dd3978a49bca22c6635f0db94ca91299..28c58ae5b136d846600eac8532da58950cf32cc1 100644
+--- a/crates/horizon-client/src/hud.rs
++++ b/crates/horizon-client/src/hud.rs
+@@ -293,6 +293,7 @@ impl HudAtlas {
+         #[cfg(feature="visual-client")]
+         for (name,data) in [
+             ("visual/summit", include_bytes!(env!("VISUAL_SUMMIT")).as_slice()),
++            ("visual/grades", include_bytes!(concat!(env!("VISUAL_ART"), "/visual-grades.png")).as_slice()),
+             ("visual/modes", include_bytes!(env!("VISUAL_MODES")).as_slice()),
+         ] {
+             if let Ok((w,h,pixels))=decode_bytes(data) {images.push((name.into(),w,h,pixels));}
+@@ -301,10 +302,11 @@ impl HudAtlas {
+         if let Some((w,h,pixels)) = crate::visual_look::background() {
+             images.push(("visual/launcher".into(),w,h,pixels));
+         }
+-        // Downsample once for the small category thumbnails. Keep atlas pressure
+-        // below a single 512 x 256 sprite, including on laptop GPUs.
++        // Downsample once on load. The two sets share the exact same layout.
+         #[cfg(feature = "visual-client")]
+-        if let Ok((1536, 1024, data)) = decode_bytes(include_bytes!(env!("VISUAL_STUDIO_ATLAS"))) {
++        for (key, bytes) in [("visual/studio", &include_bytes!(env!("VISUAL_STUDIO_ATLAS"))[..]),
++                             ("visual/nightfall", &include_bytes!(env!("VISUAL_NIGHTFALL"))[..])] {
++            let Ok((1536, 1024, data)) = decode_bytes(bytes) else { continue; };
+             let mut thumbnail = Vec::with_capacity(384 * 256 * 4);
+             for y in 0..256 {
+                 for x in 0..384 {
+@@ -321,7 +323,7 @@ impl HudAtlas {
+                     thumbnail.push(255);
+                 }
+             }
+-            images.push(("visual/studio".into(), 384, 256, thumbnail));
++            images.push((key.into(), 384, 256, thumbnail));
+         }
+         for i in 0..MAP_SLOTS {
+             images.push((format!("horizon/map{i}"), 128, 128, vec![0; 128 * 128 * 4]));
+@@ -926,6 +928,57 @@ impl HudBatch {
+             v.pos[1] = cy + (v.pos[1] - cy) * sy;
+         }
+     }
++    /// Clip a Visual studio card, including rotated wings and particles that
++    /// intersect the edges. All four vertices of a sprite share one colour.
++    /// Keep each emitted primitive in six-vertex groups for the HUD batch.
++    pub fn clip_preview_since(&mut self, start: usize, x0:f32, y0:f32, x1:f32, y1:f32) {
++        let inside = |v:&HudVertex| v.pos[0]>=x0 && v.pos[0]<=x1 && v.pos[1]>=y0 && v.pos[1]<=y1;
++        if self.vertices[start..].iter().all(inside) { return; }
++        let src = self.vertices[start..].to_vec();
++        self.vertices.truncate(start);
++        for q in src.chunks_exact(6) {
++            if q.iter().all(inside) {
++                self.vertices.extend_from_slice(q);
++                continue;
++            }
++            // Clip each triangle separately, preserving texture coordinates.
++            // A triangle gains at most one vertex per half-plane.
++            for tri in q.chunks_exact(3) {
++                let mut a=[tri[0]; 8];
++                let mut b=a;
++                a[..3].copy_from_slice(tri);
++                let mut count=3;
++                for (axis, bound, sign) in [(0,x0,1.),(0,x1,-1.),(1,y0,1.),(1,y1,-1.)] {
++                    if count<3 { break; }
++                    let mut n=0;
++                    let mut prev=a[count-1];
++                    for &cur in &a[..count] {
++                        let p=(prev.pos[axis]-bound)*sign;
++                        let c=(cur.pos[axis]-bound)*sign;
++                        if p*c<0. {
++                            let t=p/(p-c);
++                            let mut v=prev;
++                            for i in 0..2 {
++                                v.pos[i]+=t*(cur.pos[i]-prev.pos[i]);
++                                v.uv[i]+=t*(cur.uv[i]-prev.uv[i]);
++                            }
++                            v.pos[axis]=bound;
++                            b[n]=v;
++                            n+=1;
++                        }
++                        if c>=0. {b[n]=cur; n+=1;}
++                        prev=cur;
++                    }
++                    std::mem::swap(&mut a,&mut b);
++                    count=n;
++                }
++                for i in (2..count).step_by(2) {
++                    let end=(i+1).min(count-1);
++                    self.vertices.extend_from_slice(&[a[0],a[i-1],a[i],a[0],a[i],a[end]]);
++                }
++            }
++        }
++    }
+     pub fn clip_since(&mut self, start: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
+         let quads: Vec<[HudVertex; 6]> = self.vertices[start..].as_chunks::<6>().0.to_vec();
+         self.vertices.truncate(start);
+@@ -1643,6 +1696,27 @@ impl HudRenderer {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn visual_preview_clips_rotated_quads_without_touching_header() {
++        let mut b=HudBatch::new([900,600]);
++        b.quad([[-1.,-1.];4],[[0.;2];4],11);
++        let start=b.vertices.len();
++        let diamond=[[-2.,0.5],[0.5,-2.],[3.,0.5],[0.5,3.]];
++        b.quad(diamond,diamond,22);
++        b.quad([[4.,4.];4],[[0.;2];4],33);
++        b.clip_preview_since(start,0.,0.,1.,1.);
++        assert_eq!(b.vertices.len()%6,0);
++        assert!(b.vertices[..start].iter().all(|v|v.color==11 && v.pos==[-1.,-1.]));
++        assert!(b.vertices[start..].iter().all(|v|v.color==22 && v.pos.iter().all(|p|(0.0..=1.0).contains(p)) && v.uv==v.pos));
++        let mut area=0f32;
++        for t in b.vertices[start..].chunks_exact(3){
++            let (a,b,c)=(t[0].pos,t[1].pos,t[2].pos);
++            area+=((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1])).abs()/2.;
++        }
++        assert!((area-1.).abs()<1e-5);
++    }
++
++
+     /// Write a PNG `width x height` whose `frames` stacked rows are solid
+     /// colours, then its mcmeta beside it.
+     fn write_strip(path: &Path, width: u32, height: u32, frames: &[[u8; 4]], mcmeta: Option<&str>) {
+diff --git a/crates/horizon-client/src/studio_art.rs b/crates/horizon-client/src/studio_art.rs
+index 7b7354f509d2fb70bf0f1cef5bf748d6255be255..7d9bc2f0e93fb399157b63d41b9f9bd3b22643e5 100644
+--- a/crates/horizon-client/src/studio_art.rs
++++ b/crates/horizon-client/src/studio_art.rs
+@@ -13,10 +13,10 @@ static CLIPS: LazyLock<Vec<Clip>> = LazyLock::new(|| {
+     #[cfg(feature = "visual-client")]
+     {
+         let data = include_bytes!(concat!(env!("VISUAL_ART"), "/visual-motion.bin"));
+-        assert_eq!(&data[0..5], b"VFX1\x11");
++        assert_eq!(&data[0..5], b"VFX1\x19");
+         let mut off = 5;
+         let mut clips = Vec::new();
+-        for _ in 0..17 {
++        for _ in 0..25 {
+             let ticks = data[off] as usize;
+             let count = data[off + 1] as usize;
+             assert!((1..=60).contains(&ticks) && (1..=180).contains(&count));
+@@ -83,7 +83,7 @@ pub fn sample(id: i32, t: f32, tint: [u8; 3], mut paint: impl FnMut([[f32; 3]; 4
+ #[test]
+ #[cfg(feature = "visual-client")]
+ fn visual_motion_frames() {
+-    for id in 1..=17 {
++    for id in 1..=25 {
+         let mut count = 0;
+         sample(id, duration(id) as f32 * 0.33, [255, 255, 255], |p, _| {
+             assert!(p.iter().flatten().all(|n| n.is_finite() && n.abs() < 8.));
+@@ -291,7 +291,11 @@ impl Canvas<'_> {
+         self.text(s, x - width(s, size), y, size, col)
+     }
+     pub fn tab_art(&mut self, i: usize, x: f32, y: f32, w: f32, h: f32) {
+-        let (sheet, u, v, sw, sh) = if i < 4 {
++        let (sheet, u, v, sw, sh) = if i == 8 {
++            ("visual/summit", 115., 22., 1450., 897.)
++        } else if i >= 6 {
++            ("visual/nightfall", 2. + (i % 2) as f32 * 192., 23., 188., 78.)
++        } else if i < 4 {
+             (
+                 "visual/studio",
+                 2. + (i % 2) as f32 * 192.,
+diff --git a/crates/horizon-client/src/world_post.wgsl b/crates/horizon-client/src/world_post.wgsl
+index ed1a7a0941341ce7adc64f71b39347d29c0f0996..1b6402099f26522eb1072f5345ee270a37900599 100644
+--- a/crates/horizon-client/src/world_post.wgsl
++++ b/crates/horizon-client/src/world_post.wgsl
+@@ -3,6 +3,39 @@
+ // hand and HUD. Only used when a non-vanilla setting asks for it.
+ @group(0) @binding(0) var world: texture_2d<f32>;
+ @group(0) @binding(1) var world_sampler: sampler;
++@group(0) @binding(2) var<uniform> visual: vec4<f32>;
++
++// Luminance-weighted split tone. Preserve black and the emissive alpha channel.
++// Keep these constants in step with fabricmod/src/grade/world.fsh.
++fn visual_grade(src: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
++    if visual.x < 0.5 || visual.y <= 0.0 { return src; }
++    let c = src.rgb;
++    let l = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
++    let arc = 4.0 * l * (1.0 - l);
++    let lit = smoothstep(0.20, 0.86, l);
++    var shade = vec3(-0.027, 0.008, 0.061);
++    var light = vec3(0.079, 0.051, -0.009);
++    var saturation = 1.26;
++    if visual.x > 3.5 {
++        shade = vec3(0.048, -0.039, 0.113);
++        light = vec3(0.121, 0.021, 0.045);
++        saturation = 1.17;
++    } else if visual.x > 2.5 {
++        shade = vec3(-0.052, 0.041, 0.113);
++        light = vec3(-0.026, 0.058, 0.079);
++        saturation = 1.10;
++    } else if visual.x > 1.5 {
++        shade = vec3(0.002, -0.018, 0.061);
++        light = vec3(0.161, 0.061, -0.073);
++        saturation = 1.22;
++    }
++    var vivid = mix(vec3(l), c, saturation);
++    vivid += arc * (mix(shade, light, lit) + vec3(0.22 * (l - 0.4)));
++    let d = uv * 2.0 - vec2(1.0);
++    let edge = smoothstep(0.4, 1.95, dot(d, d));
++    vivid *= 1.0 - 0.13 * edge;
++    return vec4(mix(c, clamp(vivid, vec3(0.0), vec3(1.0)), visual.y), src.a);
++}
+ 
+ struct PostOut {
+     @builtin(position) clip: vec4<f32>,
+@@ -19,7 +52,7 @@ struct PostOut {
+ 
+ @fragment fn fs_copy(in: PostOut) -> @location(0) vec4<f32> {
+     // The alpha carries the emissive mark through to HDR output (hdr.wgsl).
+-    return textureSampleLevel(world, world_sampler, in.uv, 0.0);
++    return visual_grade(textureSampleLevel(world, world_sampler, in.uv, 0.0), in.uv);
+ }
+ 
+ fn luma(c: vec3<f32>) -> f32 {
+@@ -39,7 +72,7 @@ fn luma(c: vec3<f32>) -> f32 {
+     let lo = min(m, min(min(nw, ne), min(sw, se)));
+     let hi = max(m, max(max(nw, ne), max(sw, se)));
+     if hi - lo < max(0.0312, hi * 0.125) {
+-        return centre;
++        return visual_grade(centre, in.uv);
+     }
+     var dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+     let reduce = max((nw + ne + sw + se) * 0.25 * 0.125, 1.0 / 128.0);
+@@ -51,7 +84,7 @@ fn luma(c: vec3<f32>) -> f32 {
+         + textureSampleLevel(world, world_sampler, in.uv + dir * 0.5, 0.0).rgb);
+     let lb = luma(b);
+     if lb < lo || lb > hi {
+-        return vec4(a, centre.a);
++        return visual_grade(vec4(a, centre.a), in.uv);
+     }
+-    return vec4(b, centre.a);
++    return visual_grade(vec4(b, centre.a), in.uv);
+ }

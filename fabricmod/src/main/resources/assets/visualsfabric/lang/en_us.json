@@ -372,5 +372,20 @@
   "vc.mm.accessories": "Accessories",
   "vc.mm.choose": "Choose",
   "vc.pet.enderling": "Enderling",
-  "vc.pet.redbeanie": "Red beanie"
+  "vc.pet.redbeanie": "Red beanie",
+  "vc.motion.duo": "Phoenix and arc slash",
+  "vc.motion.still": "Menu motion off",
+  "vc.motion.slash": "Arc slash",
+  "vc.motion.phoenix": "Phoenix",
+  "vc.motion.example": "Example",
+  "vc.motion.sight": "Line of sight only",
+  "vc.motion.off": "Turn off",
+  "vc.motion.enable": "Enable Near",
+  "vc.motion.bindings": "7–9 Presets     /     H Hit     /     K Kill",
+  "vc.motion.controls": "Scroll to adjust   /   R Reset   /   7–9 Presets",
+  "vc.motion.hud": "1–6 Toggle   /   7–9 Presets   /   Q · Tab Pages",
+  "vc.studio.presets": "Presets",
+  "vc.studio.viewWorld": "View world",
+  "vc.studio.nextGrade": "Next grade",
+  "vc.studio.worldPreview": "World preview"
 }

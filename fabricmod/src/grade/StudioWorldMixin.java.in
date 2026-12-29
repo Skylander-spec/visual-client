@@ -1,0 +1,53 @@
+package dev.visual.fabric.mixin;
+
+import dev.visual.fabric.VConfig;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gl.PostEffectProcessor;
+import net.minecraft.client.render.GameRenderer;
+import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.util.Identifier;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.Set;
+
+/** Reuse the game's shader loader cache and frame pool, including F3+T reloads. */
+@Mixin(GameRenderer.class)
+abstract class StudioGradeMixin {
+    @Shadow @Final private @POOL@ pool;
+    @Unique private int visual$lastGrade = -1;
+    @Unique private Identifier visual$gradeId;
+    @Unique private boolean visual$skipGrade;
+    @Unique private static final Set<Identifier> visual$targets = Set.of(PostEffectProcessor.MAIN);
+
+    @Inject(method="renderWorld", at=@At("RETURN"))
+    private void visual$grade(RenderTickCounter ticks, CallbackInfo ci) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        VConfig c = VConfig.get();
+        if (client.world == null || c == null || c.worldGrade < 1 || c.worldGrade > 4
+                || c.worldStrength < 5 || client.getWindow().getFramebufferWidth() < 1
+                || client.getWindow().getFramebufferHeight() < 1) return;
+        int level = Math.min(10, (c.worldStrength + 5) / 10);
+        int preset = c.worldGrade * 100 + level;
+        if (visual$lastGrade != preset) {
+            visual$lastGrade = preset;
+            visual$gradeId = Identifier.of("visualsfabric", "grade/" + preset);
+            visual$skipGrade = false;
+        }
+        if (visual$skipGrade) return;
+        try {
+            PostEffectProcessor effect = client.getShaderLoader().loadPostEffect(visual$gradeId, visual$targets);
+            if (effect == null) return;
+            effect.render(client.getFramebuffer(), pool@EXTRA@);
+        } catch (RuntimeException e) {
+            visual$skipGrade = true;
+            System.getLogger("Visual Client").log(System.Logger.Level.WARNING,
+                    "Skipping world colour grade " + visual$gradeId, e);
+        } @RESTORE@
+    }
+}
