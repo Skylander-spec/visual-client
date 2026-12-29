@@ -28,9 +28,17 @@ function validate(bytes,version) {
   const look = zip.readFile('dev/visual/fabric/ui/LauncherLook.class')
   assert.ok(look?.includes('visual.lookDir64') && look.includes('enabled.txt'), 'Launcher look missing from '+version)
   const mixins = JSON.parse(zip.readAsText('visualsfabric.mixins.json')).client
-  for (const name of ['FriendWorldAccess','StudioNetworkMixin','MenuKeyboardMixin','ZoomFovMixin','VisualMouseMixin','HeldItemRendererMixin','StudioHeadingMixin','StudioPauseMixin','StudioMouseLookMixin','PressableWidgetMixin','LauncherContainerMixin','LauncherContainerTitleMixin','LauncherChatRowsMixin','LauncherChatInputMixin','LauncherLoadingMixin','LauncherTerrainMixin','StudioTextureMixin']) {
+  for (const name of ['CameraMixin','FriendWorldAccess','StudioNetworkMixin','MenuKeyboardMixin','ZoomFovMixin','VisualMouseMixin','HeldItemRendererMixin','StudioHeadingMixin','StudioPauseMixin','StudioMouseLookMixin','PressableWidgetMixin','LauncherContainerMixin','LauncherContainerTitleMixin','LauncherChatRowsMixin','LauncherChatInputMixin','LauncherLoadingMixin','LauncherTerrainMixin','StudioTextureMixin']) {
     assert.ok(mixins.includes(name))
     assert.ok(zip.getEntry('dev/visual/fabric/mixin/'+name+'.class'))
+  }
+  // Camera.update changes its first parameter from BlockView to World in 1.21.11.
+  // Both versions share one mixin. Capturing the wrong arguments only fails at runtime.
+  if (version === '1.21.10' || version === '1.21.11') {
+    const camera = zip.readFile('dev/visual/fabric/mixin/CameraMixin.class')
+    assert.ok(camera.includes('visualsfabric$adjust') &&
+      camera.includes('(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V'),
+      'Incompatible Camera.update callback in '+version)
   }
   for(const name of ['FriendWorld','StudioEffects','StudioMotion','StudioSettings','ui/StudioCanvas','ui/StudioBasis','ui/VisualQuickMenu','ui/StudioDock','ui/StudioInputScreen','ui/StudioPlayerFace','ui/StudioNear','ui/NearLayout','ui/StudioMotionView','ui/StudioWorldView','mixin/StudioGradeMixin','ui/StudioHat','NavigationData','ui/StudioNavigation','ui/StudioNavDraw','ui/StudioWidgets','ui/VisualTitleScreen']) {
     assert.ok(zip.getEntry('dev/visual/fabric/'+name+'.class'))

@@ -5,7 +5,6 @@ import dev.visual.fabric.VisualsExtras;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
 import net.minecraft.entity.Entity;
-import net.minecraft.world.World;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.injection.At;
@@ -14,8 +13,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Kamera-Anpassungen: Freelook (Blick lösen, Laufrichtung bleibt) und
- * Screen-Shake bei Schaden. Ab 1.21.10 nimmt {@code update} eine World statt einer BlockView —
- * deshalb liegt dieser Mixin je Version in der Kompatibilitätsfamilie.
+ * Screen-Shake bei Schaden. 1.21.10 übergibt BlockView, 1.21.11 World.
+ * Am Ende von update ist das Ziel bereits über die Kamera verfügbar.
  */
 @Mixin(Camera.class)
 public abstract class CameraMixin {
@@ -23,8 +22,7 @@ public abstract class CameraMixin {
     abstract void visualsfabric$setRotation(float yaw, float pitch);
 
     @Inject(method = "update", at = @At("TAIL"))
-    private void visualsfabric$adjust(World area, Entity focused, boolean thirdPerson,
-                                      boolean inverseView, float tickDelta, CallbackInfo ci) {
+    private void visualsfabric$adjust(CallbackInfo ci) {
         VConfig c = VConfig.get();
         float yaw = Float.NaN;
         float pitch = 0f;
@@ -36,7 +34,8 @@ public abstract class CameraMixin {
 
         if (c.screenShake) {
             MinecraftClient mc = MinecraftClient.getInstance();
-            if (mc.player != null && mc.player.hurtTime > 0 && mc.player.maxHurtTime > 0) {
+            Entity focused = ((Camera) (Object) this).getFocusedEntity();
+            if (focused != null && mc.player != null && mc.player.hurtTime > 0 && mc.player.maxHurtTime > 0) {
                 float strength = mc.player.hurtTime / (float) mc.player.maxHurtTime;
                 float amp = strength * strength * 3.5f;
                 float baseYaw = Float.isNaN(yaw) ? focused.getYaw() : yaw;
