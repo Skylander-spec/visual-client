@@ -3240,6 +3240,29 @@ index f122bdcc0f973df33e513dc9c82cc6bb418c5857..36431683b62eda5997bf3301fe395bcb
      #[test]
      fn gaps_and_real_bottoms_remain_open_without_floor_curtains() {
          let mut columns = columns();
+diff --git a/crates/horizon-client/src/main.rs b/crates/horizon-client/src/main.rs
+index 4a988d7ed30014091ca539766fab9a3b3e76670e..6a66579326860b9355e1c715a6df11e88356d8bf 100644
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -15,6 +15,18 @@ fn main() {
+     std::hint::black_box(&MOD_API_LEVEL);
+     horizon_client::telemetry::mark_start();
+     let args: Vec<String> = std::env::args().skip(1).collect();
++    // Packaging runs the real module loader before shipping. Keep the digest
++    // printable even on targets that inline fixed-length string comparisons.
++    #[cfg(feature = "visual-client")]
++    if args.len() == 1 && args[0] == "--verify-blood" {
++        if let Err(message) = visual_blood::start() {
++            eprintln!("Visual Blood: {message}");
++            std::process::exit(76);
++        }
++        let hash = option_env!("VISUAL_BLOOD_SHA256").unwrap_or("");
++        println!("visual-blood/3 {hash}");
++        return;
++    }
+     let game_args = args.iter().take_while(|a| *a != "--dedicated");
+     let help = game_args.clone().any(|a| a == "--help" || a == "-h");
+     // The dedicated server logs in its own folder, as vanilla's does; the game in its home.
 diff --git a/crates/horizon-client/src/vanillagen/lod/vegetation.rs b/crates/horizon-client/src/vanillagen/lod/vegetation.rs
 index a9952cb20ebece7e93f694baab819eefa0daa8e5..34674210f8e0026c2459570976b1bc35f75c3105 100644
 --- a/crates/horizon-client/src/vanillagen/lod/vegetation.rs

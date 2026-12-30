@@ -93,6 +93,11 @@ const dest = path.join(dir, `visual-client${ext}`)
 const bin = path.resolve(source, process.env.CARGO_TARGET_DIR || 'target', 'fast')
 const preparation = await stagePreparation(source, bin, dir, ext)
 fs.copyFileSync(path.join(bin, `horizon-client${ext}`), dest)
+// Check the actual module next to the executable, including its digest and
+// exported ABI. Fail before building a disk image if the two do not match.
+const probe = run(dest, ['--verify-blood'], dir, true)
+if (probe !== 'visual-blood/'+blood.abi+' '+blood.sha256) throw new Error('Blood module self-test mismatch')
+console.log('Verified native Blood loader',blood.platform,blood.version)
 fs.copyFileSync(path.join(source, 'LICENSE'), path.join(dir, 'UPSTREAM-LICENSE.txt'))
 fs.writeFileSync(path.join(dir, 'build.json'), JSON.stringify({
   base: commit, feature: 'visual-client', nativeMods: true, multiplayerRevision, motionRevision, blood,
