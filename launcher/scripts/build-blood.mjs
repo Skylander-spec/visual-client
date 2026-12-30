@@ -39,9 +39,14 @@ async function compiler(work) {
   if (suffix.endsWith('.zip')) new AdmZip(archive).extractAllTo(dest)
   else run('tar',['-xzf',archive,'-C',dest],work)
   const bin = process.platform==='win32'?'blood.exe':'blood'
-  for (const dir of [dest,...fs.readdirSync(dest).map(d=>path.join(dest,d))]) {
-    const file = path.join(dir,'bin',bin)
-    if (fs.existsSync(file)) return file
+  // Unix release archives may put blood, std-store and notices at the
+  // archive root. The Windows distribution uses <package>/bin/blood.exe.
+  const roots = [dest, ...fs.readdirSync(dest, {withFileTypes:true})
+    .filter(d=>d.isDirectory()).map(d=>path.join(dest,d.name))]
+  for (const dir of roots) {
+    for (const file of [path.join(dir,bin),path.join(dir,'bin',bin)]) {
+      if (fs.statSync(file,{throwIfNoEntry:false})?.isFile()) return file
+    }
   }
   throw new Error('Could not locate Blood compiler in pinned release')
 }
@@ -76,8 +81,12 @@ export async function buildBlood(dir) {
     const bytes=fs.readFileSync(library)
     if (bytes.length < 1024 || bytes.length > 32*1024*1024) throw new Error('Invalid Blood library size')
     fs.mkdirSync(dir,{recursive:true})
-    const license = ['LICENSE','UNICODE-LICENSE.txt','THIRD-PARTY-NOTICES.md']
-      .map(f=>fs.readFileSync(path.resolve(path.dirname(bin),'..',f),'utf8')).join('\n\n')
+    const files = ['LICENSE','UNICODE-LICENSE.txt','THIRD-PARTY-NOTICES.md']
+    const dirOfBin = path.dirname(bin)
+    const notices = [dirOfBin,path.dirname(dirOfBin)]
+      .find(root=>files.every(f=>fs.statSync(path.join(root,f),{throwIfNoEntry:false})?.isFile()))
+    if (!notices) throw new Error('Missing Blood compiler license files')
+    const license = files.map(f=>fs.readFileSync(path.join(notices,f),'utf8')).join('\n\n')
     fs.writeFileSync(path.join(dir,'BLOOD-LICENSE.txt'),license)
     fs.writeFileSync(path.join(dir,name),bytes)
     return {abi:3,version,platform,source:revision(),sha256:sha(bytes)}
