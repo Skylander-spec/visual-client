@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import type { FriendLaunch } from './friend-hub'
 import fs from 'fs'
 import path from 'path'
@@ -339,15 +340,15 @@ export async function launchProfile(
   // Mehrere Instanzen sind erlaubt — kein globaler Block.
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
-  if (server !== undefined && profile.engine !== 'horizon') throw new VError('engine.invalidServer')
+  if (server !== undefined && !isNativeEngine(profile.engine)) throw new VError('engine.invalidServer')
   if (worldId !== undefined) {
-    if (profile.engine === 'horizon' || !/^[a-zA-Z0-9-]+$/.test(profile.id)) throw new VError('error.profileMissing')
+    if (isNativeEngine(profile.engine) || !/^[a-zA-Z0-9-]+$/.test(profile.id)) throw new VError('error.profileMissing')
     quickPlayArguments(instanceDir(profile.id), profile.mcVersion, worldId)
   }
   const account = getActiveAccount()
   if (friend && (!friend.active() || account?.id!==friend.accountId)) throw new VError('friends.invalid')
   const skin = currentSkin(account)
-  if (profile.engine === 'horizon') {
+  if (isNativeEngine(profile.engine)) {
     let started = false
     try {
       await playHorizon(profile.id, (key, vars) => send(win, 'launch:status', {

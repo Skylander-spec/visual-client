@@ -127,7 +127,7 @@
   "Optional additions, all off by default: the game stays vanilla until you turn one on.": ["Zusatzfunktionen für Licht, Inventar und Mehrspieler aktivieren.","Дополнительные функции для освещения, инвентаря и сетевой игры."],
   "Let a local AI agent control the game on this computer.": ["Einem lokalen KI-Agenten die Spielsteuerung erlauben.","Разрешить ИИ-агенту на этом компьютере управлять игрой."],
   "Choose one shader pack from the shader folder.": ["Wähle einen Shader aus deinem Shader-Ordner aus.","Выберите один набор шейдеров из папки."],
-  "Turn installed Rust mods on or off. Each runs in a sandbox.": ["Installierte Rust-Mods einzeln aktivieren oder ausschalten. Jede läuft isoliert.","Включайте и отключайте установленные моды Rust. Каждый работает изолированно."],
+  "Turn installed .hmod extensions on or off. Each runs in a sandbox.": ["Installierte .hmod-Erweiterungen einzeln ein- oder ausschalten. Jede läuft isoliert.","Включайте и отключайте расширения .hmod. Каждое работает в своей изолированной среде."],
   "Show blocks and entities at full light, even in dark areas.": ["Blöcke und Figuren auch in dunklen Bereichen hell anzeigen.","Показывать блоки и существ яркими даже в темноте."],
   "Torches and other light sources held, dropped or on fire light the blocks around them.": ["Fackeln und andere Lichtquellen erhellen die Umgebung auch in der Hand oder am Boden.","Факелы и другие источники света освещают окружение даже в руке и на земле."],
   "Rejoins a server after a lost connection or a restart, never after a kick or ban.": ["Verbindet nach einem Abbruch oder Neustart neu. Bei Kick oder Sperre bleibt die Verbindung getrennt.","Повторяет вход после сбоя или перезапуска сервера. При бане или исключении повторного входа нет."],

@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard } from 'electron'
 import { FriendHub, type FriendLaunch } from './friend-hub'
 import type { HubAction, FriendStart } from '../shared/friends'
@@ -10,7 +11,8 @@ import * as profiles from './profiles'
 import * as modrinth from './modrinth'
 import * as auth from './auth'
 import * as launch from './launch'
-import { setupHorizon, rustModsDirectory, listRustMods, importRustMod } from './horizon'
+import { copyNativeProfile } from './native-copy'
+import { bloodAvailable, setupHorizon, rustModsDirectory, listRustMods, importRustMod } from './horizon'
 import { listShaderZips, copyShaderZip } from './shaders'
 import { listRustCatalog, downloadRustCatalogEntry } from './rust-catalog'
 import { prepareLauncherLook } from './launcher-look'
@@ -205,7 +207,7 @@ function registerIpc(): void {
   ipcMain.handle('data:open', () => shell.openPath(DATA_DIR))
   ipcMain.handle('worlds:list', (_event, id: string) => {
     const profile = profiles.getProfile(id)
-    if (!profile || profile.engine === 'horizon' || !/^[a-zA-Z0-9-]+$/.test(profile.id)) {
+    if (!profile || isNativeEngine(profile.engine) || !/^[a-zA-Z0-9-]+$/.test(profile.id)) {
       throw new Error('error.profileMissing')
     }
     return listWorlds(instanceDir(profile.id), profile.mcVersion)
@@ -229,6 +231,7 @@ function registerIpc(): void {
     return saveGameTools(id, input)
   })
   ipcMain.handle('client-preferences:save', (_e, input) => { if (launch.runningInstances() > 0) throw new Error('Bitte zuerst laufende Spiele schließen.'); return saveClientPreferences(input) })
+  ipcMain.handle('horizon:blood', () => bloodAvailable())
   ipcMain.handle('horizon:setup', (event, id: string) => setupHorizon(id, (key, vars) => {
     if (!event.sender.isDestroyed()) event.sender.send('horizon:setup-status', id, key, vars)
   }))
@@ -240,13 +243,14 @@ function registerIpc(): void {
   ipcMain.handle('horizon:importMod', async (_e, id: string) => {
     rustModsDirectory(id)
     const result = await dialog.showOpenDialog(win!, {
-      filters: [{ name: 'Rust Mod', extensions: ['hmod'] }],
+      filters: [{ name: 'Visual .hmod', extensions: ['hmod'] }],
       properties: ['openFile']
     })
     return result.canceled || !result.filePaths[0] ? null : importRustMod(id, result.filePaths[0])
   })
   ipcMain.handle('profiles:save', (_e, p) => profiles.saveProfile(p))
   ipcMain.handle('profiles:delete', (_e, id: string) => profiles.deleteProfile(id))
+  ipcMain.handle('profiles:copyNative', (_e, id: string) => copyNativeProfile(id))
   ipcMain.handle('profiles:duplicate', (_e, id: string) => profiles.duplicateProfile(id))
   ipcMain.handle('profiles:openFolder', (_e, id: string) => {
     return shell.openPath(instanceDir(id))
@@ -260,7 +264,7 @@ function registerIpc(): void {
    * wuerde wortlos nichts tun.
    */
   ipcMain.handle('profiles:openMods', (_e, id: string) => {
-    const ordner = profiles.getProfile(id)?.engine === 'horizon'
+    const ordner = isNativeEngine(profiles.getProfile(id)?.engine)
       ? rustModsDirectory(id)
       : path.join(instanceDir(id), 'mods')
     fs.mkdirSync(ordner, { recursive: true })
@@ -277,7 +281,7 @@ function registerIpc(): void {
     if (res.canceled || !res.filePath) return false
     const AdmZip = (require('adm-zip') as typeof import('adm-zip'))
     const zip = new AdmZip()
-    if (profile.engine === 'horizon') {
+    if (isNativeEngine(profile.engine)) {
       for (const name of profiles.HORIZON_PORTABLE_PATHS) {
         const source = path.join(instanceDir(id), 'horizon', name)
         if (!fs.existsSync(source)) continue

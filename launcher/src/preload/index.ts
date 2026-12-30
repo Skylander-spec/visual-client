@@ -19,6 +19,7 @@ const api = {
     copyZip: (from: string, to: string, name: string) => ipcRenderer.invoke('shaders:copyZip', from, to, name)
   },
   horizon: {
+    bloodAvailable: () => ipcRenderer.invoke('horizon:blood'),
     setup: async (id: string, onStatus?: (key: string, vars?: Record<string, string | number>) => void) => {
       const listener = (_: unknown, profileId: string, key: string, vars?: Record<string, string | number>): void => {
         if (profileId === id) onStatus?.(key, vars)
@@ -49,6 +50,7 @@ const api = {
     list: () => ipcRenderer.invoke('profiles:list'),
     save: (p: unknown) => ipcRenderer.invoke('profiles:save', p),
     remove: (id: string) => ipcRenderer.invoke('profiles:delete', id),
+    copyNative: (id: string) => ipcRenderer.invoke('profiles:copyNative', id),
     duplicate: (id: string) => ipcRenderer.invoke('profiles:duplicate', id),
     openFolder: (id: string) => ipcRenderer.invoke('profiles:openFolder', id),
     openMods: (id: string) => ipcRenderer.invoke('profiles:openMods', id),

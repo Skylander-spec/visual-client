@@ -1,3 +1,4 @@
+import { isNativeEngine, edition } from '../../../shared/engines'
 import { useCallback, useEffect, useState } from 'react'
 import type { InstalledItem, Profile, ProjectType, SearchHit, UpdateInfo } from '../env'
 import { loaderInfo } from '../lib/loaders'
@@ -40,7 +41,7 @@ function ShaderTransfer({ active, profiles, onCopied }: {
 }): JSX.Element | null {
   const t = useT()
   const lang = useLang()
-  const sources = profiles.filter(profile => (profile.engine === 'horizon') !== (active.engine === 'horizon'))
+  const sources = profiles.filter(profile => (isNativeEngine(profile.engine)) !== (isNativeEngine(active.engine)))
   const [selectedSource, setSource] = useState('')
   const source = sources.find(profile => profile.id === selectedSource)?.id ?? sources[0]?.id
   const [files, setFiles] = useState<string[]>([])
@@ -102,7 +103,7 @@ function RustMods({ active, profiles, onSelect }: {
   profiles: Profile[]
   onSelect: (id: string) => void
 }): JSX.Element {
-  const t = useT()
+  const t = useT(active.engine)
   const lang = useLang()
   const [files, setFiles] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -134,7 +135,7 @@ function RustMods({ active, profiles, onSelect }: {
   }
 
   return <section className="engine-picker">
-    <span className="engine-eyebrow">RUST · BETA</span>
+    <span className="engine-eyebrow">{edition(active.engine).toUpperCase()}</span>
     <h1>{t('engine.modsTitle')}</h1>
     <p className="sub">{t('engine.modsHint')}</p>
     <select value={active.id} onChange={e => onSelect(e.target.value)} aria-label={t('mods.needProfile')}>
@@ -153,7 +154,7 @@ function RustMods({ active, profiles, onSelect }: {
     {files.length ? <ul>{files.map(file => <li key={file}>{file}</li>)}</ul> : <p className="sub">{t('engine.noNativeMods')}</p>}
     {message && <p role="status">{message}</p>}
     <ShaderTransfer active={active} profiles={profiles} />
-    <RustCatalog id={active.id} onDownloaded={() => setRevision(value => value + 1)} />
+    <RustCatalog engine={active.engine} id={active.id} onDownloaded={() => setRevision(value => value + 1)} />
   </section>
 }
 
@@ -190,7 +191,7 @@ export default function Mods({
   }, [request?.n]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const reloadInstalled = useCallback(async () => {
-    if (!active || active.engine === 'horizon') return
+    if (!active || isNativeEngine(active.engine)) return
     try {
       setInstalled(await window.visual.mods.installed(active.id))
     } catch (error) {
@@ -207,7 +208,7 @@ export default function Mods({
 
   const search = useCallback(
     async (q: string, off = 0) => {
-      if (!active || active.engine === 'horizon') return
+      if (!active || isNativeEngine(active.engine)) return
       setBusy('search')
       setMsg('')
       try {
@@ -246,7 +247,7 @@ export default function Mods({
   }
 
   const modsAllowed = loaderInfo(active.loader).mods
-  if (active.engine === 'horizon') return <RustMods key={active.id} active={active} profiles={profiles} onSelect={onSelect} />
+  if (isNativeEngine(active.engine)) return <RustMods key={active.id} active={active} profiles={profiles} onSelect={onSelect} />
   const installedById = new Map<string, InstalledItem>()
   for (const item of installed) {
     if (item.kind !== contentType || !item.projectId) continue

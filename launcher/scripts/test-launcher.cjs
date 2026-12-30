@@ -16,7 +16,7 @@ function moduleFor(file, imports = {}, globals = {}) {
   const exports = {}
   vm.runInNewContext(src, {
     exports, module: { exports }, Buffer, setImmediate, AbortSignal, URL, ...globals,
-    require: id => Object.hasOwn(imports,id) ? imports[id] : require(id)
+    require: id => id.endsWith('/shared/engines') ? moduleFor('shared/engines') : Object.hasOwn(imports,id) ? imports[id] : require(id)
   }, { filename: name })
   return exports
 }
@@ -61,6 +61,29 @@ test('library searches grouped profiles, keeps favourite order, and separates Ru
   assert.deepEqual(ids({query:'fruhling 11'}), ['a'])
   assert.deepEqual(ids({favoritesOnly:true}), ['a'])
   assert.deepEqual(profiles.map(p=>p.id),['a','b','c'])
+  profiles.push({id:'d',engine:'blood',loader:'vanilla',name:'Aurora',mcVersion:'26.3'})
+  assert.deepEqual(ids({loader:'blood'}), ['d'])
+  assert.deepEqual(ids({query:'blood 26.3'}), ['d'])
+  assert.deepEqual(ids({loader:'horizon'}), ['b'])
+  assert.deepEqual(ids({loader:'vanilla'}), ['a'])
+  assert.deepEqual(ids({loader:'java',sort:'name'}), ['c','a'])
+})
+
+test('Blood diagnostics, setup, profile copies and native status render in all three languages', () => {
+  const {translate}=moduleFor('renderer/src/lib/i18n')
+  const {errorText}=moduleFor('renderer/src/lib/fehler')
+  for(const lang of ['de','en','ru']){
+    const t=(key,vars)=>translate(lang,key,vars,'blood')
+    assert.match(t('engine.starting'),/Blood/)
+    for(const key of ['blood.invalid','blood.unavailable','engine.copySpace','engine.copyLink','engine.copyFailed']){
+      const msg=errorText('IPC error: '+key,t)
+      assert.equal(msg,t(key))
+      assert.ok(msg&&!msg.includes(key)&&!msg.includes('{'))
+    }
+    const note=t('profiles.copyHint',{destination:'Blood',name:'Island'})
+    assert.ok(note.includes('Blood')&&note.includes('Island')&&!note.includes('{'))
+    assert.match(translate(lang,'engine.starting',undefined,'horizon'),/Rust/)
+  }
 })
 
 function levelData(version) {

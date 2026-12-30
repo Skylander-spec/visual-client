@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import fs from 'fs'
 import path from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -8,7 +9,7 @@ import { leseAusZip } from './repair'
 import { VError } from './errors'
 import { builtInVersions, type Support } from '../shared/game-tools'
 
-const matchesJava = (p:Profile) => p.engine !== 'horizon' && (p.loader === 'fabric' || p.loader === 'vanilla') && builtInVersions.includes(p.mcVersion)
+const matchesJava = (p:Profile) => !isNativeEngine(p.engine) && (p.loader === 'fabric' || p.loader === 'vanilla') && builtInVersions.includes(p.mcVersion)
 const root = (p:Profile) => path.join(INSTANCES_DIR, p.id)
 const activation = (p:Profile) => path.join(root(p),'config','visual-runtime.json')
 const sha = (bytes:Buffer|string) => createHash('sha256').update(bytes).digest('hex')
@@ -64,7 +65,7 @@ function inspect(p:Profile) {
 
 type Runtime = { support:Support; enabled:boolean; legacy:boolean; others?:string[] }
 export function runtimeState(p:Profile):Runtime {
-  if (p.engine==='horizon' && p.mcVersion==='26.3') return { support:'native', enabled:true, legacy:false }
+  if (isNativeEngine(p.engine) && p.mcVersion==='26.3') return { support:'native', enabled:true, legacy:false }
   const off={enabled:false,legacy:false}
   if (!matchesJava(p)) return { ...off,support:'unsupported' }
   if (/(?:^|\s)-Dfabric\.(?:addMods|modsFolder)=/.test(p.javaArgs||'')) return { ...off,support:'custom' }

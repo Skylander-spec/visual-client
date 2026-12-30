@@ -13,8 +13,8 @@ const BUILT_INS = [
 ] as const
 const JAVA_PORTS = new Set(['registry:projecte', 'registry:appleskin', 'registry:baritone', 'registry:create', 'registry:worldedit', 'registry:voicechat'])
 
-export default function RustCatalog({ id, onDownloaded }: { id: string; onDownloaded: () => void }): JSX.Element {
-  const t = useT()
+export default function RustCatalog({ id, engine, onDownloaded }: { id: string; engine?: string; onDownloaded: () => void }): JSX.Element {
+  const t = useT(engine)
   const [section, setSection] = useState<Section>('mods')
   const [query, setQuery] = useState('')
   const [entries, setEntries] = useState<RustCatalogEntry[]>([])

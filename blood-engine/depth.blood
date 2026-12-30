@@ -1,0 +1,91 @@
+// Frame coherence: camera motion usually changes just a few neighbours.
+// slot is stable while a primitive remains resident; the game owns all buffers.
+namespace visual
+
+@repr(C) @derive(Copy)
+pub struct DepthKey { depth: u64, x: i32, y: i32, z: i32, slot: u32 }
+
+priv fn closer(a: DepthKey, b: DepthKey) -> bool {
+    if a.depth != b.depth { return a.depth < b.depth }
+    if a.x != b.x { return a.x < b.x }
+    if a.y != b.y { return a.y < b.y }
+    a.z < b.z
+}
+
+// 2 = ordered, 1 = rotate/teleport (use full sort), 0 = malformed call.
+// Restrict insertion work so a rapid view change never leads to quadratic cost.
+@export("visual_depth_order")
+pub fn depth_order(input: [DepthKey], previous: [u32], mut slots: [u32], mut order: [u32]) -> u64 {
+    let n = input.len()
+    if n > 4294967295 || n > order.len() || n > slots.len() { return 0 }
+    if n < 32 || previous.len()+48 < n || n+64 < previous.len() { return 1 }
+    let missing: u32 = 4294967295
+    // Slots are reset by the caller. A slot never occurs twice in a visible list.
+    for i in 0..n {
+        let slot = input[i].slot.to_u64()
+        if slot >= slots.len() || slots[slot] != missing { return 0 }
+        slots[slot] = i.to_u32()
+    }
+    let count: u64 = 0
+    for old in previous {
+        let k = old.to_u64()
+        if k >= slots.len() { continue }
+        let visible = slots[k]
+        if visible == missing { continue }
+        order[count] = visible
+        count += 1
+        slots[k] = missing
+    }
+    if count+48 < n || count*10 < n*9 { return 1 }
+    // The highest key stays at the end of the ordered prefix, even after
+    // an insertion. Reuse it for the common already-ordered camera step.
+    let last = input[order[0].to_u64()]
+    let left = n*3
+    for i in 1..count {
+        let current = order[i]
+        let key = input[current.to_u64()]
+        if !closer(key, last) { last = key; continue }
+        let j = i
+        while j > 0 {
+            let prev = order[j-1]
+            if !closer(key, input[prev.to_u64()]) { break }
+            if left == 0 { return 1 }
+            left -= 1
+            order[j] = prev
+            j -= 1
+        }
+        if j != i { order[j] = current }
+    }
+    if count < n {
+        // Keep new arrivals in their own short, sorted run. Merging from
+        // the back avoids shifting the entire drawing list for each arrival.
+        let end = count
+        for i in 0..n {
+            if slots[input[i].slot.to_u64()] == missing { continue }
+            let key = input[i]
+            let j = end
+            while j > count {
+                let prev = order[j-1]
+                if !closer(key, input[prev.to_u64()]) { break }
+                order[j] = prev
+                j -= 1
+            }
+            order[j] = i.to_u32()
+            end += 1
+        }
+        let add = n-count
+        for i in 0..add { slots[i] = order[count+i] }
+        while add > 0 {
+            let item = slots[add-1]
+            let at = count+add-1
+            if count > 0 && closer(input[item.to_u64()], input[order[count-1].to_u64()]) {
+                order[at] = order[count-1]
+                count -= 1
+            } else {
+                order[at] = item
+                add -= 1
+            }
+        }
+    }
+    2
+}

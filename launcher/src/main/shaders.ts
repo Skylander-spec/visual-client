@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import fs from 'fs'
 import path from 'path'
 import AdmZip from 'adm-zip'
@@ -9,7 +10,7 @@ function shaderDirectory(id: string): string {
   const profile = getProfile(id)
   if (!profile) throw new VError('error.profileMissing')
   const root = instanceDir(id)
-  return profile.engine === 'horizon' ? path.join(root, 'horizon', 'shaderpacks') : path.join(root, 'shaderpacks')
+  return isNativeEngine(profile.engine) ? path.join(root, 'horizon', 'shaderpacks') : path.join(root, 'shaderpacks')
 }
 
 export async function listShaderZips(id: string): Promise<string[]> {

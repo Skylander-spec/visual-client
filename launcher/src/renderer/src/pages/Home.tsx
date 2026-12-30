@@ -1,3 +1,4 @@
+import { isNativeEngine, engineName } from '../../../shared/engines'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { Account, Profile } from '../env'
 import { loaderInfo } from '../lib/loaders'
@@ -83,7 +84,7 @@ export default function Home({
   const scene = scenes.find(s => s.id === appearance.scene) ?? scenes[0]
   const paused = pause || worlds || !!panel || hidden
   const moving = appearance.motion && !paused && !reduced
-  const rust = active?.engine === 'horizon'
+  const native = isNativeEngine(active?.engine)
   const memory = active ? (active.ramMb ? active.ramMb / 1024 : active.ramGb) : 0
   return <section className={'play-home' + (!active ? ' first-play' : '')}>
     <div className="hero">
@@ -98,7 +99,7 @@ export default function Home({
       {active && <button className="glass-control tools-open" onClick={()=>setPanel('tools')} disabled={busy}
         aria-label={t('tools.more')} title={t('tools.more')}>
         <Icon name="keyboard" size={18}/>{t('tools.title')}
-        {rust && <kbd>{t('tools.key')}</kbd>}
+        {native && <kbd>{t('tools.key')}</kbd>}
       </button>}
       <div className="scene-tools">
         <button className="glass-control" onClick={onAppearance} title={t('ui.background')} aria-label={t('ui.background')}>
@@ -122,14 +123,14 @@ export default function Home({
       </div>}
       <div className="hero-copy" key={active?.id}>
         <div className="hero-edition">
-          <span className="edition-mark"/>{active ? (rust ? 'Visual Rust' : 'Minecraft Java') : 'Visual Client'}
-          {rust && <span className="beta">Beta</span>}
+          <span className="edition-mark"/>{active ? (native ? 'Visual ' + engineName(active.engine) : 'Minecraft Java') : 'Visual Client'}
+          {active?.engine === 'blood' && <span className="beta">Beta</span>}
         </div>
         <h1 className={(active?.name.length || 0) > 18 ? 'long-name' : ''} title={active?.name}>{active?.name ?? t('ui.first')}</h1>
         {active ? <div className="hero-meta">
           <span><Icon name="world" size={17}/>{active.mcVersion}</span>
-          {!rust && <span><Icon name="layers" size={16}/>{loaderInfo(active.loader).label}</span>}
-          {!rust && <span><Icon name="cpu" size={16}/>{memory.toLocaleString(lang, { maximumFractionDigits: 1 })} GB</span>}
+          {!native && <span><Icon name="layers" size={16}/>{loaderInfo(active.loader).label}</span>}
+          {!native && <span><Icon name="cpu" size={16}/>{memory.toLocaleString(lang, { maximumFractionDigits: 1 })} GB</span>}
           {active.lastPlayed && <span><Icon name="clock" size={16}/><LastPlayed profile={active}/></span>}
         </div> : <p className="first-hint">{t('ui.firstHint')}</p>}
         <div className="hero-actions">
@@ -138,8 +139,8 @@ export default function Home({
             {t(busy ? 'play.starting' : active ? 'play.launch' : 'ui.create')}
           </button>
           {active && <>
-            <button className="glass-control" disabled={busy} onClick={() => rust ? setPanel('server') : setWorlds(true)}>
-              <Icon name="globe" size={19}/>{t(rust ? 'join.short' : 'ui.worlds')}
+            <button className="glass-control" disabled={busy} onClick={() => native ? setPanel('server') : setWorlds(true)}>
+              <Icon name="globe" size={19}/>{t(native ? 'join.short' : 'ui.worlds')}
             </button>
             <button className="glass-control icon-only" title={t('profiles.edit')} disabled={busy} onClick={() => onEdit(active)}>
               <Icon name="tweaks" size={20}/>
@@ -173,10 +174,10 @@ export default function Home({
       </div>
     </section>}
     {panel==='tools' && active && <GameTools profile={active} onClose={()=>setPanel(null)}/>}
-    {panel==='server' && active && rust && <JoinServer profile={active} account={account} onClose={()=>setPanel(null)}
+    {panel==='server' && active && native && <JoinServer profile={active} account={account} onClose={()=>setPanel(null)}
       busy={busy} onJoin={address=>{ setPanel(null); start(active,undefined,false,address) }}
       onPrepare={()=>{ setPanel(null); start(active,undefined,true) }}/>}
-    {worlds && active && !rust && <Worlds busy={busy} profile={active} onClose={() => setWorlds(false)}
+    {worlds && active && !native && <Worlds busy={busy} profile={active} onClose={() => setWorlds(false)}
       onStart={id => { setWorlds(false); start(active, id) }}/>}
   </section>
 }

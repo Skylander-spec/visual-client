@@ -2,3 +2,4 @@
 launcher/src/shared/art/*.json text eol=lf
 launcher/src/shared/art/*.txt text eol=lf
 rust-engine/*.patch text eol=lf
+blood-engine/*.blood text eol=lf

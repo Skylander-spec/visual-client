@@ -1,0 +1,2474 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index edd564f2198c1534c46e124ef3b9c833015786ac..ccf2778535b019b4509327f771bca322059bb09a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1415,6 +1415,7 @@ dependencies = [
+  "symphonia",
+  "unicode-bidi",
+  "ureq",
++ "visual-blood",
+  "wgpu",
+  "winit",
+  "winresource",
+@@ -3938,6 +3939,14 @@ version = "0.9.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+ 
++[[package]]
++name = "visual-blood"
++version = "0.1.0"
++dependencies = [
++ "libloading",
++ "sha2",
++]
++
+ [[package]]
+ name = "walkdir"
+ version = "2.5.0"
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index ea2d1a04932abada688ebec46e5913275cdc8002..42edaab57dfa76b4cb6a905c0271bca3173cccc0 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -8,6 +8,7 @@ rust-version = "1.90"
+ description = "Horizon native development client"
+ 
+ [dependencies]
++visual-blood = { path = "../visual-blood" }
+ horizon-assets = { path = "../horizon-assets" }
+ horizon-client-core = { path = "../horizon-client-core" }
+ horizon-client-input = { path = "../horizon-client-input" }
+diff --git a/crates/horizon-client/src/camera.rs b/crates/horizon-client/src/camera.rs
+index 75cbc025efc86362ee9f892447bdffd7eda6f126..a6d7c2367b1ce1c0a89d37234bc7ea8787fdf17c 100644
+--- a/crates/horizon-client/src/camera.rs
++++ b/crates/horizon-client/src/camera.rs
+@@ -596,6 +596,18 @@ pub fn depth_far(render_distance_chunks: i32, cloud_range_chunks: i32) -> f32 {
+     (render_distance_chunks as f32 * 16.0 * 4.0).max((cloud_range_chunks * 16) as f32)
+ }
+ 
++/// A horizontal chunk radius should not clip the floor from high above.
++/// Only grow the reversed-Z projection. The load, mesh and fog radii stay
++/// independent of player height. The margin covers build limits and tile edges.
++pub fn terrain_depth_far(chunks: i32, clouds: i32, camera_y: f64) -> f32 {
++    let base = depth_far(chunks, clouds);
++    if !cfg!(feature = "visual-client") || !camera_y.is_finite() {
++        return base;
++    }
++    let span = camera_y.abs() + 512.0 + f64::from(chunks) * 32.0;
++    base.max(span.min(f64::from(f32::MAX)) as f32)
++}
++
+ /// `Projection.getMatrix` for a perspective set up by `setupPerspective`:
+ /// JOML's `Matrix4f.setPerspective(fov * DEG_TO_RAD, width / height, near,
+ /// far, zZeroToOne)`, column-major. Vanilla's `Projection` passes its planes
+@@ -795,6 +807,18 @@ pub fn spinning_effect_matrix(intensity: f32, angle_degrees: f32) -> glam::Mat4
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    #[cfg(feature = "visual-client")]
++    fn visual_depth_far_covers_vertical_distance() {
++        use super::{depth_far, terrain_depth_far};
++        assert_eq!(terrain_depth_far(128, 128, 75.0), depth_far(128, 128));
++        for y in [10_000.0, -10_000.0, 20_000_000.0, 29_999_984.0] {
++            let far = terrain_depth_far(128, 128, y);
++            assert!(far.is_finite() && f64::from(far) > y.abs() + 2048.0);
++        }
++        assert_eq!(terrain_depth_far(8, 128, f64::NAN), depth_far(8, 128));
++    }
++
+     #[test]
+     fn depth_far_covers_the_cloud_range() {
+         // renderDistance 2 with the default Cloud Distance (128 chunks).
+diff --git a/crates/horizon-client/src/entity.wgsl b/crates/horizon-client/src/entity.wgsl
+index b674b09418c2d20af5a2064d3d7bc2d237f77d99..c5cbc07f187528eca5a5115f9b459f032bf0f44b 100644
+--- a/crates/horizon-client/src/entity.wgsl
++++ b/crates/horizon-client/src/entity.wgsl
+@@ -129,6 +129,16 @@ fn entity_vertex(position: vec3<f32>, uv: vec2<f32>,
+     out.glint_uv = glint_uv;
+     return out;
+ }
++// Only the sky pipeline uses this entry point. Terrain, portals, hands,
++// particles and entities keep the full optical zoom.
++@vertex fn vs_sky_celestial(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
++    @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>,
++    @location(5) normal: vec4<f32>) -> Out {
++    var out = entity_vertex(position, uv, overlay, color, light, normal);
++    out.clip = vec4(out.clip.xy * globals.sky_color.w, out.clip.zw);
++    return out;
++}
++
+ // Retained bolt-local geometry, translated using the same f64 camera
+ // subtraction as the former CPU path before adding each local f32 position.
+ // The bolt offset is instance attribute 7: 6 is the entity vertex's glint UV.
+diff --git a/crates/horizon-client/src/fog.rs b/crates/horizon-client/src/fog.rs
+index 11ffda151263146d596e491a7ace7da1a14fa0cf..676d8a24674184d87a817017c3e6b92ac2f6fa23 100644
+--- a/crates/horizon-client/src/fog.rs
++++ b/crates/horizon-client/src/fog.rs
+@@ -362,6 +362,23 @@ pub fn setup_fog(tables: &FogTables, state: &FogState, input: &FogInputs) -> Fog
+     }
+     fog
+ }
++impl FogData {
++    /// Apply the user's fog-off preference to terrain after evaluating the
++    /// dimension. The End dragon requests a 96-block atmospheric fade, which
++    /// would turn the entire island black from above even with fog disabled.
++    pub fn clear_distance(&mut self, input: &FogInputs<'_>, radius: i32, end: bool) {
++        if input.fog_type != FogType::Atmospheric
++            || input.blindness.is_some()
++            || input.darkness.is_some()
++            || (!end && (input.boss_world_fog || self.environmental_end < (radius * 16) as f32))
++        {
++            return;
++        }
++        (self.render_distance_start, self.render_distance_end) = (1e9, 2e9);
++        (self.environmental_start, self.environmental_end) = (1e9, 2e9);
++    }
++}
++
+ /// `AtmosphericFogEnvironment.updateRainFogState`.
+ pub fn update_rain_fog(
+     state: &mut FogState,
+@@ -407,6 +424,41 @@ mod tests {
+             boss_world_fog: false,
+         }
+     }
++    #[test]
++    fn blood_end_fog_off_keeps_fluids_and_status_effects() {
++        let sky = Sky {
++            fog_end: 1024.,
++            ..Sky::default()
++        };
++        let mut input = inputs(&sky);
++        input.boss_world_fog = true;
++        let tables = FogTables {
++            water_fog_end: vec![1.],
++        };
++        let applied = |input: &FogInputs<'_>, end| {
++            let mut fog = setup_fog(&tables, &FogState::default(), input);
++            fog.clear_distance(input, 12, end);
++            fog
++        };
++        assert_eq!(applied(&input, false).environmental_end, 96.);
++        let open = applied(&input, true);
++        assert!(open.environmental_start > 60_000_000. && open.render_distance_start > 60_000_000.);
++        for medium in [FogType::Water, FogType::Lava, FogType::PowderSnow] {
++            input.fog_type = medium;
++            let original = setup_fog(&tables, &FogState::default(), &input);
++            assert_eq!(
++                applied(&input, true).environmental_end,
++                original.environmental_end
++            );
++        }
++        input.fog_type = FogType::Atmospheric;
++        input.blindness = Some((100, false));
++        assert_eq!(applied(&input, true).environmental_end, 5.);
++        input.blindness = None;
++        input.darkness = Some(1.);
++        assert!(applied(&input, true).environmental_end < 96.);
++    }
++
+     #[test]
+     fn boss_world_fog_closes_in() {
+         // AtmosphericFogEnvironment.setupFog under a createWorldFog boss bar.
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index bb2ce57c36b70b29c521bc7270bd7a13ba3c3e68..fa4d0d4cf39505ab1f1f818f49a00e8b40ab4ca9 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -400,7 +400,7 @@ impl Options {
+                     #[cfg(feature = "visual-client")]
+                     {
+                         println!(
+-                            "Visual Client {} · Minecraft {} · Rust\n  --resources PATH\n  --world NAME\n  --server HOST[:PORT]\n  --name NAME\n  --render-distance N\n  Right Shift: Visual menu    Esc: Back",
++                            "Visual Client {} · Minecraft {} · Rust + Blood\n  --resources PATH\n  --world NAME\n  --server HOST[:PORT]\n  --name NAME\n  --render-distance N\n  Right Shift: Visual menu    Esc: Back",
+                             horizon_client::PRODUCT_VERSION,
+                             horizon_core::VANILLA_VERSION
+                         );
+@@ -11903,7 +11903,7 @@ impl Game<'_> {
+         let terrain_distance = self.terrain_distance();
+         let distance = (terrain_distance * 16) as f32;
+         let depth_far =
+-            horizon_client::camera::depth_far(terrain_distance, self.settings.cloud_range);
++            horizon_client::camera::terrain_depth_far(terrain_distance, self.settings.cloud_range, camera.y);
+         self.view_frustum = self
+             .renderer
+             .as_ref()
+@@ -12019,21 +12019,9 @@ impl Game<'_> {
+             environment_fog: (self.dim == Dim::Nether).then_some((sky.fog_start, sky.fog_end)),
+             cave_culling,
+             water_fog,
+-            fog: Some({
+-                let mut fog = self.frame_fog(camera, &sky, biome, water_fog);
+-                // Horizon's fog setting: no distance fog (fluids keep theirs).
+-                if !self.settings.horizon.fog
+-                    && !underwater
+-                    && self.darkness_fog().is_none()
+-                    && !self.boss_overlay.should_create_world_fog()
+-                    && self.potions.effects.get("blindness").is_none()
+-                    && fog.environmental_end >= (self.streaming.radius * 16) as f32
+-                {
+-                    (fog.render_distance_start, fog.render_distance_end) = (1e9, 2e9);
+-                    (fog.environmental_start, fog.environmental_end) = (1e9, 2e9);
+-                }
+-                fog
+-            }),
++            fog: Some(self.frame_fog(
++                camera, &sky, biome, water_fog, !self.settings.horizon.fog && !underwater,
++            )),
+             dark_disc: self.dark_disc(camera),
+             outline,
+             outline_after_terrain,
+@@ -12223,7 +12211,7 @@ impl Game<'_> {
+         );
+         // Camera.depthFar, as the renderer's far plane.
+         let depth_far =
+-            horizon_client::camera::depth_far(self.terrain_distance(), self.settings.cloud_range);
++            horizon_client::camera::terrain_depth_far(self.terrain_distance(), self.settings.cloud_range, camera[1]);
+         if !self
+             .border_renderer
+             .prepare(&self.border_state, camera, distance, depth_far)
+@@ -15937,7 +15925,11 @@ fn game_window_attributes() -> winit::window::WindowAttributes {
+     use winit::window::Window;
+     let icon = visual_window_icon();
+     let attributes = Window::default_attributes()
+-        .with_title(horizon_client::PRODUCT_NAME)
++        .with_title(if visual_blood::active().is_some() {
++            "Visual Client · Blood"
++        } else {
++            horizon_client::PRODUCT_NAME
++        })
+         .with_window_icon(icon.clone());
+     #[cfg(all(windows, feature = "visual-client"))]
+     let attributes = {
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 4d4d2599c6866068772c068c6b4d9a6c209d31ba..c837531b789381a5e273b62779b8aa9e6ab80a10 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -23,7 +23,7 @@ const HELP: &[&str] = &[
+     "hotbar 1-9                     select a hotbar slot",
+     "give ITEM [COUNT]              add items to the inventory",
+     "render-distance N              chunks, 2..64",
+-    "lod-distance N                 far surface chunks, 0 disables, up to1024",
++    "lod-distance N                 far surface chunks, 0 disables, capped by graphics settings",
+     "visual-zoom FACTOR             set Visual Client zoom for input and render probes",
+     "time TICKS                     set the time of day",
+     "summon KIND [X Y Z] [baby]     spawn a mob (in front of the player without a position)",
+@@ -557,6 +557,14 @@ impl Game<'_> {
+                 "nearby": self.visual_menu.near.len(),
+                 "nearHeads": self.visual_menu.near.bound_heads(&self.gui.atlas),
+                 "motionRevision": option_env!("VISUAL_MOTION_REVISION"),
++                "blood": visual_blood::active().is_some(),
++                "rendererName": visual_blood::mode_name(),
++                "editionLabel": visual_blood::version_label(horizon_core::VANILLA_VERSION),
++                "bloodRevision": option_env!("VISUAL_BLOOD_REVISION"),
++                "bloodBatches": visual_blood::counters(),
++                "bloodCached": visual_blood::cached(),
++                "bloodOrders": visual_blood::scheduled(),
++                "bloodReordered": visual_blood::reordered(),
+                 "target": self.settings.render_distance, "far": self.lod_distance(),
+                 "history": self.lod.as_ref().map_or(0, |lod| lod.history_count()),
+                 "tiles": self.lod.as_ref().map(|lod| lod.stats())
+@@ -571,8 +579,9 @@ impl Game<'_> {
+             }
+             "lod-distance" => {
+                 let n: u32 = arg(1)?.parse()?;
+-                if n > 1024 {
+-                    return Err("LOD distance must be 0..1024".into());
++                let limit = horizon_client::graphics::MAX_LOD_DISTANCE;
++                if n > limit {
++                    return Err(format!("LOD distance must be 0..{limit}").into());
+                 }
+                 self.settings.horizon.lod_distance = n;
+                 self.apply_settings();
+diff --git a/crates/horizon-client/src/game/debug_keys.rs b/crates/horizon-client/src/game/debug_keys.rs
+index 99d9b0c94421972881423f9f23966732324a6a02..769c7b8ca9208846063ef51f2774c72dc7936158 100644
+--- a/crates/horizon-client/src/game/debug_keys.rs
++++ b/crates/horizon-client/src/game/debug_keys.rs
+@@ -317,7 +317,7 @@ impl Game<'_> {
+         ));
+         // game_version: DebugEntryVersion (the launched version and brand).
+         if cfg!(feature = "visual-client") {
+-            d.priority(format!("Minecraft {VERSION_NAME} / Visual Client · Rust"));
++            d.priority(format!("Minecraft {VERSION_NAME} / Visual Client · {}",visual_blood::mode_name()));
+         } else {
+             d.priority(format!("Minecraft {VERSION_NAME} ({VERSION_NAME}/horizon)"));
+         }
+diff --git a/crates/horizon-client/src/game/render_tick.rs b/crates/horizon-client/src/game/render_tick.rs
+index 6807d77188ffd744535ba01fc7ac16b6ad786088..c715ae5e3fbce6792ab39739a00e82f6fc8c1f59 100644
+--- a/crates/horizon-client/src/game/render_tick.rs
++++ b/crates/horizon-client/src/game/render_tick.rs
+@@ -75,6 +75,7 @@ impl Game<'_> {
+         sky: &horizon_client::environment::Sky,
+         biome: u16,
+         water_fog_color: [f32; 3],
++        clear_distance: bool,
+     ) -> FogData {
+         let forward = self.forward();
+         let at = [camera.x, camera.y, camera.z];
+@@ -90,36 +91,40 @@ impl Game<'_> {
+         } else {
+             self.res.fog()
+         };
+-        horizon_client::fog::setup_fog(
+-            tables,
+-            &self.fog,
+-            &FogInputs {
+-                fog_type,
+-                sky,
+-                water_fog_color,
+-                biome,
+-                render_distance_chunks: self.terrain_distance(),
+-                distant_terrain: self.lod.is_some(),
+-                cloud_range_chunks: self.settings.cloud_range,
+-                camera_y: camera.y,
+-                min_y: self.level_min_y(),
+-                flat: self.level_flat(),
+-                forward: forward.map(|c| c as f32),
+-                rain,
+-                thunder,
+-                skybox: self.dim == Dim::Overworld,
+-                blindness: self
+-                    .potions
+-                    .effects
+-                    .get("blindness")
+-                    .map(|effect| (effect.duration, effect.duration == -1)),
+-                darkness: self.darkness_fog(),
+-                darken_world: self
+-                    .boss_overlay
+-                    .darken_amount(self.clock.fraction() as f32),
+-                boss_world_fog: self.boss_overlay.should_create_world_fog(),
+-            },
+-        )
++        let input = FogInputs {
++            fog_type,
++            sky,
++            water_fog_color,
++            biome,
++            render_distance_chunks: self.terrain_distance(),
++            distant_terrain: self.lod.is_some(),
++            cloud_range_chunks: self.settings.cloud_range,
++            camera_y: camera.y,
++            min_y: self.level_min_y(),
++            flat: self.level_flat(),
++            forward: forward.map(|c| c as f32),
++            rain,
++            thunder,
++            skybox: self.dim == Dim::Overworld,
++            blindness: self
++                .potions
++                .effects
++                .get("blindness")
++                .map(|effect| (effect.duration, effect.duration == -1)),
++            darkness: self.darkness_fog(),
++            darken_world: self
++                .boss_overlay
++                .darken_amount(self.clock.fraction() as f32),
++            boss_world_fog: self.boss_overlay.should_create_world_fog(),
++        };
++        let mut fog = horizon_client::fog::setup_fog(tables, &self.fog, &input);
++        if clear_distance {
++            fog.clear_distance(
++                &input, self.streaming.radius,
++                cfg!(feature = "visual-client") && self.dim == Dim::End,
++            );
++        }
++        fog
+     }
+     /// `ClientLevelData.isFlat`: on the server thread, the world-wide flag.
+     fn level_flat(&self) -> bool {
+diff --git a/crates/horizon-client/src/gfx.rs b/crates/horizon-client/src/gfx.rs
+index 819867cf2cabf9c71d12698b917b14ad5426dec1..2277bfd8b5105d070c2c52324d0788d259d5f49a 100644
+--- a/crates/horizon-client/src/gfx.rs
++++ b/crates/horizon-client/src/gfx.rs
+@@ -168,6 +168,7 @@ struct Globals {
+     view_proj: [[f32; 4]; 4],
+     fog_color: [f32; 4],
+     fog: [f32; 4],
++    /// RGB atmosphere, W scales only the celestial pass for the End backdrop.
+     sky_color: [f32; 4],
+     misc: [f32; 4],
+     inverse_view: [[f32; 4]; 4],
+@@ -486,6 +487,7 @@ pub struct Renderer {
+     depth: wgpu::TextureView,
+     sections: resident::Resident<SectionGpu>,
+     lods: HashMap<crate::lod::TileKey, lod::Tile>,
++    blood_tiles: Option<lod::Batches>,
+     /// The chunk columns the resident tiles leave out (`Lod::take_cutout`):
+     /// their sections are drawn even past the render distance, so terrain
+     /// leaving it never opens a hole before the tiles fill it in.
+@@ -2117,7 +2119,7 @@ impl Renderer {
+             layout: Some(&entity_layout),
+             vertex: wgpu::VertexState {
+                 module: &entity_shader,
+-                entry_point: Some("vs_entity"),
++                entry_point: Some("vs_sky_celestial"),
+                 compilation_options: Default::default(),
+                 buffers: &entity_vertex,
+             },
+@@ -2619,6 +2621,7 @@ impl Renderer {
+             depth,
+             sections: resident::Resident::default(),
+             lods: HashMap::new(),
++            blood_tiles: visual_blood::active().map(|_| lod::Batches::default()),
+             lod_cutout: Default::default(),
+             lod_retiring: Default::default(),
+             lod_pending: None,
+@@ -3083,6 +3086,7 @@ impl Renderer {
+         self.block_entity_revision = next_block_entity_revision();
+         self.sections.clear();
+         self.lods.clear();
++        if let Some(b) = &mut self.blood_tiles { b.clear(); }
+         self.lod_cutout.clear();
+         self.lod_retiring.clear();
+         self.lod_pending = None;
+@@ -3677,7 +3681,7 @@ impl Renderer {
+                 frame.sky.sky_color[0],
+                 frame.sky.sky_color[1],
+                 frame.sky.sky_color[2],
+-                1.0,
++                if frame.end_sky { end_sky::clip_scale(frame.fov_degrees) } else { 1.0 },
+             ],
+             misc: [
+                 1.0 - frame.sky.sky_light_factor,
+@@ -3764,12 +3768,14 @@ impl Renderer {
+         let mut visible = std::mem::take(&mut self.visible);
+         visible.clear();
+         crate::spans::time("visibility", || {
+-            self.sections.visible(
++            self.sections.draw(
+                 camera,
+                 (frame.detail_distance / 16.0) as i32,
+                 &view,
+                 |k| !culling || reachable.contains(k),
+                 |x, z| !cutout.is_empty() && cutout.contains(&(x, z)),
++                !cutout.is_empty(),
++                true,
+                 &mut visible,
+             )
+         });
+@@ -3778,12 +3784,16 @@ impl Renderer {
+         if frame.title {
+             visible.clear();
+         } else {
+-            visible_lods.extend(
+-                self.lods
+-                    .iter()
+-                    .filter_map(|(&key, tile)| tile.visible(key, camera, frame.distance, &view)),
+-            );
+-            visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
++            if !self.blood_tiles.as_mut().is_some_and(|b| {
++                b.draw(camera, frame.distance, &view, &mut visible_lods)
++            }) {
++                visible_lods.extend(
++                    self.lods
++                        .iter()
++                        .filter_map(|(&key, tile)| tile.visible(key, camera, frame.distance, &view)),
++                );
++                visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
++            }
+         }
+         // A shader pack's shadow pass draws the sections in its camera's box, all of them (the
+         // occlusion graph follows the eye, not the light), within shadowDistanceRenderMul.
+@@ -3804,12 +3814,14 @@ impl Renderer {
+                 planes: frustum(v.cull),
+             };
+             crate::spans::time("shadow visibility", || {
+-                self.sections.visible(
++                self.sections.draw(
+                     camera,
+                     radius,
+                     &light,
+                     |_| true,
+                     |_, _| false,
++                    false,
++                    false,
+                     &mut shadow_visible,
+                 )
+             });
+diff --git a/crates/horizon-client/src/gfx/end_sky.rs b/crates/horizon-client/src/gfx/end_sky.rs
+index d74e053df3cd380a2676a747e3bd4866aa225c4c..0464ea314b7bc9debea7abcb2e52a45cb3c259d8 100644
+--- a/crates/horizon-client/src/gfx/end_sky.rs
++++ b/crates/horizon-client/src/gfx/end_sky.rs
+@@ -4,6 +4,17 @@ use wgpu::util::DeviceExt;
+ 
+ const VERTICES: u32 = 6 * 16 * 16 * 4;
+ 
++/// At telephoto magnifications the tiled End backdrop used to fill the
++/// viewport with just four giant texels. Keep the sky at a minimum 30° FOV.
++/// Scaling only clip XY preserves the original rotation and depth.
++pub(super) fn clip_scale(fov: f32) -> f32 {
++    if cfg!(feature = "visual-client") && fov > 0.0 && fov < 30.0 {
++        (0.5 * fov.to_radians()).tan() / 15.0_f32.to_radians().tan()
++    } else {
++        1.0
++    }
++}
++
+ #[derive(Default)]
+ pub(super) struct EndSky {
+     mesh: Option<([f32; 4], wgpu::Buffer)>,
+diff --git a/crates/horizon-client/src/gfx/end_sky/tests.rs b/crates/horizon-client/src/gfx/end_sky/tests.rs
+index 5cd2bcf7f40deb814f6cbdefe99d422d6203e933..b88826d8af18843c6271cf7b59d82ade66fb42a9 100644
+--- a/crates/horizon-client/src/gfx/end_sky/tests.rs
++++ b/crates/horizon-client/src/gfx/end_sky/tests.rs
+@@ -3,6 +3,21 @@ use crate::gfx::{Globals, Renderer};
+ use bytemuck::Zeroable;
+ use glam::Mat4;
+ 
++#[cfg(feature = "visual-client")]
++#[test]
++fn end_backdrop_preserves_yaw_and_limits_only_magnification() {
++    for fov in [30.0, 70.0, 110.0, f32::NAN] {
++        assert_eq!(clip_scale(fov), 1.0);
++    }
++    for zoom in [4.0, 64.0, 131_072.0, crate::extras::MAX_VISUAL_ZOOM] {
++        let fov = crate::extras::visual_zoom_fov(70.0, zoom);
++        let half = fov.to_radians() * 0.5;
++        let scale = clip_scale(fov);
++        assert!(scale > 0.0 && scale < 1.0);
++        assert!((half.tan() / scale - 15.0_f32.to_radians().tan()).abs() < 1e-6);
++    }
++}
++
+ #[test]
+ fn geometry_matches_pre_residency_vertex_snapshots() {
+     use sha2::{Digest, Sha256};
+@@ -37,10 +52,24 @@ fn geometry_matches_pre_residency_vertex_snapshots() {
+ }
+ 
+ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+-    eprintln!("End sky test adapter: {:?}", adapter.get_info());
+-    pollster::block_on(adapter.request_device(&Default::default())).ok()
++    // Match the real renderer: initialize one adapter family at a time.
++    // Initializing every Windows backend together can fail in a driver
++    // before request_adapter even gets to pick a device.
++    let order = crate::gfx::backend_order(
++        crate::gfx::GraphicsApi::Auto,
++        std::env::consts::OS,
++        std::env::var_os("WGPU_BACKEND").is_some(),
++    );
++    for backends in order {
++        let instance = wgpu::Instance::new(crate::gfx::instance_descriptor(backends));
++        if let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default()))
++            && let Ok(pair) = pollster::block_on(adapter.request_device(&Default::default()))
++        {
++            eprintln!("End sky test adapter: {:?}", adapter.get_info());
++            return Some(pair);
++        }
++    }
++    None
+ }
+ 
+ #[test]
+@@ -99,7 +128,7 @@ fn separate_draws_match_combined_celestial_pixels() {
+         layout: None,
+         vertex: wgpu::VertexState {
+             module: &shader,
+-            entry_point: Some("vs_entity"),
++            entry_point: Some("vs_sky_celestial"),
+             compilation_options: Default::default(),
+             buffers: &[Some(wgpu::VertexBufferLayout {
+                 array_stride: size_of::<Vertex>() as u64,
+@@ -278,11 +307,33 @@ fn separate_draws_match_combined_celestial_pixels() {
+         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+         readback.slice(..).get_mapped_range().unwrap().to_vec()
+     };
++    // The projected texture at extreme zoom should match the same direction
++    // at 30°, within rasterization roundoff on texel boundaries.
++    #[cfg(feature = "visual-client")]
++    for pitch in [-90.0_f32, -40.0, 0.0, 41.0, 90.0] {
++        let render_sky = |fov: f32| {
++            let mut globals = Globals::zeroed();
++            globals.sky_color[3] = clip_scale(fov);
++            globals.view_proj = (Mat4::perspective_rh(fov.to_radians(), 1.0, 0.05, 1024.0)
++                * Mat4::from_rotation_x(pitch.to_radians())
++                * Mat4::from_rotation_y(0.57))
++            .to_cols_array_2d();
++            queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&globals));
++            render(&resident, &[], false)
++        };
++        let expected = render_sky(30.0);
++        let zoom = render_sky(crate::extras::visual_zoom_fov(70.0, 131_072.0));
++        let changed = expected.chunks_exact(4).zip(zoom.chunks_exact(4))
++            .filter(|(a, b)| a != b).count();
++        assert!(changed * 100 < expected.len() / 4, "pitch={pitch} changed={changed}");
++    }
++
+     let mut cases = 0;
+     let mut visible_flash_cases = 0;
+     for yaw in [0.0_f32, 45.0, 90.0, 180.0, 270.0] {
+         for pitch in [-85.0_f32, -30.0, 0.0, 45.0, 85.0] {
+             let mut globals = Globals::zeroed();
++            globals.sky_color[3] = 1.0;
+             globals.view_proj = (Mat4::perspective_rh(90_f32.to_radians(), 1.0, 0.05, 1024.0)
+                 * Mat4::from_rotation_x(pitch.to_radians())
+                 * Mat4::from_rotation_y(yaw.to_radians()))
+diff --git a/crates/horizon-client/src/gfx/lod.rs b/crates/horizon-client/src/gfx/lod.rs
+index 3ebec378be6882a280d6d3ac3e34811709dd85c2..1b17c6851bca5fa84fab7c332ef8dca63afa771b 100644
+--- a/crates/horizon-client/src/gfx/lod.rs
++++ b/crates/horizon-client/src/gfx/lod.rs
+@@ -45,6 +45,89 @@ impl Pending {
+ pub(super) struct Tile {
+     pub mesh: SectionGpu,
+     bounds: Bounds,
++    batch_index: usize,
++}
++
++/// Flat geometry only. GPU ownership never crosses the native boundary.
++#[derive(Default)]
++pub(super) struct Batches {
++    keys: Vec<TileKey>,
++    bounds: Vec<visual_blood::Tile>,
++    draws: Vec<visual_blood::Draw>,
++    last: Option<(DVec3, f32, [glam::Vec4; 6])>,
++    ordered: Vec<Visible>,
++    order: visual_blood::DepthOrder,
++}
++impl Batches {
++    pub fn clear(&mut self) {
++        self.keys.clear();
++        self.bounds.clear();
++        self.draws.clear();
++        self.last = None;
++        self.ordered.clear();
++        self.order.clear();
++    }
++    fn push(&mut self, key: TileKey, bounds: Bounds) -> usize {
++        let [x, _, z] = key.origin();
++        self.last = None;
++        self.keys.push(key);
++        self.bounds.push(visual_blood::Tile {
++            x,
++            z,
++            min: bounds.min.to_array(),
++            max: bounds.max.to_array(),
++        });
++        self.keys.len() - 1
++    }
++    fn remove(&mut self, index: usize) -> Option<TileKey> {
++        self.last = None;
++        self.bounds.swap_remove(index);
++        self.keys.swap_remove(index);
++        self.keys.get(index).copied()
++    }
++    pub fn draw(
++        &mut self,
++        camera: DVec3,
++        distance: f32,
++        view: &Frustum,
++        out: &mut Vec<Visible>,
++    ) -> bool {
++        debug_assert!(out.is_empty());
++        let pose = (camera, distance, view.planes);
++        if self.last == Some(pose) {
++            out.extend_from_slice(&self.ordered);
++            visual_blood::reused_far();
++            return true;
++        }
++        let Some(api) = visual_blood::active() else {
++            return false;
++        };
++        let Some(draws) = api.tiles(
++            camera.to_array(),
++            &view.planes.map(|p| p.to_array()),
++            distance,
++            &self.bounds,
++            &mut self.draws,
++        ) else {
++            return false;
++        };
++        out.extend(draws.iter().map(|d| Visible {
++            slot: d.index,
++            key: self.keys[d.index as usize],
++            distance: d.depth.to_bits(),
++            origin: d.origin,
++        }));
++        self.order
++            .sort(api, out, &mut self.ordered, self.keys.len(), |v| {
++                visual_blood::DepthKey {
++                    depth: v.distance,
++                    key: [v.key.x, v.key.z, i32::from(v.key.level)],
++                    slot: v.slot,
++                }
++            });
++        self.last = Some(pose);
++        true
++    }
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -95,7 +178,9 @@ pub(super) fn instance(origin: [f32; 3]) -> [f32; 4] {
+     ]
+ }
+ 
++#[derive(Debug, Clone, Copy, PartialEq)]
+ pub(super) struct Visible {
++    slot: u32,
+     pub key: TileKey,
+     pub distance: u64,
+     pub origin: [f32; 3],
+@@ -111,6 +196,7 @@ impl Tile {
+     ) -> Option<Visible> {
+         let origin = DVec3::from(key.origin().map(f64::from)) - camera;
+         Some(Visible {
++            slot: self.batch_index as u32,
+             key,
+             distance: self.bounds.visible(origin, distance, frustum)?,
+             origin: origin.as_vec3().to_array(),
+@@ -124,18 +210,34 @@ impl Renderer {
+         if let Some(bounds) = Bounds::mesh(mesh)
+             && let Some(mesh) = self.upload_mesh(mesh)
+         {
+-            self.lods.insert(key, Tile { mesh, bounds });
++            let batch_index = self.blood_tiles.as_mut().map_or(0, |b| b.push(key, bounds));
++            self.lods.insert(
++                key,
++                Tile {
++                    mesh,
++                    bounds,
++                    batch_index,
++                },
++            );
+         }
+     }
+ 
+     pub fn remove_lod(&mut self, key: TileKey) {
+         if let Some(tile) = self.lods.remove(&key) {
++            if let Some(b) = &mut self.blood_tiles
++                && let Some(moved) = b.remove(tile.batch_index)
++            {
++                self.lods.get_mut(&moved).expect("moved tile").batch_index = tile.batch_index;
++            }
+             self.release_mesh(tile.mesh);
+         }
+     }
+ 
+     pub fn clear_lods(&mut self) {
+         self.lod_pending = None;
++        if let Some(b) = &mut self.blood_tiles {
++            b.clear();
++        }
+         for (_, tile) in std::mem::take(&mut self.lods) {
+             self.release_mesh(tile.mesh);
+         }
+@@ -204,6 +306,105 @@ mod tests {
+     use super::*;
+     use crate::mesher::TerrainVertex;
+ 
++    #[test]
++    #[ignore = "requires packaged Blood library"]
++    fn blood_distant_matches_rust() {
++        visual_blood::start().unwrap();
++        let mut batch = Batches::default();
++        let mut source = Vec::new();
++        for i in 0..4096 {
++            let key = TileKey {
++                x: i % 64 - 32,
++                z: i / 64 - 32,
++                level: (i % 10) as u8,
++            };
++            let h = (i % 193) as f32;
++            let bounds = Bounds {
++                min: Vec3::new(0.25, h, 0.5),
++                max: Vec3::new(key.size() as f32, h + (i % 22) as f32, key.size() as f32),
++            };
++            source.push((key, bounds));
++            batch.push(key, bounds);
++        }
++        for i in 0..64 {
++            let index = i * 31;
++            source.swap_remove(index);
++            assert_eq!(batch.remove(index), Some(source[index].0));
++        }
++        let mut draws = Vec::new();
++        let mut total = 0;
++        for i in 0..90 {
++            let camera = DVec3::new(
++                (i % 8 - 3) as f64 * 480.25,
++                [70.25, -14., 240., 10000., 1000000.][i as usize % 5],
++                (i - 45) as f64 * 1.25,
++            );
++            let d = [10., 4096., 24000., 1_600_000., 128., 60_000_000.][i as usize % 6];
++            let proj = super::super::world_projection(if i % 4 == 0 { 0.005 } else { 75. }, 1.6, d);
++            let view = crate::camera::view_matrix(
++                (i * 97 % 360) as f32,
++                if i % 5 >= 3 {
++                    90.0
++                } else {
++                    (i * 31 % 180 - 90) as f32
++                },
++            );
++            let frustum = Frustum {
++                planes: super::super::frustum(proj * view),
++            };
++            draws.clear();
++            assert!(batch.draw(camera, d, &frustum, &mut draws));
++            let mut reference = source
++                .iter()
++                .filter_map(|(k, b)| {
++                    let origin = DVec3::from(k.origin().map(f64::from)) - camera;
++                    Some((
++                        *k,
++                        b.visible(origin, d, &frustum)?,
++                        origin.as_vec3().to_array(),
++                    ))
++                })
++                .collect::<Vec<_>>();
++            reference.sort_unstable_by_key(|&(key, depth, _)| (depth, key));
++            let mut reference = reference.into_iter();
++            let counts = visual_blood::counters();
++            let mut cached = Vec::new();
++            assert!(batch.draw(camera, d, &frustum, &mut cached));
++            assert_eq!(draws, cached, "reused frame {i}");
++            assert_eq!(counts, visual_blood::counters(), "unnecessary rescan {i}");
++            for got in &draws {
++                assert_eq!(
++                    reference.next(),
++                    Some((got.key, got.distance, got.origin)),
++                    "frame {i}"
++                );
++            }
++            assert!(reference.next().is_none(), "frame {i}");
++            total += draws.len();
++        }
++        // Same pose, replaced tile, swap removal, then a different world.
++        let view = Frustum {
++            planes: [glam::Vec4::ZERO; 6],
++        };
++        let mut count = |b: &mut Batches| {
++            draws.clear();
++            assert!(b.draw(DVec3::ZERO, 60_000_000., &view, &mut draws));
++            draws.len()
++        };
++        let n = count(&mut batch);
++        assert!(n > 10);
++        batch.remove(3);
++        assert_eq!(count(&mut batch), n - 1);
++        batch.push(source[3].0, source[3].1);
++        assert_eq!(count(&mut batch), n);
++        batch.clear();
++        assert_eq!(count(&mut batch), 0);
++        assert!(total > 100);
++        assert!(visual_blood::counters().1 >= 90);
++        assert_eq!(visual_blood::counters().2, 0);
++        println!("Blood far matched {total} visible tiles over 90 cameras");
++    }
++
+     #[test]
+     fn joined_jobs_apply_as_if_in_turn() {
+         let key = |x| TileKey { x, z: 0, level: 0 };
+diff --git a/crates/horizon-client/src/gfx/resident.rs b/crates/horizon-client/src/gfx/resident.rs
+index 51e5d8176cf82f4bef792d57f13ce9fc2550daef..55b2f647b83db6f92420c0b1c870cc21f2d2b60e 100644
+--- a/crates/horizon-client/src/gfx/resident.rs
++++ b/crates/horizon-client/src/gfx/resident.rs
+@@ -24,12 +24,35 @@ impl Column {
+     }
+ }
+ 
++/// Mirror only the four scalars needed by Blood. Slots stay aligned with columns.
++#[derive(Default)]
++struct Batches {
++    columns: Vec<visual_blood::Column>,
++    spans: Vec<visual_blood::Span>,
++    last: Option<(DVec3, i32, [glam::Vec4; 6], bool)>,
++    ordered: Vec<Visible>,
++    order: visual_blood::DepthOrder,
++    // The occlusion graph may change asynchronously even with the same pose.
++    // Check negative results too, so newly exposed sections appear immediately.
++    reachable: Vec<(SectionKey, bool)>,
++    beyond: Vec<((i32, i32), bool)>,
++}
++impl Batches {
++    fn reset_view(&mut self) {
++        self.last = None;
++        self.ordered.clear();
++        self.reachable.clear();
++        self.beyond.clear();
++    }
++}
++
+ /// Values of type `T` per section key, in a dense list with stable keys and
+ /// slots that move only when a section is removed.
+ pub struct Resident<T> {
+     items: Vec<(SectionKey, T)>,
+     slots: FxHashMap<SectionKey, u32>,
+     columns: Vec<Column>,
++    batches: Option<Batches>,
+     column_index: FxHashMap<(i32, i32), u32>,
+ }
+ 
+@@ -39,6 +62,7 @@ impl<T> Default for Resident<T> {
+             items: Vec::new(),
+             slots: FxHashMap::default(),
+             columns: Vec::new(),
++            batches: visual_blood::active().map(|_| Batches::default()),
+             column_index: FxHashMap::default(),
+         }
+     }
+@@ -65,6 +89,12 @@ impl<T> Resident<T> {
+         self.items.clear();
+         self.slots.clear();
+         self.columns.clear();
++        if let Some(b) = &mut self.batches {
++            b.columns.clear();
++            b.spans.clear();
++            b.order.clear();
++            b.reset_view();
++        }
+         self.column_index.clear();
+     }
+     /// Adds or replaces `key`'s value.
+@@ -76,8 +106,8 @@ impl<T> Resident<T> {
+         let slot = self.items.len() as u32;
+         self.items.push((key, value));
+         self.slots.insert(key, slot);
+-        let column = match self.column_index.get(&(key.0, key.2)) {
+-            Some(&c) => &mut self.columns[c as usize],
++        let index = match self.column_index.get(&(key.0, key.2)) {
++            Some(&c) => c as usize,
+             None => {
+                 self.column_index
+                     .insert((key.0, key.2), self.columns.len() as u32);
+@@ -88,15 +118,32 @@ impl<T> Resident<T> {
+                     low: key.1,
+                     high: key.1,
+                 });
+-                self.columns.last_mut().expect("just pushed")
++                if let Some(b) = &mut self.batches {
++                    b.columns.push(visual_blood::Column {
++                        x: key.0,
++                        z: key.2,
++                        low: key.1,
++                        high: key.1,
++                    });
++                }
++                self.columns.len() - 1
+             }
+         };
++        let column = &mut self.columns[index];
+         column.sections.push((key.1, slot));
+         column.low = column.low.min(key.1);
+         column.high = column.high.max(key.1);
++        if let Some(b) = &mut self.batches {
++            b.last = None;
++            b.columns[index].low = column.low;
++            b.columns[index].high = column.high;
++        }
+     }
+     pub fn remove(&mut self, key: SectionKey) -> Option<T> {
+         let slot = self.slots.remove(&key)?;
++        if let Some(b) = &mut self.batches {
++            b.last = None;
++        }
+         let c = self.column_index[&(key.0, key.2)] as usize;
+         let column = &mut self.columns[c];
+         let at = column
+@@ -108,11 +155,18 @@ impl<T> Resident<T> {
+         if column.sections.is_empty() {
+             self.column_index.remove(&(key.0, key.2));
+             self.columns.swap_remove(c);
++            if let Some(b) = &mut self.batches {
++                b.columns.swap_remove(c);
++            }
+             if let Some(moved) = self.columns.get(c) {
+                 self.column_index.insert((moved.x, moved.z), c as u32);
+             }
+         } else {
+             column.bounds();
++            if let Some(b) = &mut self.batches {
++                b.columns[c].low = column.low;
++                b.columns[c].high = column.high;
++            }
+         }
+         let (_, value) = self.items.swap_remove(slot as usize);
+         // The last item now sits in `slot`: point its key and column at it.
+@@ -189,6 +243,105 @@ fn in_frustum(
+ }
+ 
+ impl<T> Resident<T> {
++    /// One native call for the whole view, including the shader's shadow camera.
++    /// The occlusion graph and the section indices belong to this exact frame.
++    pub fn draw(
++        &mut self,
++        camera: DVec3,
++        radius: i32,
++        frustum: &Frustum,
++        reachable: impl Fn(SectionKey) -> bool,
++        beyond: impl Fn(i32, i32) -> bool,
++        keep_far: bool,
++        main_view: bool,
++        out: &mut Vec<Visible>,
++    ) {
++        debug_assert!(out.is_empty());
++        let pose = (camera, radius, frustum.planes, keep_far);
++        // A separate shadow pass uses its own projection. It must not evict
++        // the eye's cache or inherit its visibility decisions.
++        if main_view
++            && let Some(b) = &self.batches
++            && b.last == Some(pose)
++            && b.beyond.iter().all(|&((x, z), was)| beyond(x, z) == was)
++            && b.reachable.iter().all(|&(key, was)| reachable(key) == was)
++        {
++            out.extend_from_slice(&b.ordered);
++            visual_blood::reused_near();
++            return;
++        }
++        if let Some(b) = &mut self.batches
++            && let Some(api) = visual_blood::active()
++            && let Some(spans) = api.columns(
++                camera.to_array(),
++                &frustum.planes.map(|p| p.to_array()),
++                crate::chunk::MIN_Y,
++                camera_column(camera),
++                radius,
++                keep_far,
++                &b.columns,
++                &mut b.spans,
++            )
++        {
++            if main_view {
++                b.reachable.clear();
++                b.beyond.clear();
++            }
++            for span in spans {
++                let col = &self.columns[span.index as usize];
++                if span.near == 0 {
++                    let allowed = beyond(col.x, col.z);
++                    if main_view {
++                        b.beyond.push(((col.x, col.z), allowed));
++                    }
++                    if !allowed {
++                        continue;
++                    }
++                }
++                let x = f64::from(col.x * 16) - camera.x;
++                let z = f64::from(col.z * 16) - camera.z;
++                for &(y, slot) in &col.sections {
++                    if y < span.low || y > span.high {
++                        continue;
++                    }
++                    let key = (col.x, y, col.z);
++                    if span.near != 0 {
++                        let allowed = reachable(key);
++                        if main_view {
++                            b.reachable.push((key, allowed));
++                        }
++                        if !allowed {
++                            continue;
++                        }
++                    }
++                    let y = f64::from(crate::chunk::MIN_Y + y * 16) - camera.y;
++                    let origin = DVec3::new(x, y, z);
++                    out.push(Visible {
++                        distance: (origin + DVec3::splat(8.0)).length_squared().to_bits(),
++                        key,
++                        slot,
++                        origin: origin.as_vec3().to_array(),
++                    });
++                }
++            }
++            if main_view {
++                b.order
++                    .sort(api, out, &mut b.ordered, self.items.len(), |v| {
++                        visual_blood::DepthKey {
++                            depth: v.distance,
++                            key: [v.key.0, v.key.1, v.key.2],
++                            slot: v.slot,
++                        }
++                    });
++                b.last = Some(pose);
++            } else {
++                out.sort_unstable_by_key(|v| (v.distance, v.key));
++            }
++            return;
++        }
++        self.visible(camera, radius, frustum, reachable, beyond, out);
++    }
++
+     /// Appends the sections `in_view` and `reachable` to `out`, nearest
+     /// first (ties by key, so the order never depends on storage), and the
+     /// sections in the frustum of columns past the render distance that
+@@ -247,6 +400,152 @@ mod tests {
+     use super::*;
+     use std::collections::HashMap;
+ 
++    /// Run with the pinned Blood library next to the test binary.
++    #[test]
++    #[ignore = "requires packaged Blood library"]
++    fn blood_cache_tracks_visibility_and_slot_moves() {
++        visual_blood::start().unwrap();
++        let mut world = Resident::<u32>::default();
++        for x in -2..=2 {
++            world.insert((x, 4, 0), x as u32);
++        }
++        let view = Frustum {
++            planes: [glam::Vec4::ZERO; 6],
++        };
++        let eye = DVec3::new(0.0, 66.0, 0.0);
++        let check = |w: &mut Resident<u32>, blocked: i32, far: i32| {
++            let near = |k: SectionKey| k.0 != blocked;
++            let beyond = |x: i32, _z: i32| x == far;
++            let mut reference = Vec::new();
++            w.visible(eye, 1, &view, near, beyond, &mut reference);
++            let mut actual = Vec::new();
++            w.draw(eye, 1, &view, near, beyond, true, true, &mut actual);
++            assert_eq!(reference, actual);
++            for v in actual {
++                assert_eq!(w.get(v.slot), &(v.key.0 as u32));
++            }
++        };
++        check(&mut world, 0, 2);
++        // A shadow pass may have a different view and reaches every section.
++        world.draw(
++            eye,
++            32,
++            &view,
++            |_| true,
++            |_, _| false,
++            false,
++            false,
++            &mut Vec::new(),
++        );
++        check(&mut world, 0, 2);
++        check(&mut world, 1, 2);
++        check(&mut world, 1, -2);
++        world.remove((0, 4, 0));
++        check(&mut world, 1, -2);
++        world.insert((0, 4, 0), 0);
++        check(&mut world, 1, -2);
++        world.clear();
++        check(&mut world, 1, -2);
++    }
++
++    #[test]
++    #[ignore = "requires packaged Blood library"]
++    fn blood_columns_match_rust() {
++        visual_blood::start().unwrap();
++        let mut world = Resident::default();
++        for x in -18..=18 {
++            for z in -18..=18 {
++                for y in 0..24 {
++                    if (x + z - y) % 4 != 0 {
++                        world.insert((x, y, z), ());
++                    }
++                }
++            }
++        }
++        let mut expected = Vec::new();
++        let mut got = Vec::new();
++        let mut sections = 0;
++        for i in 0..144 {
++            if i % 4 == 0 {
++                for y in 0..24 {
++                    world.remove((i / 4 - 18, y, i / 7 - 14));
++                }
++                world.insert((i / 4 - 18, 12, i / 7 - 14), ());
++                world.insert((i / 4 - 18, 12, i / 7 - 14), ());
++            }
++            let camera = DVec3::new(
++                (i % 23 - 11) as f64 * 8.0 + 0.125,
++                [-65., -0.75, 0., 64., 76.625, 10000., 319., 240.][i as usize % 8],
++                (i % 31 - 15) as f64 * 7.0 - 0.25,
++            );
++            let radius = [0, 3, 10, 32, 64][i as usize % 5];
++            let angle = ((i * 197) % 360) as f32;
++            let pitch = if i % 8 == 5 {
++                90.0
++            } else {
++                (i * 89 % 181 - 90) as f32
++            };
++            let fov = [110., 70., 30., 0.01, 4., 1.][i as usize % 6];
++            let proj = super::super::world_projection(fov, 16.0 / 9.0, 65536.);
++            let frustum = Frustum {
++                planes: super::super::frustum(proj * crate::camera::view_matrix(angle, pitch)),
++            };
++            let reachable = |k: SectionKey| (k.0 + k.1 + k.2).rem_euclid(7) != 0;
++            let beyond = |x: i32, z: i32| i % 3 == 0 && (x + z).rem_euclid(3) == 0;
++            expected.clear();
++            got.clear();
++            world.visible(camera, radius, &frustum, reachable, beyond, &mut expected);
++            world.draw(
++                camera,
++                radius,
++                &frustum,
++                reachable,
++                beyond,
++                i % 3 == 0,
++                true,
++                &mut got,
++            );
++            assert_eq!(expected.len(), got.len(), "frame {i}");
++            for (a, b) in expected.iter().zip(&got) {
++                assert_eq!(a, b, "frame {i}");
++            }
++            sections += got.len();
++            let counts = visual_blood::counters();
++            got.clear();
++            world.draw(
++                camera,
++                radius,
++                &frustum,
++                reachable,
++                beyond,
++                i % 3 == 0,
++                true,
++                &mut got,
++            );
++            assert_eq!(got, expected, "reused frame {i}");
++            assert_eq!(counts, visual_blood::counters(), "unnecessary rescan {i}");
++        }
++        assert!(sections > 10000);
++        world.clear();
++        got.clear();
++        world.draw(
++            DVec3::ZERO,
++            12,
++            &Frustum {
++                planes: [glam::Vec4::ZERO; 6],
++            },
++            |_| true,
++            |_, _| false,
++            false,
++            true,
++            &mut got,
++        );
++        assert!(got.is_empty());
++        assert!(visual_blood::counters().0 >= 144);
++        assert_eq!(visual_blood::counters().2, 0);
++        println!("Blood near matched {sections} visible sections over 144 cameras");
++    }
++
+     #[test]
+     fn column_walk_finds_exactly_the_sections_in_view() {
+         let mut r = Resident::default();
+@@ -456,3 +755,57 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod depth_tests {
++    #[test]
++    #[ignore = "requires packaged Blood library"]
++    fn blood_order_is_exact_after_swaps_shuffles_and_teleports() {
++        visual_blood::start().unwrap();
++        let api = visual_blood::active().unwrap();
++        assert_eq!(visual_blood::version_label("26.3"), "Blood  /  26.3  /  Beta");
++        let mut order = visual_blood::DepthOrder::default();
++        let mut cache = Vec::new();
++        let before = visual_blood::reordered();
++        let mut seed = 43_u32;
++        for frame in 0..250i32 {
++            let from = if frame % 29 == 0 { 800 } else { frame % 30 };
++            let count = if frame % 31 == 0 {
++                30
++            } else {
++                500 + (frame % 9)
++            };
++            let mut list: Vec<_> = (from..from + count)
++                .map(|id| {
++                    let x = id % 28 - 14;
++                    let z = id / 28;
++                    let y = (id * 17) % 11 - 5;
++                    let depth = ((x * x + y * y + z * z) as u64) >> 3;
++                    visual_blood::DepthKey {
++                        key: [x, y, z],
++                        depth: if frame % 41 == 0 {
++                            u64::MAX - depth
++                        } else {
++                            depth
++                        },
++                        slot: id as u32,
++                    }
++                })
++                .collect();
++            for i in 1..list.len() {
++                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
++                list.swap(i, seed as usize % (i + 1));
++            }
++            let mut expected = list.clone();
++            expected.sort_unstable_by_key(|k| (k.depth, k.key));
++            order.sort(api, &mut list, &mut cache, 1400, |k| *k);
++            assert_eq!(list, expected, "frame {frame}");
++            assert_eq!(cache, list);
++            if frame % 67 == 0 {
++                order.clear();
++            }
++        }
++        assert!(visual_blood::reordered() - before > 140);
++        assert_eq!(visual_blood::counters().2, 0);
++    }
++}
+diff --git a/crates/horizon-client/src/graphics_ui.rs b/crates/horizon-client/src/graphics_ui.rs
+index c36143fa775cb09de8aadbfb0ea6fe0ce719e90c..248273bfacea337065f0d79a774e6317ff1e6fae 100644
+--- a/crates/horizon-client/src/graphics_ui.rs
++++ b/crates/horizon-client/src/graphics_ui.rs
+@@ -1022,13 +1022,32 @@ mod tests {
+         }
+         item.cycle(&mut s, true, [854, 480]);
+         assert_eq!(s.horizon.lod_distance, crate::graphics::MAX_LOD_DISTANCE);
+-        assert_eq!(item.label(&s).plain(), if cfg!(feature = "visual-client") { "LOD Distance: Unendlich (Weltgrenze)".to_owned() } else { format!("LOD Distance: {} chunks", crate::graphics::MAX_LOD_DISTANCE) });
++        let limit = if cfg!(feature = "visual-client") {
++            "LOD Distance: World limit".to_owned()
++        } else {
++            format!("LOD Distance: {} chunks", crate::graphics::MAX_LOD_DISTANCE)
++        };
++        assert_eq!(item.label(&s).plain(), limit);
+         assert_eq!(
+             Item::Vanilla(Opt::RenderDistance).label(&s).plain(),
+             format!("Full Detail Distance: {near} chunks")
+         );
+     }
+ 
++    #[cfg(feature = "visual-client")]
++    #[test]
++    fn visual_range_and_world_limit_are_localized() {
++        for (locale, far, max, near) in [
++            ("de_de", "Fernsicht", "Weltgrenze", "Volle Details"),
++            ("en_us", "LOD Distance", "World limit", "Full Detail Distance"),
++            ("ru_ru", "Дальность", "Граница мира", "Все детали"),
++        ] {
++            assert_eq!(crate::visual_label_for(locale, "LOD Distance"), far);
++            assert_eq!(crate::visual_label_for(locale, "World limit"), max);
++            assert_eq!(crate::visual_label_for(locale, "Full Detail Distance"), near);
++        }
++    }
++
+     #[test]
+     fn presets_set_vanilla_and_horizon_options() {
+         let mut s = Settings::default();
+diff --git a/crates/horizon-client/src/lod.rs b/crates/horizon-client/src/lod.rs
+index b2d3f59b17baec102ff474293ef244edbf01eb34..525658f9403c94d57aae81b2790a61776076a53f 100644
+--- a/crates/horizon-client/src/lod.rs
++++ b/crates/horizon-client/src/lod.rs
+@@ -8,6 +8,7 @@ use crate::{
+     streaming::{LodSource, WorkerContext},
+ };
+ mod mesh;
++mod blood_queue;
+ use horizon_world::registry::BlockStateId;
+ use std::{
+     collections::VecDeque,
+@@ -614,6 +615,7 @@ pub struct Lod {
+     pending: FxHashSet<TileKey>,
+     sample_nearby: bool,
+     samples_complete: bool,
++    blood_queue: Option<Box<blood_queue::Queue>>,
+     detail_masks: FxHashMap<TileKey, [u64; 4]>,
+     detail_request_pending: bool,
+     detail_request_at: std::time::Instant,
+@@ -816,6 +818,7 @@ impl Lod {
+             pending: FxHashSet::default(),
+             sample_nearby: true,
+             samples_complete: false,
++            blood_queue: visual_blood::active().map(|_| Box::default()),
+             detail_masks: FxHashMap::default(),
+             detail_request_pending: false,
+             detail_request_at: std::time::Instant::now(),
+@@ -984,6 +987,7 @@ impl Lod {
+         };
+         if self.plan.nodes.contains(&fine) || self.ready.contains_key(&fine) {
+             self.ready.insert(fine, Arc::new(columns.to_vec()));
++            if let Some(q) = &mut self.blood_queue { q.remove(fine); }
+             self.reselect = true;
+             self.detail_masks.insert(fine, [u64::MAX; 4]);
+         }
+@@ -1041,6 +1045,7 @@ impl Lod {
+                 }
+             }
+             self.ready.insert(key, Arc::new(samples));
++            if let Some(q) = &mut self.blood_queue { q.remove(key); }
+             self.reselect = true;
+         }
+     }
+@@ -1137,6 +1142,16 @@ impl Lod {
+             self.shared.wake.notify_all();
+         }
+     }
++    // The sample index and completion bit belong to one plan. Always replace
++    // them together, including when a saved server history is rebuilt.
++    fn replace_plan(&mut self, plan: Plan) {
++        self.plan = plan;
++        self.samples_complete = false;
++        if let Some(q) = &mut self.blood_queue {
++            q.reset();
++        }
++    }
++
+     pub fn update(
+         &mut self,
+         camera: [f64; 3],
+@@ -1177,9 +1192,9 @@ impl Lod {
+             self.receive(&mut meshes);
+             if self.area != Some(area) {
+                 self.area = Some(area);
+-                self.plan = Plan::server_history(
++                self.replace_plan(Plan::server_history(
+                     self.saved.keys().copied(), area.0, distance, self.reduced_detail, self.zoom_detail,
+-                );
++                ));
+                 // Snapshot::visited_column supplies the real columns at mesh time.
+                 // Share one transparent backing tile for unknown space.
+                 let empty = Arc::new(vec![Column::default(); CELLS * CELLS]);
+@@ -1193,8 +1208,7 @@ impl Lod {
+         if self.area != Some(area) {
+             crate::spans::time("lod_plan", || {
+                 self.area = Some(area);
+-                self.samples_complete = false;
+-                self.plan = Plan::with_previous(
++                self.replace_plan(Plan::with_previous(
+                     camera,
+                     detail,
+                     distance,
+@@ -1203,7 +1217,7 @@ impl Lod {
+                     self.reduced_detail,
+                     zoom_yaw_step,
+                     self.zoom_focus,
+-                );
++                ));
+                 self.ready.retain(|key, _| self.plan.nodes.contains(key));
+                 self.detail_masks
+                     .retain(|key, _| self.plan.nodes.contains(key));
+@@ -1243,6 +1257,9 @@ impl Lod {
+                     // Retire parents only when the entire replacement is ready.
+                     self.removed
+                         .extend(self.active.difference(&active).copied());
++                    if let Some(q) = &mut self.blood_queue {
++                        q.sync(&self.plan, &self.active, &active);
++                    }
+                     self.active = active;
+                     self.meshing = false;
+                     self.reselect = true;
+@@ -1290,6 +1307,7 @@ impl Lod {
+                     self.ready
+                         .entry(key)
+                         .or_insert_with(|| Arc::new(vec![Column::default(); CELLS * CELLS]));
++                    if let Some(q) = &mut self.blood_queue { q.remove(key); }
+                 }
+             }
+         }
+@@ -1374,91 +1392,26 @@ impl Lod {
+         if self.held() {
+             self.held_sample_at = std::time::Instant::now();
+         }
+-        // Load desired nearby leaves directly, alongside broad fallback coverage.
+-        // Waiting for every ancestor/sibling made full detail take minutes to appear.
+-        let mut wanted = Vec::new();
+-        for &root in &self.plan.roots {
+-            if self.plan.nodes.contains(&root) && !self.ready.contains_key(&root)
+-                && (root.level <= MAX_FALLBACK_LEVEL || !self.plan.split.contains(&root))
+-            {
+-                wanted.push((0, 0, root));
+-            }
+-        }
+-        for &key in &self.plan.nodes {
+-            if !self.plan.split.contains(&key) && !self.ready.contains_key(&key) {
+-                wanted.push((
+-                    if self.plan.in_zoom_focus(key) || key.in_view(camera, yaw) { 1 } else { 3 },
+-                    i64::from(key.distance(focus)) * 4 + i64::from(key.distance(camera)),
+-                    key,
+-                ));
+-            }
+-        }
+-        let mut fallback = Vec::new();
+-        for &parent in &self.active {
+-            if self.plan.split.contains(&parent) {
+-                for child in parent.children() {
+-                    if self.plan.nodes.contains(&child) && !self.ready.contains_key(&child) {
+-                        // Covered near terrain bounds projected error. Using
+-                        // zero distance for a parent touching the camera kept
+-                        // refining it while huge visible walls waited elsewhere.
+-                        let priority =
+-                            i64::from(child.distance(camera).max((detail * 16).max(elevation)))
+-                                * 1024
+-                                / i64::from(child.size());
+-                        fallback.push((
+-                            if child.in_view(camera, yaw) { 2 } else { 4 },
+-                            priority,
+-                            child,
+-                        ));
+-                    }
+-                }
+-            }
+-        }
+-        if wanted.is_empty() && fallback.is_empty() && self.pending.is_empty() {
+-            self.samples_complete = true;
++        let view = SampleView {
++            plan: &self.plan, ready: &self.ready, active: &self.active,
++            pending: &self.pending, sample_nearby: self.sample_nearby,
++            camera, focus, yaw, detail, elevation,
++        };
++        let wanted = self.blood_queue.as_mut()
++            .and_then(|queue| queue.order(&view))
++            .unwrap_or_else(|| view.rust_order());
++        if wanted[0].is_none() {
++            self.samples_complete = self.pending.is_empty();
+             return;
+         }
+-        // Only the first `free` keys not already pending are taken. A key is
+-        // listed at most twice (as a root and as a node), so the best
+-        // `2 * (SAMPLE_JOBS + pending)` entries hold them, in order.
+-        let best = 2 * (SAMPLE_JOBS + self.pending.len());
+-        if wanted.len() > best {
+-            wanted.select_nth_unstable(best);
+-            wanted.truncate(best);
+-        }
+-        wanted.sort_unstable();
+-        // Alternate one nearby final tile with one broad refinement tile.
+-        if let Some(fallback) = fallback
+-            .into_iter()
+-            .filter(|(_, _, k)| !self.pending.contains(k))
+-            .min()
+-        {
+-            let index = if self.sample_nearby {
+-                wanted
+-                    .iter()
+-                    .position(|(_, _, k)| !self.pending.contains(k))
+-                    .map_or(0, |i| i + 1)
+-            } else {
+-                0
+-            };
+-            wanted.insert(index, fallback);
+-        }
+-        let mut unique = FxHashSet::default();
+-        let wanted: Vec<_> = wanted
+-            .into_iter()
+-            .map(|(_, _, key)| key)
+-            .filter(|key| !self.pending.contains(key) && unique.insert(*key))
+-            .collect();
+-        if !wanted.is_empty() {
+-            let mut jobs = self.shared.jobs.lock().unwrap();
+-            for key in wanted.into_iter().take(free) {
+-                self.pending.insert(key);
+-                self.sample_nearby = !self.sample_nearby;
+-                jobs.push_back(Job::Sample(key));
+-            }
+-            drop(jobs);
+-            self.shared.wake.notify_all();
++        let mut jobs = self.shared.jobs.lock().unwrap();
++        for key in wanted.into_iter().flatten().take(free) {
++            self.pending.insert(key);
++            self.sample_nearby = !self.sample_nearby;
++            jobs.push_back(Job::Sample(key));
+         }
++        drop(jobs);
++        self.shared.wake.notify_all();
+     }
+     /// The active tiles inside each of `keys` (finer, so each a descendant).
+     fn finer(
+@@ -1603,6 +1556,102 @@ impl Drop for Lod {
+         }
+     }
+ }
++
++type SampleOrder = [Option<TileKey>; SAMPLE_JOBS];
++
++/// The same immutable snapshot drives the native planner and its Blood variant.
++struct SampleView<'a> {
++    plan: &'a Plan,
++    ready: &'a FxHashMap<TileKey, Arc<Vec<Column>>>,
++    active: &'a FxHashSet<TileKey>,
++    pending: &'a FxHashSet<TileKey>,
++    sample_nearby: bool,
++    camera: [i32; 2],
++    focus: [i32; 2],
++    yaw: f32,
++    detail: i32,
++    elevation: i32,
++}
++impl SampleView<'_> {
++    fn rust_order(&self) -> SampleOrder {
++        let Self { camera, focus, yaw, detail, elevation, .. } = *self;
++        // Load desired nearby leaves directly, alongside broad fallback coverage.
++        // Waiting for every ancestor/sibling made full detail take minutes to appear.
++        let mut wanted = Vec::new();
++        for &root in &self.plan.roots {
++            if self.plan.nodes.contains(&root) && !self.ready.contains_key(&root)
++                && (root.level <= MAX_FALLBACK_LEVEL || !self.plan.split.contains(&root))
++            {
++                wanted.push((0, 0, root));
++            }
++        }
++        for &key in &self.plan.nodes {
++            if !self.plan.split.contains(&key) && !self.ready.contains_key(&key) {
++                wanted.push((
++                    if self.plan.in_zoom_focus(key) || key.in_view(camera, yaw) { 1 } else { 3 },
++                    i64::from(key.distance(focus)) * 4 + i64::from(key.distance(camera)),
++                    key,
++                ));
++            }
++        }
++        let mut fallback = Vec::new();
++        for &parent in self.active {
++            if self.plan.split.contains(&parent) {
++                for child in parent.children() {
++                    if self.plan.nodes.contains(&child) && !self.ready.contains_key(&child) {
++                        // Covered near terrain bounds projected error. Using
++                        // zero distance for a parent touching the camera kept
++                        // refining it while huge visible walls waited elsewhere.
++                        let priority =
++                            i64::from(child.distance(camera).max((detail * 16).max(elevation)))
++                                * 1024
++                                / i64::from(child.size());
++                        fallback.push((
++                            if child.in_view(camera, yaw) { 2 } else { 4 },
++                            priority,
++                            child,
++                        ));
++                    }
++                }
++            }
++        }
++        if wanted.is_empty() && fallback.is_empty() && self.pending.is_empty() {
++            return [None; SAMPLE_JOBS];
++        }
++        // Only the first `free` keys not already pending are taken. A key is
++        // listed at most twice (as a root and as a node), so the best
++        // `2 * (SAMPLE_JOBS + pending)` entries hold them, in order.
++        let best = 2 * (SAMPLE_JOBS + self.pending.len());
++        if wanted.len() > best {
++            wanted.select_nth_unstable(best);
++            wanted.truncate(best);
++        }
++        wanted.sort_unstable();
++        // Alternate one nearby final tile with one broad refinement tile.
++        if let Some(fallback) = fallback
++            .into_iter()
++            .filter(|(_, _, k)| !self.pending.contains(k))
++            .min()
++        {
++            let index = if self.sample_nearby {
++                wanted
++                    .iter()
++                    .position(|(_, _, k)| !self.pending.contains(k))
++                    .map_or(0, |i| i + 1)
++            } else {
++                0
++            };
++            wanted.insert(index, fallback);
++        }
++        let mut unique = FxHashSet::default();
++        let mut wanted = wanted
++            .into_iter()
++            .map(|(_, _, key)| key)
++            .filter(|key| !self.pending.contains(key) && unique.insert(*key));
++        std::array::from_fn(|_| wanted.next())
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     #[test]
+@@ -1862,6 +1911,13 @@ mod tests {
+         assert_eq!(reduced.get(4, 8, 4).spans, [span(0, 4, 1)]);
+         assert_eq!(reduced.get(0, 0, 16).spans, [span(0, 4, 1)]);
+     }
++    #[test]
++    #[ignore = "requires prepared models/textures in HORIZON_TEST_RESOURCES"]
++    fn blood_real_mesh_with_streaming() -> crate::Result<()> {
++        visual_blood::start().expect("load Blood test backend");
++        real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces()
++    }
++
+     #[test]
+     #[ignore = "requires prepared models/textures in HORIZON_TEST_RESOURCES"]
+     fn real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces() -> crate::Result<()> {
+@@ -2121,7 +2177,7 @@ mod tests {
+             z: -2,
+             level: 0,
+         };
+-        lod.plan = Plan::default();
++        lod.replace_plan(Plan::default());
+         lod.plan.roots.push(covered_fine);
+         lod.plan.nodes.insert(covered_fine);
+         lod.ready
+@@ -2150,7 +2206,7 @@ mod tests {
+         lod.thread.take().unwrap().join().unwrap();
+         while lod.results.try_recv().is_ok() {}
+         lod.shared.jobs.lock().unwrap().clear();
+-        lod.plan = Plan::new([-256, -256], 2, 64);
++        lod.replace_plan(Plan::new([-256, -256], 2, 64));
+         let parent = TileKey {
+             x: -2,
+             z: -2,
+@@ -2207,7 +2263,7 @@ mod tests {
+             z: 0,
+             level: 6,
+         };
+-        lod.plan = Plan::default();
++        lod.replace_plan(Plan::default());
+         lod.plan.roots = vec![near, far];
+         lod.ready.clear();
+         for parent in [near, far] {
+diff --git a/crates/horizon-client/src/lod/blood_queue.rs b/crates/horizon-client/src/lod/blood_queue.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..54bd4592e0cf18bcef5e1dc3f263619014ad221d
+--- /dev/null
++++ b/crates/horizon-client/src/lod/blood_queue.rs
+@@ -0,0 +1,260 @@
++//! An index of unresolved terrain cells, shared across calls to Blood.
++//! Only the camera and busy slots change every frame. Replanning invalidates the
++//! index; completed samples and changes in coarse coverage update it in place.
++use super::*;
++
++const ROOT: u32 = 1;
++const LEAF: u32 = 2;
++const ZOOM: u32 = 4;
++const REFINE: u32 = 8;
++const BUSY: u32 = 16;
++
++#[derive(Default)]
++pub(super) struct Queue {
++    built: bool,
++    rows: Vec<visual_blood::Request>,
++    slots: FxHashMap<TileKey, usize>,
++}
++
++fn key_of(row: &visual_blood::Request) -> TileKey {
++    TileKey {
++        x: row.x,
++        z: row.z,
++        level: (row.size.trailing_zeros() - 4) as u8,
++    }
++}
++
++impl Queue {
++    pub(super) fn reset(&mut self) {
++        self.built = false;
++    }
++
++    fn rebuild(&mut self, view: &SampleView<'_>) {
++        self.rows.clear();
++        self.slots.clear();
++        let plan = view.plan;
++        for &key in &plan.nodes {
++            if view.ready.contains_key(&key) {
++                continue;
++            }
++            let mut flags = 0;
++            let leaf = !plan.split.contains(&key);
++            if (key.level <= MAX_FALLBACK_LEVEL || leaf) && plan.roots.contains(&key) {
++                flags |= ROOT;
++            }
++            if leaf {
++                flags |= LEAF;
++                if plan.in_zoom_focus(key) {
++                    flags |= ZOOM;
++                }
++            }
++            let parent = key.parent();
++            if view.active.contains(&parent) && plan.split.contains(&parent) {
++                flags |= REFINE;
++            }
++            // Internal nodes that are not active yet may become refinements.
++            self.slots.insert(key, self.rows.len());
++            self.rows.push(visual_blood::Request {
++                x: key.x,
++                z: key.z,
++                size: key.size(),
++                flags,
++            });
++        }
++        self.built = true;
++    }
++
++    pub(super) fn remove(&mut self, key: TileKey) {
++        if self.built
++            && let Some(slot) = self.slots.remove(&key)
++        {
++            self.rows.swap_remove(slot);
++            if let Some(moved) = self.rows.get(slot) {
++                *self.slots.get_mut(&key_of(moved)).unwrap() = slot;
++            }
++        }
++    }
++
++    pub(super) fn sync(&mut self, plan: &Plan, old: &FxHashSet<TileKey>, new: &FxHashSet<TileKey>) {
++        if !self.built || self.rows.is_empty() {
++            return;
++        }
++        for &parent in old.symmetric_difference(new) {
++            if parent.level == 0 || !plan.split.contains(&parent) {
++                continue;
++            }
++            let refine = if new.contains(&parent) { REFINE } else { 0 };
++            for child in parent.children() {
++                if let Some(&slot) = self.slots.get(&child) {
++                    let flags = &mut self.rows[slot].flags;
++                    *flags = (*flags & !REFINE) | refine;
++                }
++            }
++        }
++    }
++
++    pub(super) fn order(&mut self, view: &SampleView<'_>) -> Option<SampleOrder> {
++        let api = visual_blood::active()?;
++        if !self.built {
++            self.rebuild(view);
++        }
++        let (sin, cos) = view.yaw.sin_cos();
++        let focus = visual_blood::Focus {
++            x: view.camera[0],
++            z: view.camera[1],
++            fx: view.focus[0],
++            fz: view.focus[1],
++            floor: (view.detail * 16).max(view.elevation),
++            sin,
++            cos,
++        };
++        // A cancelled or failed sample becomes eligible immediately.
++        for key in view.pending {
++            if let Some(&slot) = self.slots.get(key) {
++                self.rows[slot].flags |= BUSY;
++            }
++        }
++        let order = api.requests(focus, &self.rows);
++        for key in view.pending {
++            if let Some(&slot) = self.slots.get(key) {
++                self.rows[slot].flags &= !BUSY;
++            }
++        }
++        let order = order?;
++        let mut result = [None; SAMPLE_JOBS];
++        let mut count = 0;
++        let mut take = |index: Option<usize>| {
++            if let Some(i) = index
++                && count < SAMPLE_JOBS
++            {
++                let key = Some(key_of(&self.rows[i]));
++                if !result[..count].contains(&key) {
++                    result[count] = key;
++                    count += 1;
++                }
++            }
++        };
++        // The preferred coarse tile may also be one of the four final tiles.
++        let first = usize::from(view.sample_nearby);
++        for &index in &order.direct[..first] {
++            take(index);
++        }
++        take(order.fallback);
++        for &index in &order.direct[first..] {
++            take(index);
++        }
++        Some(result)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    #[test]
++    #[ignore = "requires packaged Blood library"]
++    fn blood_sample_priority_matches_rust() {
++        visual_blood::start().unwrap();
++        let mut plan = Plan::default();
++        let mut queue = Queue::default();
++        let data = Arc::new(Vec::new());
++        let mut cases = 0;
++        let mut rust_time = Duration::ZERO;
++        let mut blood_time = Duration::ZERO;
++        for i in 0i32..24 {
++            let camera = match i % 4 {
++                0 => [-16, 0],
++                1 => [45327, -9843],
++                2 => [-826, -499],
++                _ => [29200000, -27200000],
++            };
++            let focus = [camera[0] + 243, camera[1] - 584];
++            let zoom = i % 3 == 2;
++            let detail = [2, 12, 24][i as usize % 3];
++            let elevation = [0, 0, 760, 100000][(i as usize / 3) % 4];
++            let distance = [32, 128, 512, 10000, 1000000, 64][(i / 4) as usize];
++            plan = Plan::with_previous(
++                camera,
++                detail,
++                distance,
++                &plan,
++                elevation,
++                i % 5 == 1,
++                zoom.then_some(i * 5),
++                zoom.then_some(focus),
++            );
++            let mut active: FxHashSet<_> = plan.roots.iter().copied().collect();
++            let mut ready = FxHashMap::default();
++            let mut pending = FxHashSet::default();
++            queue.reset();
++            for frame in 0..15 {
++                if frame == 3 || frame == 11 {
++                    let next: FxHashSet<_> = plan
++                        .split
++                        .iter()
++                        .copied()
++                        .filter(|k| (k.x + k.z + frame) % 5 == 0)
++                        .collect();
++                    queue.sync(&plan, &active, &next);
++                    active = next;
++                }
++                let view = SampleView {
++                    plan: &plan,
++                    ready: &ready,
++                    pending: &pending,
++                    active: &active,
++                    sample_nearby: frame % 2 == 0,
++                    camera,
++                    focus,
++                    yaw: if frame < 4 {
++                        frame as f32 * std::f32::consts::FRAC_PI_2
++                    } else {
++                        (i * 3 + frame) as f32 * 0.173
++                    },
++                    detail,
++                    elevation,
++                };
++                let start = Instant::now();
++                let expected = view.rust_order();
++                rust_time += start.elapsed();
++                let start = Instant::now();
++                let got = queue.order(&view).expect("Blood call failed");
++                blood_time += start.elapsed();
++                assert_eq!(
++                    expected, got,
++                    "camera {camera:?}, frame {frame}, distance {distance}"
++                );
++                assert!(
++                    got.iter()
++                        .flatten()
++                        .all(|key| !pending.contains(key) && !ready.contains_key(key))
++                );
++                cases += 1;
++                // Simulate completions, a cancelled job and an independent near
++                // detail update. Exercise indices of rows moved by swap_remove.
++                for key in pending
++                    .drain()
++                    .take(2)
++                    .chain(got.into_iter().flatten().skip(3))
++                {
++                    queue.remove(key);
++                    ready.insert(key, data.clone());
++                }
++                pending.extend(got.into_iter().flatten().take(frame as usize % 4));
++                if frame == 12 {
++                    for &key in &plan.nodes {
++                        queue.remove(key);
++                        ready.insert(key, data.clone());
++                    }
++                    assert!(queue.rows.is_empty() && queue.slots.is_empty());
++                }
++            }
++        }
++        assert!(visual_blood::scheduled() > 200);
++        assert_eq!(visual_blood::counters().2, 0);
++        eprintln!(
++            "{cases} identical sample orders with rebuilds, Rust {rust_time:?}, Blood {blood_time:?}"
++        );
++    }
++}
+diff --git a/crates/horizon-client/src/main.rs b/crates/horizon-client/src/main.rs
+index 75111e2108bb0ed041ef31426dbf2f9a9ccacd10..4a988d7ed30014091ca539766fab9a3b3e76670e 100644
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -35,6 +35,15 @@ fn main() {
+         log::info!("{} {}", horizon_client::PRODUCT_NAME, crash::version());
+         crash::install(home.clone(), side);
+     }
++    #[cfg(feature = "visual-client")]
++    if !help && std::env::var("VISUAL_BLOOD").as_deref() == Ok("1") {
++        if let Err(message) = visual_blood::start() {
++            log::error!("Visual Blood: {message}");
++            logging::flush();
++            std::process::exit(76);
++        }
++        log::info!("Visual Blood: native terrain visibility active");
++    }
+     if let Err(error) = game::run() {
+         log::error!("{}: {error}", horizon_client::PRODUCT_NAME);
+         if !help {
+diff --git a/crates/horizon-client/src/options_ui.rs b/crates/horizon-client/src/options_ui.rs
+index cdebce834aa1a99f461ee7d5f4f6e7706304bbed..34c3c79c0e3e5a0b75eb49b378b6084116b3d45d 100644
+--- a/crates/horizon-client/src/options_ui.rs
++++ b/crates/horizon-client/src/options_ui.rs
+@@ -1080,7 +1080,7 @@ fn horizon_page_tooltip(page: Page) -> Option<&'static str> {
+             "Choose one shader pack from the shader folder."
+         }
+         Page::Mods => {
+-            "Turn installed Rust mods on or off. Each runs in a sandbox."
++            "Turn installed .hmod extensions on or off. Each runs in a sandbox."
+         }
+         _ => return None,
+     })
+diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
+index 6a110ee0b454e3944759443b93a1062c12a1b5b6..7efe7c119a076e1332ad9a73292a80bcb34f9e63 100644
+--- a/crates/horizon-client/src/title.rs
++++ b/crates/horizon-client/src/title.rs
+@@ -703,9 +703,9 @@ impl Title {
+         b.rect(x+5.,y+104.,90.,2.,0x75bed0ff);
+         b.rect(x+282.,y+104.,90.,2.,0x75bed0ff);
+         b.center("C   L   I   E   N   T",x+189.,y+104.,19.,0xffd4deff);
+-        let v=format!("Rust  /  {}  /  Beta",horizon_core::VANILLA_VERSION);
++        let v=visual_blood::version_label(horizon_core::VANILLA_VERSION);
+         b.panel(x,37.,width(&v,17.)+60.,44.,20.,0xce281e21);
+-        b.disc(x+22.,59.,5.,0xffbbe877);
++        b.disc(x+22.,59.,5.,if visual_blood::active().is_some() { 0xff9666ff } else { 0xffbbe877 });
+         b.text(&v,x+38.,59.,17.,PAPER);
+         b.panel(x,y+383.,620.,76.,19.,0xe3271b20);
+         b.panel(vw-340.,vh-93.,294.,66.,14.,0xe3271b20);
+diff --git a/crates/visual-blood/Cargo.toml b/crates/visual-blood/Cargo.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..355844a052edcfb6b5d8a1c0dbacbe7ebbc58551
+--- /dev/null
++++ b/crates/visual-blood/Cargo.toml
+@@ -0,0 +1,13 @@
++[package]
++name = "visual-blood"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++publish = false
++
++[dependencies]
++libloading = "0.8.9"
++sha2 = "0.10.9"
++
++[lints]
++workspace = true
+diff --git a/crates/visual-blood/src/depth.rs b/crates/visual-blood/src/depth.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a22aad85c339ec22aaccb886805a147a62e83cce
+--- /dev/null
++++ b/crates/visual-blood/src/depth.rs
+@@ -0,0 +1,108 @@
++//! Reuse an approximate depth order across moving frames without treating
++//! any old visibility or position as authoritative.
++use super::{Api, FAILURES, Relaxed};
++use std::sync::atomic::AtomicU64;
++
++#[repr(C)]
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct DepthKey {
++    pub depth: u64,
++    pub key: [i32; 3],
++    pub slot: u32,
++}
++const _: () = assert!(std::mem::size_of::<DepthKey>() == 24);
++pub(super) type Sort = unsafe extern "C" fn(
++    *const DepthKey,
++    usize,
++    *const u32,
++    usize,
++    *mut u32,
++    usize,
++    *mut u32,
++    usize,
++) -> u64;
++
++static REORDERED: AtomicU64 = AtomicU64::new(0);
++pub fn reordered() -> u64 {
++    REORDERED.load(Relaxed)
++}
++
++#[derive(Default)]
++pub struct DepthOrder {
++    keys: Vec<DepthKey>,
++    previous: Vec<u32>,
++    slots: Vec<u32>,
++    order: Vec<u32>,
++}
++
++impl DepthOrder {
++    pub fn clear(&mut self) {
++        self.previous.clear();
++    }
++
++    fn reuse(&mut self, api: &Api, residents: usize) -> bool {
++        let n = self.keys.len();
++        self.slots.clear();
++        self.slots.resize(residents, u32::MAX);
++        self.order.resize(n, 0);
++        // SAFETY: all four slices have distinct owners and remain alive for the
++        // duration of the synchronous call. Blood keeps no pointers after return.
++        let result = unsafe {
++            (api.depth_order)(
++                self.keys.as_ptr(),
++                n,
++                self.previous.as_ptr(),
++                self.previous.len(),
++                self.slots.as_mut_ptr(),
++                residents,
++                self.order.as_mut_ptr(),
++                n,
++            )
++        };
++        match result {
++            2 if self.order.iter().all(|&i| (i as usize) < n) => {
++                REORDERED.fetch_add(1, Relaxed);
++                true
++            }
++            1 => false, // expected on a rapid turn, bulk upload or teleport
++            _ => {
++                FAILURES.fetch_add(1, Relaxed);
++                false
++            }
++        }
++    }
++
++    /// The caller's exact view cache doubles as the permutation buffer.
++    /// Use the normal sort for tiny lists and for sparse, extremely zoomed views.
++    pub fn sort<T: Copy>(
++        &mut self,
++        api: &Api,
++        list: &mut [T],
++        cache: &mut Vec<T>,
++        residents: usize,
++        key: impl Fn(&T) -> DepthKey,
++    ) {
++        let n = list.len();
++        let incremental =
++            n >= 64 && self.previous.len().abs_diff(n) <= 48 && residents <= n.saturating_mul(32);
++        if incremental {
++            self.keys.clear();
++            self.keys.extend(list.iter().map(&key));
++        }
++        cache.clear();
++        if incremental && self.reuse(api, residents) {
++            cache.extend(self.order.iter().map(|&i| list[i as usize]));
++            list.copy_from_slice(cache);
++        } else {
++            list.sort_unstable_by_key(|v| {
++                let k = key(v);
++                (k.depth, k.key)
++            });
++            cache.extend_from_slice(list);
++        }
++        self.previous.clear();
++        if n >= 64 {
++            self.previous.extend(list.iter().map(|v| key(v).slot));
++        }
++    }
++}
+diff --git a/crates/visual-blood/src/lib.rs b/crates/visual-blood/src/lib.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7c6d7390bd2f7320553ea0d3fa1d1616545def7
+--- /dev/null
++++ b/crates/visual-blood/src/lib.rs
+@@ -0,0 +1,317 @@
++//! The only native interface to the packaged Blood renderer. All input and output
++//! memory is owned by the caller. The game crate still forbids unsafe code.
++mod depth;
++pub use depth::{DepthKey, DepthOrder, reordered};
++
++use libloading::Library;
++use sha2::{Digest, Sha256};
++use std::sync::{
++    OnceLock,
++    atomic::{AtomicU64, Ordering::Relaxed},
++};
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++pub struct Column {
++    pub x: i32,
++    pub z: i32,
++    pub low: i32,
++    pub high: i32,
++}
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++pub struct Span {
++    pub index: u32,
++    pub near: u32,
++    pub low: i32,
++    pub high: i32,
++}
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++pub struct Tile {
++    pub x: i32,
++    pub z: i32,
++    pub min: [f32; 3],
++    pub max: [f32; 3],
++}
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++pub struct Draw {
++    pub depth: f64,
++    pub index: u32,
++    pub origin: [f32; 3],
++}
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Default)]
++pub struct Request {
++    pub x: i32,
++    pub z: i32,
++    pub size: i32,
++    pub flags: u32,
++}
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct Focus {
++    pub x: i32,
++    pub z: i32,
++    pub fx: i32,
++    pub fz: i32,
++    pub floor: i32,
++    pub sin: f32,
++    pub cos: f32,
++}
++type Requests = unsafe extern "C" fn(*const Focus, *const Request, usize, *mut u32, usize) -> u64;
++#[derive(Clone, Copy, Debug)]
++pub struct Order {
++    pub direct: [Option<usize>; 4],
++    pub fallback: Option<usize>,
++}
++pub type Eye = [f64; 3];
++pub type Planes = [[f32; 4]; 6];
++type Version = unsafe extern "C" fn() -> u32;
++type Columns = unsafe extern "C" fn(
++    *const Eye,
++    *const [f32; 4],
++    usize,
++    i32,
++    i32,
++    i32,
++    i32,
++    u32,
++    *const Column,
++    usize,
++    *mut Span,
++    usize,
++) -> u64;
++type Tiles = unsafe extern "C" fn(
++    *const Eye,
++    *const [f32; 4],
++    usize,
++    f32,
++    *const Tile,
++    usize,
++    *mut Draw,
++    usize,
++) -> u64;
++const _: () = {
++    assert!(std::mem::size_of::<Column>() == 16);
++    assert!(std::mem::size_of::<Span>() == 16);
++    assert!(std::mem::size_of::<Tile>() == 32);
++    assert!(std::mem::size_of::<Draw>() == 24);
++    assert!(std::mem::size_of::<Focus>() == 28);
++    assert!(std::mem::size_of::<Request>() == 16);
++};
++
++pub struct Api {
++    _module: Library,
++    columns: Columns,
++    tiles: Tiles,
++    requests: Requests,
++    depth_order: depth::Sort,
++}
++static API: OnceLock<Api> = OnceLock::new();
++static REQUESTS: AtomicU64 = AtomicU64::new(0);
++pub fn scheduled() -> u64 {
++    REQUESTS.load(Relaxed)
++}
++static NEAR: AtomicU64 = AtomicU64::new(0);
++static FAR: AtomicU64 = AtomicU64::new(0);
++static FAILURES: AtomicU64 = AtomicU64::new(0);
++
++pub fn active() -> Option<&'static Api> {
++    API.get()
++}
++static REUSED_NEAR: AtomicU64 = AtomicU64::new(0);
++static REUSED_FAR: AtomicU64 = AtomicU64::new(0);
++pub fn reused_near() {
++    REUSED_NEAR.fetch_add(1, Relaxed);
++}
++pub fn reused_far() {
++    REUSED_FAR.fetch_add(1, Relaxed);
++}
++pub fn cached() -> (u64, u64) {
++    (REUSED_NEAR.load(Relaxed), REUSED_FAR.load(Relaxed))
++}
++pub fn mode_name() -> &'static str {
++    if active().is_some() { "Blood" } else { "Rust" }
++}
++pub fn version_label(version: &str) -> String {
++    if active().is_some() {
++        format!("Blood  /  {version}  /  Beta")
++    } else {
++        format!("Rust  /  {version}")
++    }
++}
++pub fn counters() -> (u64, u64, u64) {
++    (
++        NEAR.load(Relaxed),
++        FAR.load(Relaxed),
++        FAILURES.load(Relaxed),
++    )
++}
++pub fn start() -> Result<(), String> {
++    if active().is_some() {
++        return Ok(());
++    }
++    let expected = option_env!("VISUAL_BLOOD_SHA256").unwrap_or("");
++    if expected.len() != 64 {
++        return Err("Blood is not bundled for this platform".into());
++    }
++    // Never accept a path from a profile, environment variable, mod or working directory.
++    let path = std::env::current_exe()
++        .map_err(|e| e.to_string())?
++        .with_file_name(libloading::library_filename("visual_blood"));
++    let file = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
++    if !file.is_file() || file.len() > 32 * 1024 * 1024 {
++        return Err("Invalid Blood module".into());
++    }
++    let digest = Sha256::digest(std::fs::read(&path).map_err(|e| e.to_string())?);
++    if format!("{digest:x}") != expected {
++        return Err("Unexpected Blood module".into());
++    }
++    // SAFETY: this is our own version-pinned library next to the executable. The
++    // declared signatures are checked against the generated C header at bundle time.
++    // The OnceLock holds the library until exit, including for all render threads.
++    unsafe {
++        #[cfg(windows)]
++        let lib: Library = libloading::os::windows::Library::load_with_flags(
++            &path,
++            libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32,
++        )
++        .map_err(|e| e.to_string())?
++        .into();
++        #[cfg(not(windows))]
++        let lib = Library::new(&path).map_err(|e| e.to_string())?;
++        let version = *lib
++            .get::<Version>(b"visual_blood_version")
++            .map_err(|e| e.to_string())?;
++        if version() != 3 {
++            return Err("Incompatible Blood ABI".into());
++        }
++        let columns = *lib
++            .get::<Columns>(b"visual_columns")
++            .map_err(|e| e.to_string())?;
++        let tiles = *lib
++            .get::<Tiles>(b"visual_tiles")
++            .map_err(|e| e.to_string())?;
++        let requests = *lib
++            .get::<Requests>(b"visual_requests")
++            .map_err(|e| e.to_string())?;
++        let depth_order = *lib
++            .get::<depth::Sort>(b"visual_depth_order")
++            .map_err(|e| e.to_string())?;
++        API.set(Api {
++            depth_order,
++            requests,
++            _module: lib,
++            columns,
++            tiles,
++        })
++        .map_err(|_| "Blood already started".to_owned())
++    }
++}
++fn checked<'a, T>(n: u64, out: &'a [T], counter: &AtomicU64) -> Option<&'a [T]> {
++    if n == 0 || n > out.len() as u64 + 1 {
++        FAILURES.fetch_add(1, Relaxed);
++        return None;
++    }
++    counter.fetch_add(1, Relaxed);
++    Some(&out[..n as usize - 1])
++}
++impl Api {
++    pub fn requests(&self, focus: Focus, input: &[Request]) -> Option<Order> {
++        let mut out = [u32::MAX; 5];
++        let count = if input.is_empty() {
++            1
++        } else {
++            // SAFETY: immutable repr(C) batch with a distinct stack-owned output.
++            // Neither pointer may be retained by the stateless Blood function.
++            unsafe {
++                (self.requests)(
++                    &focus,
++                    input.as_ptr(),
++                    input.len(),
++                    out.as_mut_ptr(),
++                    out.len(),
++                )
++            }
++        };
++        if !(1..=5).contains(&count)
++            || out[..count as usize - 1]
++                .iter()
++                .any(|&i| i as usize >= input.len())
++            || out[4] != u32::MAX && out[4] as usize >= input.len()
++        {
++            FAILURES.fetch_add(1, Relaxed);
++            return None;
++        }
++        if !input.is_empty() {
++            REQUESTS.fetch_add(1, Relaxed);
++        }
++        Some(Order {
++            direct: std::array::from_fn(|i| (i < count as usize - 1).then_some(out[i] as usize)),
++            fallback: (out[4] != u32::MAX).then_some(out[4] as usize),
++        })
++    }
++    pub fn columns<'a>(
++        &self,
++        eye: Eye,
++        planes: &Planes,
++        base: i32,
++        center: (i32, i32),
++        radius: i32,
++        keep_far: bool,
++        input: &[Column],
++        out: &'a mut Vec<Span>,
++    ) -> Option<&'a [Span]> {
++        if input.is_empty() {
++            return Some(&[]);
++        }
++        out.resize(input.len(), Span::default());
++        // SAFETY: repr(C), full initialized lengths and exclusive output, no retained pointers.
++        let n = unsafe {
++            (self.columns)(
++                &eye,
++                planes.as_ptr(),
++                planes.len(),
++                base,
++                center.0,
++                center.1,
++                radius,
++                keep_far as u32,
++                input.as_ptr(),
++                input.len(),
++                out.as_mut_ptr(),
++                out.len(),
++            )
++        };
++        checked(n, out, &NEAR)
++    }
++    pub fn tiles<'a>(
++        &self,
++        eye: Eye,
++        planes: &Planes,
++        distance: f32,
++        input: &[Tile],
++        out: &'a mut Vec<Draw>,
++    ) -> Option<&'a [Draw]> {
++        if input.is_empty() {
++            return Some(&[]);
++        }
++        out.resize(input.len(), Draw::default());
++        // SAFETY: same ownership contract as columns. A trap is returned as 0.
++        let n = unsafe {
++            (self.tiles)(
++                &eye,
++                planes.as_ptr(),
++                planes.len(),
++                distance,
++                input.as_ptr(),
++                input.len(),
++                out.as_mut_ptr(),
++                out.len(),
++            )
++        };
++        checked(n, out, &FAR)
++    }
++}

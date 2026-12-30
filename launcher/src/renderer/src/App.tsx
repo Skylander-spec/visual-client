@@ -207,7 +207,7 @@ export default function App(): JSX.Element {
           {activity && <div className={'job ' + (activity.error ? 'failed' : '')} role={activity.error ? 'alert' : 'status'}>
             {!activity.done ? <i className="spinner"/> : <Icon name={activity.error ? 'close' : 'check'} size={18}/>}
             <div className="grow"><b>{activity.name}</b>
-              <p>{activity.error || translate(lang, activity.status.key, activity.status.vars)}</p>
+              <p>{activity.error || translate(lang, activity.status.key, activity.status.vars, activity.engine)}</p>
               {!activity.done && activity.status.progress > 0 && <progress max={100} value={activity.status.progress}/>}
             </div>
             {activity.error && <button className="icon-btn" title={t('profiles.openFolder')} onClick={() => window.visual.profiles.openFolder(activity.id)}><Icon name="folder"/></button>}

@@ -1,3 +1,4 @@
+import { isNativeEngine, edition } from '../../../shared/engines'
 import type { Profile } from '../env'
 import { loaderInfo } from '../lib/loaders'
 import { useT } from '../lib/i18n'
@@ -27,6 +28,21 @@ function face(shades: string[], side: number) {
 }
 
 export function ProfileArt({ profile }: { profile: Pick<Profile, 'engine' | 'loader'> }) {
+  if (profile.engine === 'blood') return <span className="profile-art blood-art">
+    <svg viewBox="0 0 64 68" fill="none" aria-hidden="true">
+      <path d="M32 2 50 25 57 40 55 51 46 61 32 66 18 61 9 51 7 40 14 25Z" fill="#821538"/>
+      <path d="m32 2 18 23-14 3-20 1Z" fill="#ff86a0"/>
+      <path d="M32 2 22 28 12 46 7 40 14 25Z" fill="#ffc7d4"/>
+      <path d="m32 2 4 26 14-3Z" fill="#ff415e"/>
+      <path d="m50 25 7 15-12 8-9-20Z" fill="#dc1748"/>
+      <path d="M22 28 36 28 45 48 30 55 12 46Z" fill="#fc2750"/>
+      <path d="m36 28-6 27-9-14Z" fill="#ff6678"/>
+      <path d="M7 40 30 55 18 61 9 51Z" fill="#ba1143"/>
+      <path d="m57 40-2 11-9 10-16-6Z" fill="#a70a36"/>
+      <path d="m16 31 8-11-3 10-4 8-4 1Z" fill="#fff3ed"/>
+      <path d="m48 4 2.5 6L57 12l-6.5 2-2.5 6-2-6-6-2 6-2Z" fill="#ffebf2"/>
+    </svg>
+  </span>
   if (profile.engine === 'horizon') return <span className="profile-art rust-art"><img alt="" src={ferris} /></span>
   const shades = palette[profile.loader] || palette.forge
   return <span className="profile-art">
@@ -38,7 +54,7 @@ export function ProfileArt({ profile }: { profile: Pick<Profile, 'engine' | 'loa
   </span>
 }
 export function profileDetails(p: Profile): string {
-  return p.mcVersion + ' · ' + (p.engine === 'horizon' ? 'Rust Beta' : loaderInfo(p.loader).label)
+  return p.mcVersion + ' · ' + (isNativeEngine(p.engine) ? edition(p.engine, ' ') : loaderInfo(p.loader).label)
 }
 
 export function LastPlayed({ profile }: { profile: Profile }) {

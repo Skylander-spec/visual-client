@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import fs from 'fs'
 import path from 'path'
 import { BrowserWindow } from 'electron'
@@ -57,7 +58,7 @@ function unterstuetzt(mcVersion?: string): boolean {
 export function pruefen(): Fehlend[] {
   const offen: Fehlend[] = []
   for (const p of listProfiles()) {
-    if (p.engine === 'horizon' || !betrifft(p.loader) || !unterstuetzt(p.mcVersion)) continue
+    if (isNativeEngine(p.engine) || !betrifft(p.loader) || !unterstuetzt(p.mcVersion)) continue
     let dateien: string[] = []
     try {
       dateien = fs.readdirSync(path.join(instanceDir(p.id), 'mods'))

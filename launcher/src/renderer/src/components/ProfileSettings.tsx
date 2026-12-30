@@ -1,3 +1,4 @@
+import { isNativeEngine, engineName, edition } from '../../../shared/engines'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorText } from '../lib/fehler'
 import type { InstalledItem, Loader, Profile } from '../env'
@@ -28,10 +29,18 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
   busy: boolean
   prepare: (profile: Profile) => void
 }) {
-  const t = useT()
   const lang = useLang()
   const [engine, setEngine] = useState<Profile['engine']>(profile ? profile.engine ?? 'java' : undefined)
-  const rust = engine === 'horizon'
+  const t = useT(engine)
+  const native = isNativeEngine(engine)
+  const [blood,setBlood] = useState<boolean>()
+  useEffect(() => {
+    if (profile) return
+    let current = true
+    void window.visual.horizon.bloodAvailable().then(ok => { if (current) setBlood(ok) })
+      .catch(() => { if (current) setBlood(false) })
+    return () => { current = false }
+  },[profile])
   const [tab, setTab] = useState<typeof tabs[number][0]>('general')
   const [versions, setVersions] = useState(fallback)
   const [offline, setOffline] = useState(false)
@@ -57,8 +66,8 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
   const [revision, setRevision] = useState(0)
   const [repairing, setRepairing] = useState(false)
   const [message, setMessage] = useState('')
-  const version = rust ? '26.3' : mcVersion
-  const label = rust ? 'Rust' : loaderInfo(loader).label
+  const version = native ? '26.3' : mcVersion
+  const label = native ? engineName(engine) : loaderInfo(loader).label
   const defaultName = label + ' ' + version
   const validWindow = fullscreen || [width, height].every(x => Number.isInteger(x) && x >= 240 && x <= 16384)
   const locked = saving || repairing
@@ -78,7 +87,7 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
   }, [engine, loadVersions])
   useEffect(() => { if (!profile && engine) nameInput.current?.focus() }, [profile, engine])
   useEffect(() => {
-    if (tab !== 'files' || !profile || rust) return
+    if (tab !== 'files' || !profile || native) return
     let active = true
     setSelection('')
     setChoices(null)
@@ -88,19 +97,19 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
       if (active) { setChoices([]); setError(errorText(e, t)) }
     })
     return () => { active = false }
-  }, [tab, profile?.id, rust, revision, lang])
+  }, [tab, profile?.id, native, revision, lang])
   const selected = choices?.find(item => item.kind + '/' + item.fileName === selection)
   const shown = [...new Set([mcVersion, ...versions])].filter(v => v.includes(query.trim()))
   const openVersion = profile && (profile.mcVersion !== version || profile.loader !== loader)
   async function save(prepareAfter = false) {
     if (!engine || locked || busy) return
-    if (!rust && !validWindow) { setTab('window'); setError(t('ui.windowError')); return }
+    if (!native && !validWindow) { setTab('window'); setError(t('ui.windowError')); return }
     setSaving(true)
     try {
       const saved = await window.visual.profiles.save({
         engine, id: profile?.id, name: name.trim() || defaultName, group: group.trim() || undefined,
-        mcVersion: version, loader: rust ? 'vanilla' : loader,
-        ...(!rust && {
+        mcVersion: version, loader: native ? 'vanilla' : loader,
+        ...(!native && {
           ramGb: Math.max(1, Math.round(ramMb / 1024)), ramMb,
           javaPath: customJava && javaPath.trim() ? javaPath.trim() : undefined,
           javaArgs: customArgs && javaArgs.trim() ? javaArgs.trim() : undefined,
@@ -129,8 +138,8 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
     finally { setRepairing(false); setRevision(value => value + 1) }
   }
   const chooseEngine = () => { setTab('general'); setEngine(undefined); setError('') }
-  return <Modal title={profile ? t('pset.title') : engine ? t('ui.create') + ' · ' + (rust ? 'Rust Beta' : 'Java') : t('engine.choose')}
-    width={engine && rust ? 660 : 814} className="profile-settings" onClose={() => { if (!locked) onClose() }}
+  return <Modal title={profile ? t('pset.title') : engine ? t('ui.create') + ' · ' + edition(engine, ' ') : t('engine.choose')}
+    width={!engine ? 894 : native ? 660 : 814} className="profile-settings" onClose={() => { if (!locked) onClose() }}
     footer={engine ? <>
       {!profile && <button className="btn ghost" onClick={chooseEngine} disabled={locked}>{t('engine.change')}</button>}
       <div className="grow"/>
@@ -143,21 +152,22 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
     {!engine ? <>
       <p className="sub">{t('engine.chooseHint')}</p>
       <div className="engine-options">
-        {(['java', 'horizon'] as const).map(choice => {
+        {(['java', 'horizon', 'blood'] as const).map(choice => {
           const java = choice === 'java'
-          const supported = java || (window.visual.platform === 'win32' && window.visual.arch === 'x64')
+          const supported = choice === 'blood' ? !!blood : java || (window.visual.platform === 'win32' && window.visual.arch === 'x64')
             || (window.visual.platform === 'darwin' && window.visual.arch === 'arm64')
-          return <button key={choice} disabled={!supported} className="engine-tile" onClick={() => setEngine(choice)}
-            style={{backgroundImage:'url(' + (java ? scenes[0].image : scenes[1].image) + ')'}}>
+          return <button key={choice} data-engine={choice} disabled={!supported} className="engine-tile" onClick={() => setEngine(choice)}
+            style={{backgroundImage:'url(' + (scenes[choice === 'blood' ? 2 : java ? 0 : 1].image) + ')'}}>
             <ProfileArt profile={{engine:choice, loader:'fabric'}}/>
-            <strong>{java ? 'Java' : 'Rust'} {!java && <span className="beta">Beta</span>}</strong>
-            <span>{t(!supported ? 'ui.noRust' : java ? 'engine.javaHint' : 'engine.rustHint')}</span>
+            <strong>{engineName(choice)} {choice === 'blood' && <span className="beta">Beta</span>}</strong>
+            <span>{t(choice === 'blood' ? blood === undefined ? 'common.loading' : blood ? 'blood.hint' : 'blood.unavailable'
+              : !supported ? 'ui.noRust' : java ? 'engine.javaHint' : 'engine.rustHint')}</span>
             {supported && <b>{t('engine.select')} <Icon name="arrow" size={17}/></b>}
           </button>
         })}
       </div>
-    </> : <div className={rust ? 'rust-editor' : 'panel-layout'}>
-      {!rust && <div className="panel-tabs">
+    </> : <div className={native ? 'rust-editor' : 'panel-layout'}>
+      {!native && <div className="panel-tabs">
         <div className="profile-id">
           <ProfileArt profile={{engine, loader}}/>
           <b title={name || defaultName}>{name || defaultName}</b><small>{version} · {label}</small>
@@ -169,7 +179,7 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
       </div>}
       <section className="panel-page" key={tab}>
         {tab === 'general' && <>
-          {rust && <div className="rust-head"><ProfileArt profile={{engine,loader}}/><strong>Visual Rust <span className="beta">Beta</span></strong><b>26.3</b></div>}
+          {native && <div className="rust-head" data-engine={engine}><ProfileArt profile={{engine,loader}}/><strong>Visual {engineName(engine)} {engine === 'blood' && <span className="beta">Beta</span>}</strong><b>26.3</b></div>}
           <div className="form-grid">
             <label className="field">{t('pset.profileName')}
               <input ref={nameInput} value={name} placeholder={defaultName} onChange={e => setName(e.target.value)}/>
@@ -178,8 +188,8 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
               <input value={group} onChange={e => setGroup(e.target.value)} placeholder={t('pset.groupHint')}/>
             </label>
           </div>
-          {rust ? <>
-            <p className="sub">{t('engine.betaHint')}</p>
+          {native ? <>
+            <p className="sub">{t(engine === 'blood' ? 'blood.about' : 'engine.rustAbout')}</p>
             {profile && <div className="row">
               <button className="btn" disabled={busy || locked} onClick={() => save(true)}><Icon name="download" size={16}/>{t('engine.setup')}</button>
               <button className="btn" onClick={() => window.visual.profiles.openFolder(profile.id)}><Icon name="folder" size={16}/>{t('profiles.openFolder')}</button>
@@ -234,7 +244,7 @@ export default function ProfileSettings({ profile, onClose, onSaved, busy, prepa
           <h3>{t('settings.storage')}</h3>
           <button className="btn" onClick={() => window.visual.profiles.openFolder(profile.id)}><Icon name="folder" size={17}/>{t('profiles.openFolder')}</button>
           <p className="sub">{t('manual.only')}</p>
-          {!rust && <>
+          {!native && <>
             <h3>{t('pset.repairTitle')}</h3>
             <p className="sub">{t('pset.repairDesc')}</p>
             <label className="field">{t('manual.choose')}

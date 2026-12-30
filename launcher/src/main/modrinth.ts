@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
@@ -157,7 +158,7 @@ export async function installMod(
 ): Promise<InstalledMod & { missingDependencies?: string[] }> {
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
-  if (profile.engine === 'horizon') throw new VError('engine.modsHint')
+  if (isNativeEngine(profile.engine)) throw new VError('engine.modsHint')
   // Only an explicit catalog install can create a missing file. A repair or
   // update belongs to one active file and must not resurrect stale entries.
   let selectedStat: fs.Stats | undefined
@@ -198,7 +199,7 @@ export async function installMod(
   try {
     await downloadFile(file.url, staged)
     const fresh = getProfile(profileId)
-    if (!fresh || fresh.loader !== profile.loader || fresh.mcVersion !== profile.mcVersion || fresh.engine === 'horizon') {
+    if (!fresh || fresh.loader !== profile.loader || fresh.mcVersion !== profile.mcVersion || isNativeEngine(fresh.engine)) {
       throw new VError('error.profileMissing')
     }
     checkSelection(fresh.mods)
@@ -276,7 +277,7 @@ export interface UpdateInfo {
 
 export async function checkUpdates(profileId: string): Promise<UpdateInfo[]> {
   const profile = getProfile(profileId)
-  if (!profile || profile.engine === 'horizon') return []
+  if (!profile || isNativeEngine(profile.engine)) return []
   const updates: UpdateInfo[] = []
   const checked = new Set<string>()
   for (const mod of listInstalledContent(profileId)) {
@@ -329,7 +330,7 @@ function prettyName(file: string): string {
  */
 export function listInstalledContent(profileId: string): InstalledItem[] {
   const profile = getProfile(profileId)
-  if (!profile || profile.engine === 'horizon') return []
+  if (!profile || isNativeEngine(profile.engine)) return []
   const dir = instanceDir(profileId)
   // Older packs could track both a slug and a project ID for the same file.
   // Keep the aliases for catalog matching. Expose one row per real file.
@@ -419,7 +420,7 @@ export function toggleContentFile(
 
 /** .mrpack-Modpack in ein Profil importieren (Modrinth-Format). */
 export async function importMrpack(profileId: string, mrpackPath: string): Promise<number> {
-  if (getProfile(profileId)?.engine === 'horizon') throw new VError('engine.modsHint')
+  if (isNativeEngine(getProfile(profileId)?.engine)) throw new VError('engine.modsHint')
   const profile = getProfile(profileId)
   if (!profile) throw new VError('error.profileMissing')
   const zip = new AdmZip(mrpackPath)

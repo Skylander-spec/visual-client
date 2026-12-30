@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
@@ -14,7 +15,7 @@ function selected(id:string): Profile {
   return profile
 }
 const home = (p:Profile) => path.join(INSTANCES_DIR, p.id, 'horizon')
-const cfg = (p:Profile) => p.engine === 'horizon' ? path.join(home(p), 'visual-tools.json') : clientPreferencePath
+const cfg = (p:Profile) => isNativeEngine(p.engine) ? path.join(home(p), 'visual-tools.json') : clientPreferencePath
 const read = (file:string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
 function json(file:string):Record<string,unknown> {
   const data = JSON.parse(read(file) || '{}')
@@ -26,7 +27,7 @@ function line(file:string, key:string) {
 }
 function values(p:Profile):GameTools {
   const obj = json(cfg(p))
-  if (p.engine === 'horizon') {
+  if (isNativeEngine(p.engine)) {
     const gfx = path.join(home(p),'horizon-graphics.txt')
     const older = path.join(home(p),'horizon.txt')
     const graphics = fs.existsSync(gfx) ? gfx : older
@@ -62,7 +63,7 @@ export function saveGameTools(id:string, input:unknown):GameTools {
   if (!['native','fabric','vanilla'].includes(runtimeState(p).support)) throw new VError('engine.invalidTools')
   const {renderDistance,far,reduced,menuKey,builtIn,...tools} = normalizeTools(input, true)
   const current = json(cfg(p))
-  if (p.engine === 'horizon') {
+  if (isNativeEngine(p.engine)) {
     const graphics = path.join(home(p),'horizon-graphics.txt')
     const initial = read(path.join(home(p),'horizon.txt')) || 'caveCulling:true\nframePacing:efficient\n'
     update(graphics,{lodDistance:far,farDetail:reduced?'reduced':'full'},initial)

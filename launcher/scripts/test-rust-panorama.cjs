@@ -1,5 +1,6 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const os=require('node:os');const vm=require('node:vm');const ts=require('typescript');const Zip=require('adm-zip');const {EventEmitter}=require('node:events');
 function load(file,imports,globals={}){
+  if (file !== '../shared/engines.ts') imports['../shared/engines'] = load('../shared/engines.ts',{})
   if (file === 'horizon.ts') imports['../shared/server-address'] = load('../shared/server-address.ts',{})
   const m={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/main',file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,{module:m,exports:m.exports,process,URL,Buffer,console,...globals,require:id=>id in imports?imports[id]:require(id)});return m.exports;}
 function temp(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'visual-engine-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
@@ -84,13 +85,30 @@ function bundleForTest(root,pins,extra) {
   return dir
 }
 
-test('fresh Visual profile prepares Minecraft resources without a Horizon installation', async t => {
+for (const state of ['empty','shared','newer']) test('Visual prepares native resources with '+state+' Java cache', async t => {
   const root=temp(t);
   const sha = b => require('crypto').createHash('sha1').update(b).digest('hex');
   const client=Buffer.from('client'), server=Buffer.from('server'), asset=Buffer.from('asset');
   const index=Buffer.from(JSON.stringify({objects:{sample:{hash:sha(asset)},sameBytes:{hash:sha(asset)}}}));
   const manifest=Buffer.from(JSON.stringify({libraries:[{downloads:{artifact:{path:'test/library.jar',url:'https://libraries.minecraft.net/library.jar',sha1:sha(asset)}}}],downloads:{client:{url:'https://piston-data.mojang.com/client'},server:{url:'https://piston-data.mojang.com/server'}},assetIndex:{id:'34',url:'https://piston-meta.mojang.com/index',sha1:sha(index)}}));
-  bundleForTest(root,{manifest_sha1:sha(manifest),client_sha1:sha(client),server_sha1:sha(server),java_major:25});
+  const copy=Buffer.concat([index,Buffer.from(' ')])
+  const existing=new Map()
+  const cached=p=>path.join(root,'minecraft',p)
+  const local=(name,data)=>{
+    existing.set(name,data)
+    fs.mkdirSync(path.dirname(cached(name)),{recursive:true})
+    fs.writeFileSync(cached(name),data)
+  }
+  if(state!=='empty'){
+    local('versions/26.3/26.3.json',state==='shared'?manifest:Buffer.from('{"id":"26.3","preserve":true}'))
+    local('versions/26.3/26.3.jar',state==='shared'?client:Buffer.from('different client'))
+    local('libraries/test/library.jar',state==='shared'?asset:Buffer.from('other library'))
+    local('assets/indexes/34.json',state==='shared'?copy:Buffer.from('{"objects":{}}'))
+    local('assets/indexes/26.3.json',copy)
+    local('assets/objects/'+sha(asset).slice(0,2)+'/'+sha(asset),asset)
+  }
+  bundleForTest(root,{manifest_sha1:sha(manifest),client_sha1:sha(client),server_sha1:sha(server),
+    accepted_asset_index_sha1:[sha(copy)],java_major:25});
   const downloads=[]; let prepared=false;
   const api=load('horizon.ts',{
     electron:{app:{getAppPath:()=>root}},
@@ -107,9 +125,15 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
       assert.equal(args[1],dir)
       assert.ok(fs.existsSync(path.join(dir,'research-lock.json')))
       assert.equal(fs.existsSync(path.join(root,'horizon-launcher')),false);
-      assert.equal(fs.readFileSync(path.join(root,'minecraft/versions/26.3/26.3.jar'),'utf8'),'client');
+      const source=args[args.indexOf('--minecraft-dir')+1]
+      assert.notEqual(source,path.join(root,'minecraft'))
+      const staged=name=>fs.readFileSync(path.join(source,name))
+      assert.deepEqual(staged('versions/26.3/26.3.jar'),client)
+      assert.deepEqual(staged('versions/26.3/26.3.json'),manifest)
+      assert.deepEqual(staged('assets/indexes/34.json'),state==='empty'?index:copy)
+      assert.deepEqual(staged('assets/objects/'+sha(asset).slice(0,2)+'/'+sha(asset)),asset)
       const resources=path.join(dir,'.local/horizon-client/26.3'); fs.mkdirSync(resources,{recursive:true});fs.writeFileSync(path.join(resources,'horizon-resources.json'),'{}');
-      assert.equal(fs.readFileSync(path.join(root,'minecraft/libraries/test/library.jar'),'utf8'),'asset')
+      assert.deepEqual(staged('libraries/test/library.jar'),asset)
       const stdout = new EventEmitter()
       const result=new Promise(resolve=>process.nextTick(() => {
         stdout.emit('data','Exporting block states (fixture)\n')
@@ -128,7 +152,12 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
   ])
   assert.equal(downloads.some(url=>url.includes('github.com')),false)
   assert.ok(fs.existsSync(path.join(root,'runtimes/visual-assets-26.3-v0.2.97/horizon-resources.json')))
-  assert.equal(prepared,true); assert.equal(downloads.length,6);
+  const expected={empty:6,shared:1,newer:4}[state]
+  assert.equal(prepared,true)
+  assert.equal(downloads.length,expected)
+  for(const [name,bytes] of existing) assert.deepEqual(fs.readFileSync(cached(name)),bytes,name)
+  if(state==='empty')assert.deepEqual(fs.readFileSync(cached('libraries/test/library.jar')),asset)
+  assert.deepEqual(statuses.filter(([key])=>key==='engine.libraries').map(([,pct])=>pct),[0,100])
   assert.deepEqual(statuses.filter(([key]) => key.startsWith('engine.export')).map(([key]) => key),
     ['engine.exporting','engine.exportBlocks','engine.exportWorld','engine.exportModels'])
   assert.deepEqual(statuses.filter(([key]) => key === 'engine.assets'),
@@ -138,7 +167,7 @@ test('fresh Visual profile prepares Minecraft resources without a Horizon instal
   assert.match(log,/Checking 1 Minecraft assets/);
   assert.match(log,/engine.exporting/);
   assert.match(log,/Rust resources ready/);
-  await api.setupHorizon('fresh'); assert.equal(downloads.length,6);
+  await api.setupHorizon('fresh'); assert.equal(downloads.length,expected);
   assert.equal(fs.readFileSync(path.join(root,'rust-setup.log'),'utf8'),log)
 });
 
@@ -252,14 +281,14 @@ test('launcher ready never provisions profiles and retains only manual download 
     './friend-hub': { FriendHub:class { activate(a){assert.equal(a,null)} shutdown(){} } }, './visual-runtime': {},
     './horizon': {}, './shaders': {}, './rust-catalog': {}, './panorama': {}, './worlds': {}, './launcher-look': {},
     './launch': { setInstanceListener() {} }, './client-preferences': {}, './game-tools': {},
-    './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
+    './native-copy': {}, './cosmetics': { mitgelieferteCapes() {} }, './settings': {}, './errors': {},
     './updater': { checkForUpdate: () => ({}), checkGithub: async () => ({}), setUpdateProgressListener() {} },
     './discord': { initDiscord() {} }
   }, { __dirname })
   await new Promise(resolve => setImmediate(resolve))
   assert.ok(handlers.has('friends:get') && handlers.has('friends:act'))
   assert.deepEqual(requests, [])
-  for (const id of ['mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check', 'game-tools:get', 'game-tools:save']) assert.ok(handlers.has(id), id)
+  for (const id of ['profiles:copyNative', 'horizon:blood', 'mods:install', 'mods:importMrpack', 'horizon:downloadMod', 'launch:start', 'update:check', 'game-tools:get', 'game-tools:save']) assert.ok(handlers.has(id), id)
   for (const id of ['game-tools:pick', 'pack:install', 'visuals:install', 'perf:apply']) assert.ok(!handlers.has(id), id)
   assert.deepEqual(require('../package.json').build.files.filter(pattern => pattern.endsWith('.jar')), ['build/java-runtime/1.21.*.jar'])
 })

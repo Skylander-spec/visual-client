@@ -5,10 +5,13 @@ Eigenständiger Minecraft-Launcher im Dark/Cyan-Look (Stil: Lunar Client / NoRis
 versionsspezifischen Mod-Empfehlungen, Microsoft- **und** Offline-Login — plus Forge-Mod für
 HUD/Effekte/Cosmetics und ein passendes Resource Pack. Das Spielfenster heißt „Visual Client".
 
+Unter **Profile → Neues Profil** stehen Java, Rust und [Blood Beta](docs/BLOOD.md) zur Auswahl. Die beiden nativen Ausgaben unterstützen Minecraft 26.3. Für Blood berechnet ein kompiliertes Blood-Modul die Geländesicht und die Reihenfolge der Ladeaufträge. Die Spielbasis ist Visual Rust.
+
 ```
 visual client/
 ├── launcher/       Electron + React + TypeScript Desktop-App (der eigentliche Client)
-├── rust-engine/    Patches, Ladebildschirm und Shader für den nativen Rust-Modus
+├── rust-engine/    Spielbasis, Ladebildschirm und Shader für Rust und Blood
+├── blood-engine/   Geländesicht und Ladeplanung in Blood mit eigenen Tests
 ├── fabricmod/      Fabric-Mod für 1.21.2 – 1.21.11 (HUD, Cosmetics, eigene Menüs)
 ├── fabricmod189/   eigener Fabric-Mod für 1.8.9 (Legacy Fabric, Java 8)
 ├── brandingmod/    setzt den Fenstertitel auf „Visual Client"
@@ -19,7 +22,7 @@ visual client/
 
 ## Rust für Minecraft 26.3
 
-Im Launcher unter **Profile → Erstellen → Rust (Beta)** auswählen. Der native
+Im Launcher unter **Profile → Neues Profil → Rust** auswählen. Der native
 Spielprozess startet direkt aus Visual Client. Ab dem lokalen Build 1.10.6
 enthält das Paket auch die Werkzeuge, die beim ersten Start mit Java 25 die
 Minecraft-Ressourcen aufbereiten. Bereits vorbereitete Ressourcen und bestehende

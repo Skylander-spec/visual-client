@@ -71,6 +71,10 @@ test('profiles require matching supported game and engine',()=>{
   assert(!sameGame(java,friendProfile({engine:'horizon',mcVersion:'26.3'})))
   assert(!friendProfile({loader:'forge',mcVersion:'1.21.11'}))
   assert(!friendProfile({engine:'horizon',mcVersion:'1.21.11'}))
+  const blood=friendProfile({engine:'blood',mcVersion:'26.3'})
+  assert(sameGame(blood,friendProfile({engine:'horizon',mcVersion:'26.3'})))
+  assert(!sameGame(blood,java))
+  assert(!friendProfile({engine:'blood',mcVersion:'1.21.11'}))
 })
 
 test('two actual endpoints, confirmation, identity restart, spoof rejection, world isolation and revocation',{skip:!native,timeout:65000},async t=>{

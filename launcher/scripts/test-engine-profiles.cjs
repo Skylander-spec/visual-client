@@ -20,9 +20,12 @@ function fixture(initial = []) {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/main/profiles.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText
-  const imports = { fs: fakeFs, path, crypto: require('node:crypto'), './paths': { PROFILES_FILE: 'profiles.json', instanceDir: id => `/isolated/${id}` } }
+  const engines = {}
+  const src = fs.readFileSync(path.join(__dirname, '../src/shared/engines.ts'), 'utf8')
+  vm.runInNewContext(ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: engines })
+  const imports = { '../shared/engines': engines, fs: fakeFs, path, crypto: require('node:crypto'), './paths': { PROFILES_FILE: 'profiles.json', instanceDir: id => `/isolated/${id}` } }
   vm.runInNewContext(code, { module, exports: module.exports, require: id => { if (!(id in imports)) throw Error(id); return imports[id] } })
-  return { api: module.exports, writes: () => writes, copies }
+  return { api: module.exports, writes: () => writes, copies, engines }
 }
 
 test('legacy profiles remain Java without migrating their files', () => {
@@ -73,4 +76,30 @@ test('duplicate keeps Rust engine and receives a distinct profile identity', () 
   assert.equal(f.copies.length, 4)
   assert.deepEqual(f.copies.map(([from]) => path.basename(from)).sort(), ['options.txt', 'resourcepacks', 'saves', 'shaderpacks'])
   assert.ok(f.copies.every(([from]) => !from.includes('horizon-launcher')))
+})
+
+test('Blood profiles are distinct, locked to native 26.3 and never install Java mods', () => {
+  const {api,writes} = fixture()
+  assert.throws(() => api.saveProfile({name:'invalid',engine:'blood',mcVersion:'1.21.11'}), /26.3/)
+  assert.throws(() => api.saveProfile({name:'invalid',engine:'other',mcVersion:'26.3'}))
+  assert.equal(writes(),0)
+  const p = api.saveProfile({name:'Blood',engine:'blood',mcVersion:'26.3',loader:'forge',autoVisuals:true,mods:[{fileName:'x.jar'}]})
+  assert.equal(p.loader,'vanilla')
+  assert.equal(p.mods.length,0)
+  assert.equal(p.autoVisuals,false)
+  for(const engine of ['horizon','java']) assert.throws(() => api.saveProfile({...p,engine}), /new profile/)
+  const copy = api.duplicateProfile(p.id)
+  assert.equal(copy.engine,'blood')
+  assert.notEqual(copy.id,p.id)
+  assert.equal(api.getProfile(p.id).engine,'blood')
+})
+
+test('Rust labels are final, only Blood carries a beta badge', () => {
+  const {engines} = fixture()
+  assert.equal(engines.edition('horizon'), 'Rust')
+  assert.equal(engines.edition('horizon', ' '), 'Rust')
+  assert.equal(engines.edition('blood'), 'Blood · Beta')
+  assert.equal(engines.edition('blood', ' '), 'Blood Beta')
+  assert.equal(engines.edition('java'), 'Java')
+  assert.equal(engines.edition(undefined), 'Java')
 })

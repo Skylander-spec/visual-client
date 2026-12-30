@@ -1,0 +1,138 @@
+namespace visual
+
+priv fn plane(x: f32, y: f32, z: f32, w: f32) -> Plane {
+    Plane { x, y, z, w }
+}
+
+priv fn box_planes() -> [Plane; 6] {
+    [plane(1.0, 0.0, 0.0, 16.0), plane(-1.0, 0.0, 0.0, 16.0),
+     plane(0.0, 1.0, 0.0, 16.0), plane(0.0, -1.0, 0.0, 16.0),
+     plane(0.0, 0.0, 1.0, 16.0), plane(0.0, 0.0, -1.0, 16.0)]
+}
+
+priv fn zero() -> Eye { Eye { x: 0.0, y: 0.0, z: 0.0 } }
+priv fn span() -> Span { Span { index: 0, near: 0, low: 0, high: 0 } }
+priv fn draw() -> Draw { Draw { index: 0, x: 0.0, y: 0.0, z: 0.0, depth: 0.0 } }
+
+test "Touching clip planes stay visible, even below zero" {
+    let c = Column { x: -2, z: 1, low: -10, high: 30 }
+    let input = [c, Column { x: 2, ..c }, Column { z: -3, ..c }]
+    let out = [span(), span(), span()]
+    assert columns(zero(), box_planes(), -64, 0, 0, 2, 0, input, mut out) == 2
+    assert out[0].index == 0 && out[0].low == 2 && out[0].high == 5 && out[0].near == 1
+}
+
+test "Outside the integer radius only retain requested seam candidates" {
+    let data = [Column { x: -2, z: 0, low: 0, high: 0 }]
+    let out = [span()]
+    assert columns(zero(), box_planes(), 0, 0, 0, 1, 0, data, mut out) == 1
+    assert columns(zero(), box_planes(), 0, 0, 0, 1, 1, data, mut out) == 2
+    assert out[0].near == 0
+    assert !within(-2147483647, 2147483647, 2147483647, -2147483647, 1000000)
+}
+
+test "A distant one-block ledge survives a fractional camera offset" {
+    let eye = Eye { x: 29999998.875, y: 10000.25, z: -29999999.0 }
+    let t = Tile { x: 29999999, z: -29999999, x0: 0.0, x1: 1.0, y0: 10000.0, y1: 10000.5, z0: -0.5, z1: 0.5 }
+    let input = [Tile { x: 30000001, ..t }, t]
+    let out = [draw(), draw()]
+    assert tiles(eye, box_planes(), 0.125, input, mut out) == 2
+    assert out[0].index == 1 && out[0].x == 0.125 && out[0].y == -10000.25
+    assert out[0].depth == 0.390625
+    assert tiles(eye, box_planes(), 0.124, input, mut out) == 1
+}
+
+test "Empty result is distinct from an invalid buffer" {
+    let t = Tile { x: 0, z: 0, x0: 0.0, x1: 2.0, y0: 30.0, y1: 31.0, z0: 0.0, z1: 2.0 }
+    let out = [draw()]
+    assert version() == 3
+    assert tiles(zero(), box_planes(), 10.0, [t], mut out) == 1
+    assert tiles(zero(), box_planes(), 10.0, [t, t], mut out) == 0
+    assert tiles(zero(), [plane(1.0, 1.0, 1.0, 0.0)], 10.0, [t], mut out) == 0
+}
+
+priv fn facing() -> Focus { Focus { x: 0, z: 0, fx: 0, fz: 0, floor: 128, sin: 0.0, cos: 1.0 } }
+
+test "Queue selects roots, zoom and visible detail with signed deterministic ties" {
+    let v = Request { x: 0, z: 1, size: 16, flags: 2 }
+    let input = [
+        v, Request { x: -1, ..v }, Request { z: 12, flags: 1, ..v },
+        Request { z: -2, ..v }, Request { z: -3, flags: 6, ..v },
+        Request { z: 2, flags: 8, ..v }, Request { z: 0, flags: 17, ..v }
+    ]
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    assert requests(facing(), input, mut out) == 5
+    assert out[0] == 2 && out[1] == 4 && out[2] == 1 && out[3] == 0 && out[4] == 5
+}
+
+test "Queue distinguishes unavailable jobs, duplicate refinements and a bad buffer" {
+    let v = Request { x: 0, z: 1, size: 32, flags: 10 }
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    assert requests(facing(), [v], mut out) == 2
+    assert out[0] == 0 && out[4] == 0
+    assert requests(facing(), [Request { flags: 26, ..v }], mut out) == 1
+    assert out[4] == 4294967295
+    let bad: [u32; 4] = [0, 0, 0, 0]
+    assert requests(facing(), [v], mut bad) == 0
+    assert requests(facing(), [Request { size: 0, ..v }], mut out) == 0
+}
+
+test "Pruned direct entries still compete for refinement and exact ties" {
+    let v = Request { x: 0, z: 1, size: 16, flags: 2 }
+    let input = [
+        v, Request { z: 2, ..v }, Request { z: 3, ..v }, Request { z: 4, ..v },
+        Request { z: 650, ..v }, Request { z: 12, size: 128, flags: 10, ..v },
+        Request { x: -1, ..v }, Request { flags: 26, ..v }
+    ]
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    assert requests(facing(), input, mut out) == 5
+    assert out[0] == 6 && out[1] == 0 && out[2] == 1 && out[3] == 2 && out[4] == 5
+}
+
+test "Zoomed leaves and their ancestors win over nearer wide-cone jobs" {
+    let v = Request { x: 0, z: 1, size: 16, flags: 2 }
+    let input = [
+        v, Request { z: 2, ..v }, Request { z: 3, ..v }, Request { z: 4, ..v },
+        Request { z: 1, flags: 8, ..v }, Request { z: 48, flags: 12, ..v },
+        Request { z: 100, flags: 6, ..v }, Request { z: 50, flags: 30, ..v }
+    ]
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    assert requests(facing(), input, mut out) == 5
+    assert out[0] == 6 && out[1] == 0 && out[2] == 1 && out[3] == 2 && out[4] == 5
+}
+
+test "A late visible leaf displaces a nearer off-axis leaf" {
+    let v = Request { x: 0, z: -2, size: 16, flags: 2 }
+    let input = [v, Request { z: -3, ..v }, Request { z: -4, ..v }, Request { z: -5, ..v },
+                 Request { z: 300, ..v }, Request { z: 1200, flags: 1, ..v }]
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    assert requests(facing(), input, mut out) == 5
+    assert out[0] == 5 && out[1] == 4 && out[2] == 0 && out[3] == 1
+}
+
+test "Moving depth order uses fresh distances, matches ties, and merges new arrivals" {
+    let v = DepthKey { depth: 0, x: 0, y: 0, z: 0, slot: 0 }
+    let input: [DepthKey; 32] = [v; 32]
+    let prev: [u32; 32] = [0; 32]
+    let slots: [u32; 32] = [4294967295; 32]
+    let order: [u32; 32] = [0; 32]
+    for i in 0..32 {
+        input[i] = DepthKey { depth: i/2, z: (31-i).to_i32(), slot: i.to_u32(), ..v }
+        prev[i] = i.to_u32()
+    }
+    prev[2] = 45
+    assert depth_order(input, prev, mut slots, mut order) == 2
+    for i in 0..16 {
+        assert order[2*i] == (2*i+1).to_u32()
+        assert order[2*i+1] == (2*i).to_u32()
+    }
+}
+
+test "Depth order rejects short output and uses full sort for tiny lists" {
+    let v = DepthKey { depth: 0, x: 0, y: 0, z: 0, slot: 0 }
+    let prev: [u32; 1] = [0]
+    let slots: [u32; 2] = [4294967295, 4294967295]
+    let order: [u32; 1] = [0]
+    assert depth_order([v, v], prev, mut slots, mut order) == 0
+    assert depth_order([v], prev, mut slots, mut order) == 1
+}

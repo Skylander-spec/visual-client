@@ -1,3 +1,4 @@
+import { isNativeEngine, edition, engineName } from '../../../shared/engines'
 import { useEffect, useState } from 'react'
 import { friendProfile, sameGame, type FriendCard, type HubAction, type HubState } from '../../../shared/friends'
 import type { LocalWorld } from '../../../main/worlds'
@@ -66,10 +67,10 @@ function Face({id}:{id:string}) {
 function ProfileChoice({items,current,onSelect,t}:{items:Profile[];current:Profile;onSelect:(id:string)=>void;t:HubText}) {
   return <label className="fh-profile">
     <ProfileArt profile={current}/>
-    <span><b>{current.name}</b><small>{current.engine==='horizon'?'Rust · Beta':'Java'} · {current.mcVersion}</small></span>
+    <span><b>{current.name}</b><small>{edition(current.engine)} · {current.mcVersion}</small></span>
     <Icon name="down" size={17}/>
     <select aria-label={t('choose')} value={current.id} onChange={e=>onSelect(e.currentTarget.value)}>
-      {items.map(p=><option key={p.id} value={p.id}>{p.name} · {p.engine==='horizon'?'Rust':'Java'} {p.mcVersion}</option>)}
+      {items.map(p=><option key={p.id} value={p.id}>{p.name} · {engineName(p.engine)} {p.mcVersion}</option>)}
     </select>
   </label>
 }
@@ -175,7 +176,7 @@ export default function FriendHub({state,active,profiles,start,busy,onCreate,onE
     if (!current) return
     let valid=true
     setWorld('')
-    const worlds=current.engine==='horizon' ? Promise.resolve([]) :
+    const worlds=isNativeEngine(current.engine) ? Promise.resolve([]) :
       window.visual.listWorlds(current.id).then(list=>list.worlds.filter(w=>w.canQuickPlay)).catch(()=>[])
     void Promise.all([window.visual.gameTools.get(current.id),worlds])
       .then(([tools,worlds])=>{if(valid)setLocal({profile:current,enabled:tools.settings.builtIn,worlds})})
@@ -294,7 +295,7 @@ export default function FriendHub({state,active,profiles,start,busy,onCreate,onE
               </button>
             </div> : !playing ? optionsPanel():<>
               <div className="fh-running">{display && <ProfileArt profile={display}/>}
-                <span><b>{display?.name}</b><small>{playing.engine==='java'?'Java':'Rust'} · {playing.version}</small></span>
+                <span><b>{display?.name}</b><small>{display ? engineName(display.engine) : playing.engine === 'java' ? 'Java' : 'Rust'} · {playing.version}</small></span>
               </div>
               <button className="btn danger" onClick={()=>setDialog({kind:'end'})}>{t(playing.role==='host'?'cancelShare':'disconnect')}</button>
             </>}

@@ -1,55 +1,17 @@
-name: Build Visual Client 1.10.10 desktop installers
+name: Build Visual Client 1.10.12 with Blood
 on:
   push:
-    branches: [codex/visual-nightfall-1.10.10]
-    paths: ['launcher/**', 'fabricmod/**', 'rust-engine/**']
+    branches: [codex/visual-blood-1.10.12]
+    paths: ['launcher/**', 'fabricmod/**', 'rust-engine/**', 'blood-engine/**', '.github/workflows/macos.yml']
 permissions:
   contents: read
+  actions: read
+env:
+  BLOOD_JOBS: "2"
 jobs:
-  runtimes:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: classic
-            versions: '2 3 4 5 6'
-          - group: modern
-            versions: '7 8 9 10 11'
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.7.1'
-          cache-disabled: true
-      - name: Validate coordinates and compile Visual for this set of Java versions
-        working-directory: fabricmod
-        env:
-          VERSIONS: ${{ matrix.versions }}
-        run: |
-          set -eu
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/NavigationData.java tools/NavigationCheck.java
-          java -cp "$RUNNER_TEMP/nav" NavigationCheck
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/nav" src/main/java/dev/visual/fabric/ui/NearLayout.java tools/NearLayoutCheck.java
-          java -cp "$RUNNER_TEMP/nav" dev.visual.fabric.ui.NearLayoutCheck
-          for v in $VERSIONS; do
-            gradle --daemon --console=plain --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process "-PmcVer=1.21.$v" remapJar
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-${{ matrix.group }}
-          compression-level: 0
-          path: fabricmod/build/libs/visuals-fabric-1.21.*-1.1.0.jar
-          if-no-files-found: error
+  # The Java tree and its resources are unchanged from v1.10.10. Use the
+  # two verified bridge archives from the full build of that tag.
   package:
-    needs: runtimes
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +47,8 @@ jobs:
       - run: node --test scripts/test-launcher.cjs
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52588769486
           pattern: java-*
           merge-multiple: true
           path: fabricmod/build/libs
@@ -113,6 +77,7 @@ jobs:
           set -eu
           test "$(uname -m)" = arm64
           npm run build:rust
+          file build/rust/libvisual_blood.dylib | grep 'Mach-O.*arm64'
           file build/rust/visual-client | grep 'Mach-O.*arm64'
           file build/rust/visual-prepare | grep 'Mach-O.*arm64'
           test -s build/rust/visual-exporters.zip
@@ -177,7 +142,6 @@ jobs:
             launcher/dist-linux/Visual-Client-Linux-*.tar.gz
           if-no-files-found: error
   windows:
-    needs: runtimes
     runs-on: windows-2025
     timeout-minutes: 100
     defaults:
@@ -201,6 +165,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52588769486
           pattern: java-*
           merge-multiple: true
           path: fabricmod/build/libs
@@ -209,6 +175,10 @@ jobs:
       - run: node --test scripts/test-launcher.cjs scripts/test-friends.cjs scripts/test-game-tools.cjs
       - run: node scripts/bake-visual-motion.mjs --check
       - run: node scripts/stage-visual-runtime.cjs
+      - name: Choose the native Blood compiler driver
+        run: |
+          $cc = (Get-Command clang.exe -ErrorAction Stop).Source
+          "BLOOD_CC=$cc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: npm run build:rust
       - run: npm run build
       - name: Make Windows installer with the Visual Client icon

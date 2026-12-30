@@ -1,8 +1,9 @@
+import { isNativeEngine, edition } from '../../../shared/engines'
 import type { Loader, Profile } from '../env'
 
 export const PROFILE_FAVORITES_KEY = 'visual.profileFavorites.v1'
 export type ProfileSort = 'favorites' | 'recent' | 'name' | 'created'
-export type ProfileLoaderFilter = Loader | 'all' | 'java' | 'horizon'
+export type ProfileLoaderFilter = Loader | 'all' | 'java' | 'horizon' | 'blood'
 
 type FavoriteStorage = Pick<Storage, 'getItem' | 'setItem'>
 
@@ -53,10 +54,10 @@ export function selectLibraryProfiles(
   const favorites = new Set(options.favorites)
   const terms = searchText(options.query.trim()).split(/\s+/).filter(Boolean)
   return profiles.filter((profile) => {
-    const rust = profile.engine === 'horizon'
-    if (options.loader !== 'all' && options.loader !== (rust ? 'horizon' : 'java') && (rust || profile.loader !== options.loader)) return false
+    const native = isNativeEngine(profile.engine)
+    if (options.loader !== 'all' && options.loader !== (profile.engine ?? 'java') && (native || profile.loader !== options.loader)) return false
     if (options.favoritesOnly && !favorites.has(profile.id)) return false
-    const text = searchText([profile.name, profile.mcVersion, rust ? 'Rust Beta' : 'Java ' + profile.loader, profile.group ?? ''].join(' '))
+    const text = searchText([profile.name, profile.mcVersion, native ? edition(profile.engine, ' ') : 'Java ' + profile.loader, profile.group ?? ''].join(' '))
     return terms.every((term) => text.includes(term))
   }).sort((a, b) => {
     if (options.sort === 'favorites') {

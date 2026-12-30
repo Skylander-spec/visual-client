@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { compareTerrain, measureFrame } from './measure-frame.mjs'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -28,17 +29,44 @@ async function until(get,ok,what,ms=105_000){
 }
 async function start(name,args) {
   const cwd=path.join(root,name)
-  fs.mkdirSync(cwd)
-  const endpoint=path.join(cwd,'control.json')
+  fs.mkdirSync(cwd,{recursive:true})
+  const endpoint=path.join(cwd,'control-'+clients.length+'.json')
+  const blood=process.argv.includes('--blood') ||
+    process.argv.includes('--blood-host') && name==='VisualHost' ||
+    process.argv.includes('--blood-guest') && name!=='VisualHost'
   const env={...process.env,VISUAL_LOOK_DIR:path.join(root,'Стили проекта'),VISUAL_LOOPBACK_ONLY:'1',HORIZON_NO_AUDIO:'1',HORIZON_LAUNCHER_NO_SELF_UPDATE:'1'}
+  if (blood) env.VISUAL_BLOOD='1'
+  else delete env.VISUAL_BLOOD
   for(const key of ['HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME','HORIZON_LAUNCHER_TRASH','HORIZON_LAUNCHER_CLIPBOARD','HORIZON_LAUNCHER_DESKTOP']) env[key]=cwd
   for(const key of ['HORIZON_SESSION_FILE','HORIZON_COMMAND_SCRIPT','HORIZON_NET_REPORT','VISUAL_LOCAL_SKIN']) delete env[key]
-  fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?(process.argv.includes('--english')?'en_us':'de_de'):'ru_ru')+'\nmaxFps:60\n')
-  fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),'lodDistance:64\nfarDetail:reduced\nfog:false\n')
-  const log=fs.openSync(path.join(cwd,'engine.log'),'w')
+  const measuring=process.argv.includes('--benchmark')
+  const paced=measuring&&process.argv.includes('--paced')
+  const cap=process.argv.includes('--cap60')?60:260
+  if(paced) assert.ok(process.platform==='win32'&&process.argv.includes('--present'),'Pacing test needs the hidden Windows surface')
+  const surface=process.argv.includes('--surface-zoom')||process.argv.includes('--depth-visibility')
+  if(process.argv.includes('--depth-visibility')) env.HORIZON_GPU_CULL=process.argv.includes('--shader-depth')?'shader':'all'
+  const exploring=process.argv.includes('--distances')
+  const large=(measuring||exploring)&&process.argv.includes('--large-window')
+  // Offscreen windows use logical units. Record the actual Vulkan size in the result.
+  const qhd=measuring&&process.argv.includes('--qhd')
+  if(measuring&&process.argv.includes('--present')) env.VISUAL_TEST_PRESENT='1'
+  else delete env.VISUAL_TEST_PRESENT
+  const farDetail=process.argv.includes('--reduced')?'reduced':'full'
+  const distance=process.argv.includes('--streaming')?256:0
+  fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?(process.argv.includes('--english')?'en_us':process.argv.includes('--russian')?'ru_ru':'de_de'):'ru_ru')+(measuring?'\nmaxFps:'+cap+'\nenableVsync:false\n':'\nmaxFps:60\n'))
+  fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),measuring?'lodDistance:'+distance+'\nfarDetail:'+farDetail+'\nfog:false\n':'lodDistance:64\nfarDetail:reduced\nfog:false\n')
+  if(exploring) fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),
+    'lodDistance:1000000\nfarDetail:full\nfog:false\n'+(process.argv.includes('--no-shader')?'':'pickedShaderPack:VisualGoldenHour\n'))
+  if(surface)fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),'lodDistance:256\nfarDetail:reduced\nfog:false\n')
+  if(process.argv.includes('--sight')&&process.argv.includes('--shader-sight')){
+    const pack='VisualGoldenHour'
+    fs.cpSync(path.join(path.dirname(exe),'shaderpacks',pack),path.join(cwd,'shaderpacks',pack),{recursive:true})
+    fs.appendFileSync(path.join(cwd,'horizon-graphics.txt'),'pickedShaderPack:'+pack+'\n')
+  }
+  const log=fs.openSync(path.join(cwd,'engine.log'),'a')
   const child=spawn(exe,['--resources',resources,'--name',name,'--control-socket',endpoint,
-    '--no-pause','--offscreen','--width','960','--height','540','--render-distance','4',
-    '--frames','400000','--timeout-seconds','340',...args],{cwd,env,windowsHide:true,stdio:['ignore',log,log]})
+    '--no-pause','--offscreen','--width',qhd?'2048':large?'1536':'960','--height',qhd?'1152':large?'864':'540','--render-distance',(measuring||surface)?'12':'4',
+    ...(paced?[]:['--frames','400000']),'--timeout-seconds','340',...args],{cwd,env,windowsHide:true,stdio:['ignore',log,log]})
   fs.closeSync(log)
   const c={child,cwd}
   clients.unshift(c)
@@ -66,6 +94,16 @@ async function start(name,args) {
   if(process.platform==='win32') {
     const pkg=JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname,'../package.json'),'utf8'))
     assert.ok(logText.includes('Visual Client taskbar identity verified: '+pkg.build.appId))
+  }
+  if (blood || process.argv.includes('--blood-host') || process.argv.includes('--blood-guest')) {
+    const {blood:enabled,bloodBatches:batches,rendererName,bloodRevision}=await until(()=>run('visual-status'),
+      s=>!blood||s.bloodBatches?.[0]>0,'native terrain batches',20000)
+    assert.equal(enabled,blood,name+' renderer selection')
+    assert.equal(rendererName,blood?'Blood':'Rust',name+' renderer label')
+    assert.match(bloodRevision,/^[a-f0-9]{64}$/)
+    assert.equal(batches[2],0,name+' Blood fallback')
+    if (!blood) assert.deepEqual(batches,[0,0,0])
+    console.log(name,blood?'Blood':'Rust','near/far/fallback',batches)
   }
   console.log(name,'in world',status.server?.joined,status.server?.name,status.server?.chunks)
   c.shot=async label=>{
@@ -129,6 +167,10 @@ async function playerContacts(host) {
   console.log('Player contact', {stationary,pushed,steps:path.length,first:path[0],last:path.at(-1)})
   assert.ok(Math.abs(stationary-0.82)<0.001,'team collisionRule never must prevent drift')
   assert.ok(pushed>0.85,'team collisionRule always must keep normal contact')
+  if (path.some(([x,y,z],i)=>Math.abs(y-141)>=.001 || Math.abs(x-.5)>=.001 || i>0 && z<path[i-1][2]-.001)) {
+    const status=await read()
+    console.error('Movement mismatch',JSON.stringify({path,entities:status.server?.entities, yaw:status.player?.yaw}))
+  }
   assert.ok(path.every(([x,y,z],i)=>Math.abs(y-141)<0.001 && Math.abs(x-0.5)<0.001 &&
     (i===0||z>=path[i-1][2]-0.001)),'correction while walking through the host')
   assert.ok(path.at(-1)[2]>2,'visitor must walk past the host')
@@ -655,8 +697,639 @@ async function showcase(host) {
   console.log('Showcase',frames.length,'frames')
 }
 
+// A regular world with an integrated server, without the flat test world or
+// the single-threaded shortcut. Reuse its isolated profile after exiting.
+async function playAndReload() {
+  const args=['--world','VisualWorld','--seed','128','--creative']
+  const first=await start('VisualHost',args)
+  const run=first.run
+  const read=()=>run('status')
+  const ready=await until(read,s=>s.renderer?.drawn_sections>0&&s.chunks>8,'generated terrain')
+  console.log('Normal world',ready.player.position,ready.dimension,ready.renderer.gpu,ready.lod.source)
+  assert.equal(ready.creative,true)
+  await run('chat /time set noon')
+  await run('chat /weather clear')
+  await delay(500)
+  await first.shot('spawn')
+  for (const [key,expected] of [['e','creative'],['esc','playing'],['rshift','visual'],['esc','playing'],['esc','paused'],['esc','playing']]) {
+    await run('key '+key+' tap')
+    await until(read,s=>s.screen===expected,expected,3000)
+    if(expected==='visual') {await delay(400);await first.shot('visual-menu')}
+  }
+  await run('chat /tp @s 0.5 141 0.5')
+  await until(read,s=>Math.abs(s.player.position[0]-.5)<.2&&s.player.position[1]>130,'teleport',5000)
+  await run('chat /fill -8 140 -12 8 140 12 stone')
+  await run('chat /tp @s 0.5 141 0.5')
+  await run('look 0 0')
+  await run('key w down')
+  await until(read,s=>s.player.position[2]>1.7,'moving forward',5000)
+  await run('key w up')
+  const aim=async cmd=>{
+    await cmd('chat /tp @s 0.5 141 0.5')
+    await delay(450)
+    await cmd('look 0 42')
+  }
+  await aim(run)
+  const stone=await until(read,s=>s.target?.block==='minecraft:stone','stone platform',5000)
+  await run('hotbar 1')
+  await run('give diamond_block 4')
+  await until(read,s=>s.held?.item==='minecraft:diamond_block','diamond block in hand',4000)
+  await run('mouse right click')
+  const target=await until(read,s=>s.target?.block==='minecraft:diamond_block','placed block',4000)
+  await delay(350)
+  await run('mouse left click')
+  await until(read,s=>s.target?.block==='minecraft:stone','breaking the block',4000)
+  await delay(350)
+  await run('mouse right click')
+  const restored=await until(read,s=>s.target?.block==='minecraft:diamond_block','second placement',4000)
+  assert.deepEqual(restored.target,target.target)
+  await first.shot('placed')
+  await run('save')
+  console.log('Block interaction',stone.target,target.target,'saved')
+  const before=await run('visual-status')
+  assert.equal(before.bloodBatches[2],0)
+  if (before.blood) {
+    assert.ok(before.bloodBatches[0]>0 && before.bloodBatches[1]>0)
+    assert.ok(before.bloodOrders>0,'Blood must schedule new terrain')
+  } else assert.equal(before.bloodOrders,0)
+  await run('key rshift tap')
+  await until(()=>run('visual-status'),s=>s.visible,'open the night switch',5000)
+  await run('key n tap')
+  assert.equal((await run('visual-status')).nightSight,!before.nightSight)
+  await run('key escape tap')
+  first.socket.write('quit\n')
+  assert.equal(await first.end,0)
+  const second=await start('VisualHost',['--world','VisualWorld'])
+  assert.equal((await second.run('visual-status')).nightSight,!before.nightSight,'night switch survives a full restart')
+  await aim(second.run)
+  const after=await until(()=>second.run('status'),s=>s.target?.block==='minecraft:diamond_block','reloaded diamond block',8000)
+  assert.deepEqual(after.target,target.target)
+  assert.equal(after.creative,true)
+  await second.shot('restored')
+  await second.run('chat /gamemode survival')
+  await until(()=>second.run('status'),s=>!s.creative,'survival mode',4000)
+  await second.run('key e tap')
+  await until(()=>second.run('status'),s=>s.screen==='inventory','survival inventory',4000)
+  await second.run('key esc tap')
+  await until(()=>second.run('status'),s=>s.screen==='playing','survival resume',4000)
+  assert.equal((await second.run('visual-status')).bloodBatches[2],0)
+  console.log('World generation, menus, movement, place/break, save, reopen, survival and inventory OK')
+}
+
+// Same seed, input, window and graphics on both paths. Run with --benchmark
+// and add --blood on alternating runs. Never read or write a real profile.
+async function benchmark() {
+  const threaded=process.argv.includes('--threaded')
+  const host=await start('VisualHost',['--world','Flight','--seed','128','--creative',...(threaded?[]:['--in-frame'])])
+  const run=host.run
+  await run('time 6000')
+  await run('fly -8 158 -32 -8 158 -24 1 19')
+  const warm=await until(()=>run('status'),s=>s.renderer?.drawn_sections>0&&s.chunks>100,'visible geometry',60000)
+  console.log('Warm-up',warm.renderer.gpu,warm.chunks,warm.lod.active_tiles,threaded?'integrated':'in-frame')
+  const flight='fly -8 158 -24 -8 158 24 '
+  await run(flight+'3 19')
+  await run('fly -8 158 24 -8 158 -24 3 19')
+  await run('look 0 19')
+  let sampleWaitMs=null
+  if(!process.argv.includes('--streaming')) {
+    // Start the LOD planner at one exact pose after the near chunks are ready.
+    // Otherwise its hysteresis can retain a different set of tiles from spawn.
+    await until(()=>run('status'),s=>s.pending_chunks===0&&s.chunks>500,'near loading',30000)
+    const sampleStart=performance.now()
+    await run(process.argv.includes('--reduced')?'lod-distance 256':'lod-distance 128')
+    const ready=await until(()=>run('status'),s=>s.pending_chunks===0&&s.lod.target_tiles>0&&
+      s.lod.sampled_target_tiles===s.lod.target_tiles,'all requested terrain samples',105000)
+    sampleWaitMs=Math.round(performance.now()-sampleStart)
+    console.log('Samples ready',ready.lod.sampled_target_tiles,ready.lod.target_tiles,sampleWaitMs+' ms')
+  }
+  await delay(3500)
+  const before=await run('status')
+  const counts=await run('visual-status')
+  const stationary=await run('bench 6')
+  const still=await run('visual-status')
+  const moving=await run(flight+'6 19')
+  const after=await run('status')
+  const {blood,bloodBatches,bloodCached,bloodOrders,bloodReordered}=await run('visual-status')
+  assert.equal(blood,process.argv.includes('--blood'))
+  assert.equal(bloodBatches[2],0)
+  const inFlight=bloodReordered-still.bloodReordered
+  assert.equal(inFlight>0,blood,'Moving-camera ordering should run in Blood only')
+  if (blood) {
+    assert.ok(bloodBatches[0]>0 && bloodBatches[1]>0 && bloodOrders>0)
+  } else {
+    assert.deepEqual(bloodBatches,[0,0,0])
+    assert.equal(bloodOrders,0)
+  }
+  for (const summary of [stationary,moving]) assert.ok(summary.frames>0&&summary.avg_fps>0&&summary.seconds>=5.8)
+  if (threaded) assert.equal(before.lod.source,'integrated')
+  const geometry=s=>({chunks:s.chunks,pending:s.pending_chunks,resident:s.renderer.resident_sections,
+    drawn:s.renderer.drawn_sections,tiles:s.lod.active_tiles,target:s.lod.target_tiles,sampled:s.lod.sampled_target_tiles,quads:s.lod.resident_quads})
+  const stillCache=still.bloodCached.map((n,i)=>n-counts.bloodCached[i])
+  if(process.argv.includes('--present')) assert.equal(after.renderer.presenting,true,'Window surface required')
+  if(process.argv.includes('--paced')) {
+    assert.equal(after.renderer.paced,true,'Regular frame limiter required')
+    assert.equal(after.renderer.vsync,false,'Honour settings in options.txt')
+    const limit=process.argv.includes('--cap60')?60:260
+    assert.equal(after.renderer.limit,limit)
+    if(limit===60) for(const sample of [stationary,moving]) assert.ok(sample.avg_fps<62,'Frame cap was ignored')
+  }
+  const result={mode:blood?'Blood':'Rust',threaded,bloodBatches,bloodCached,bloodOrders,bloodReordered,inFlight,sampleWaitMs,stillCache,revision:still.bloodRevision,gpu:after.renderer.gpu,backend:after.renderer.backend,
+    presenting:after.renderer.presenting,present:after.renderer.present_mode,
+    paced:after.renderer.paced,limit:after.renderer.limit,vsync:after.renderer.vsync,
+    size:after.renderer.size,near:after.render_distance,far:after.lod.effective_distance,detail:after.lod.far_detail,
+    start:geometry(before),end:geometry(after),stationary,moving}
+  console.log('Benchmark',result.mode,result.size,result.start,result.end,'cache hits',bloodCached)
+  console.log('Average FPS / 1% lows, stationary, moving',...[stationary,moving].map(s=>[s.avg_fps.toFixed(2),s.low_1pct_fps.toFixed(2)]))
+  fs.writeFileSync(path.join(root,'benchmark.json'),JSON.stringify(result,null,2)+'\n')
+}
+
+// Run an actual integrated world across dimensions. High distance is a
+// surface/LOD setting; requiring every far tile to be resident would be wrong.
+async function distances() {
+  const who='VisualHost', folder=path.join(root,who)
+  const shader='VisualGoldenHour'
+  const bundled=path.join(path.dirname(exe),'shaderpacks',shader)
+  fs.cpSync(bundled,path.join(folder,'shaderpacks',shader),{recursive:true})
+  const client=await start(who,['--world','Explorer','--seed','128','--creative'])
+  const h=client.run, read=()=>h('status'), visual=()=>h('visual-status')
+  const world=async (id,point,angle,zoom,label=id)=>{
+    if (point) await h('chat /execute in minecraft:'+id+' run tp @s '+point)
+    const expectedHeight=point ? Number(point.split(' ')[1]) : null
+    const shown=await until(read,s=>s.dimension==='minecraft:'+id&&s.screen==='playing'&&
+      s.chunks>30&&(expectedHeight==null ? s.renderer.drawn_sections>0 :
+        Math.abs(s.player.position[1]-expectedHeight)<1),'arrived in '+id,50000)
+    await delay(350)
+    await h('look 0 '+angle)
+    await delay(800)
+    await client.shot('land-'+label)
+    const initial=await visual()
+    await h('key c down')
+    const factor=await h('visual-zoom '+zoom)
+    assert.equal(factor.factor,zoom)
+    await until(visual,s=>s.zoom.active&&s.zoom.factor===zoom,'optical zoom '+label,4000)
+    await delay(650)
+    const detail=label.startsWith('high')
+      ? await until(read,s=>s.renderer.drawn_sections>0,'End island from '+expectedHeight,8000)
+      : await read()
+    console.log('Zoom',label,detail.player.position[1],detail.renderer.drawn_sections,detail.lod.active_tiles)
+    await client.shot('zoom-'+label)
+    if (label==='high-orbit-128') {
+      // Frame the entire island with a margin, including the outer pillars.
+      // Capture the actual game image separately from the diagnostic HUD.
+      await h('visual-zoom 100000')
+      await h('key f1 tap')
+      await delay(500)
+      await client.shot('end-island')
+      await h('key f1 tap')
+    }
+    await h('key c up')
+    await until(visual,s=>!s.zoom.active,'zoom released '+label,2500)
+    await h('look 90 14')
+    await delay(350)
+    await h('look -135 21')
+    const later=await visual()
+    assert.equal(later.bloodBatches[2],0)
+    if(later.blood)assert.ok(later.bloodBatches[0]>initial.bloodBatches[0])
+    console.log(id,shown.chunks,shown.lod.distance,shown.lod.effective_distance,zoom,later.bloodBatches)
+  }
+  await h('time 6000')
+  await world('overworld',null,10,12)
+  const status=await until(read,s=>s.lod.active_tiles>0&&s.lod.resident_quads>0,'distant surfaces',45000)
+  assert.equal(status.lod.distance,1000000)
+  assert.ok(status.lod.effective_distance>0)
+  const check=await visual()
+  if (check.blood) assert.ok(check.bloodOrders>0&&check.bloodBatches[1]>0)
+  const log=fs.readFileSync(path.join(folder,'engine.log'),'utf8')
+  if (!process.argv.includes('--no-shader')) assert.match(log,/shader pack golden_hour 1\.0\.0:/i)
+  assert.doesNotMatch(log,/shader pack .*refused/i)
+  // Exercise the same +/- controls a player uses via Right Shift and V.
+  // The offscreen pointer receives compact coordinates, even in Studio.
+  // This fresh profile has its default, centered anchor.
+  await h('key rshift tap')
+  await until(visual,v=>v.visible&&v.dock.compact,'open range picker',4000)
+  await h('key v tap')
+  const studio=await until(visual,v=>v.visible&&!v.dock.compact,'open Studio',4000)
+  const {origin,scale}=studio.dock
+  const w=2*origin[0]+920*scale, height=2*origin[1]+550*scale
+  const k=Math.min(w/1450,height/818)
+  const clickRange=async (up,expected)=>{
+    const x=(w-802*k)*.5+(up ? 648 : 384)*k
+    const y=(height-692*k)*.5+569*k
+    await h('visual-pointer '+((x-origin[0])/scale)+' '+((y-origin[1])/scale)+' click')
+    const s=await until(read,p=>p.lod.distance===expected,'distance button '+expected,5000)
+    assert.equal(s.render_distance,status.render_distance,'far button changed the near radius')
+    assert.ok(s.lod.effective_distance===expected || s.lod.effective_distance===128)
+  }
+  await clickRange(false,100000)
+  await clickRange(false,10000)
+  await clickRange(true,100000)
+  await clickRange(true,1000000)
+  await clickRange(true,3750000)
+  await clickRange(true,3750000)
+  await delay(390)
+  await client.shot('menu-range')
+  await h('key v tap')
+  await h('key esc tap')
+  await until(read,s=>s.screen==='playing','close range picker',5000)
+  assert.match(fs.readFileSync(path.join(folder,'horizon-graphics.txt'),'utf8'),/^lodDistance:3750000\r?$/m)
+  console.log('Right Shift, Studio distance steps, maximum and persistence OK')
+  for (const range of [10000, 1000000, 3750000]) {
+    await h('lod-distance '+range)
+    const v=await until(read,s=>s.lod.distance===range,'distance '+range,7000)
+    assert.ok(v.lod.effective_distance===range||v.lod.effective_distance===128)
+    console.log('Far setting / effective',range,v.lod.effective_distance)
+  }
+  await assert.rejects(h('lod-distance 3750001'),/3750000/)
+  await h('lod-distance 0')
+  await until(read,s=>s.lod.distance===0,'disable LOD',8000)
+  await h('lod-distance 128')
+  await until(read,s=>s.lod.distance===128&&s.lod.active_tiles>0,'reenable LOD',45000)
+  await h('render-distance 8')
+  await until(read,s=>s.render_distance===8,'change render distance',10000)
+  await h('chat /gamemode spectator')
+  await world('the_nether','-20 76 25',10,8)
+  await world('the_end','0 260 0',85,4)
+  await world('the_end','0 135 0',80,3,'low')
+  await world('the_end','0 10000 0',90,64,'high')
+  await h('lod-distance 10000')
+  await world('the_end','0 10000 0',90,64,'high-far')
+  if (process.argv.includes('--extreme')) {
+    // The game accepts teleports up to Y=19,999,999 inclusive.
+    await h('lod-distance 1000000')
+    await world('the_end','0 19999999 0',90,131072,'high-orbit')
+    await h('lod-distance 128')
+    await world('the_end','0 19999999 0',90,131072,'high-orbit-128')
+  }
+  await h('lod-distance 128')
+  await world('overworld','-1024 148 -384',30,24,'return')
+  await h('chat /gamemode creative')
+  await h('key rshift tap')
+  await until(read,s=>s.screen==='visual','Visual menu after world change',6000)
+  await h('key esc tap')
+  await until(read,s=>s.screen==='playing','close overlay',6000)
+  assert.equal((await visual()).bloodBatches[2],0)
+  console.log('LOD changes, zoom, three dimensions and negative coordinates OK. Shader',process.argv.includes('--no-shader')?'off':shader)
+}
+
+// Verify the executable independently of the launcher. All test files and
+// logs stay under the fresh smoke-test root, away from installed runtimes.
+async function moduleCheck() {
+  const name=process.platform==='win32'?'visual_blood.dll':
+    process.platform==='darwin'?'libvisual_blood.dylib':'libvisual_blood.so'
+  const dir=path.join(root,'module-test')
+  fs.mkdirSync(dir)
+  const copy=path.join(dir,path.basename(exe)), library=path.join(dir,name)
+  fs.copyFileSync(exe,copy)
+  const check=async (label,blood,expected)=>{
+    const cwd=path.join(root,label)
+    fs.mkdirSync(cwd)
+    const env={...process.env,HORIZON_HOME:cwd,HORIZON_LAUNCHER_HOME:cwd,
+      VISUAL_LOOPBACK_ONLY:'1',HORIZON_NO_AUDIO:'1',HORIZON_LAUNCHER_NO_SELF_UPDATE:'1'}
+    for(const key of ['HORIZON_SESSION_FILE','HORIZON_COMMAND_SCRIPT','HORIZON_NET_REPORT','VISUAL_LOCAL_SKIN','VISUAL_BLOOD']) delete env[key]
+    if (blood) env.VISUAL_BLOOD='1'
+    const log=fs.openSync(path.join(cwd,'engine.log'),'w')
+    try {
+      const code=await new Promise((resolve,reject)=>{
+        const child=spawn(copy,['--resources',resources,'--name','VisualHost','--offscreen','--width','640',
+          '--height','360','--render-distance','4','--frames','4','--timeout-seconds','35'],
+          {cwd,env,timeout:60000,windowsHide:true,stdio:['ignore',log,log]})
+        child.once('error',reject)
+        child.once('exit',resolve)
+      })
+      assert.equal(code,expected,label)
+      console.log(label,code)
+    } finally { fs.closeSync(log) }
+  }
+  await check('missing-blood',true,76)
+  fs.writeFileSync(library,'incomplete test fixture')
+  await check('incomplete-blood',true,76)
+  await check('ordinary-rust',false,0)
+  fs.copyFileSync(path.join(path.dirname(exe),name),library)
+  await check('restored-blood',true,0)
+  console.log('Missing and damaged Blood module rejected. Rust and restored Blood started.')
+}
+
+// Check lightmap controls in an unlit room, independent of world seed/weather.
+async function nightSight(host) {
+  const h=host.run, state=()=>h('visual-status'), key=k=>h('key '+k+' tap')
+  const shot=async label=>{await delay(400);await host.shot(label)}
+  const prefs=path.join(host.cwd,'visual-tools.json')
+  if(process.argv.includes('--shader-sight')) {
+    const log=fs.readFileSync(path.join(host.cwd,'engine.log'),'utf8')
+    assert.match(log,/shader pack golden_hour 1\.0\.0:/i)
+    assert.doesNotMatch(log,/shader pack .*refused/i)
+  }
+  await h('chat /gamerule minecraft:send_command_feedback false')
+  await h('time 18000')
+  await h('chat /fill -8 146 -8 8 155 9 stone hollow')
+  await h('chat /fill -2 147 5 0 151 6 oak_planks')
+  await h('chat /fill 1 147 6 3 149 6 bricks')
+  await h('chat /tp @s 0.5 147 0.5')
+  await delay(500)
+  await h('look 0 3')
+  const first=await state()
+  assert.equal(first.nightSight,first.blood,'Blood starts with shadow lift on')
+  await key('rshift')
+  await until(state,s=>s.visible&&s.dock.compact,'compact night control',4000)
+  if (first.nightSight) await key('n')
+  assert.equal((await state()).nightSight,false)
+  await shot('sight-menu-off')
+  await key('escape')
+  await shot('sight-off')
+  await key('rshift')
+  await h('visual-pointer 460 35 click')
+  assert.equal((await state()).nightActive,true)
+  assert.equal(JSON.parse(fs.readFileSync(prefs,'utf8')).nightSight,true)
+  await shot('sight-menu-on')
+  await key('v')
+  await shot('sight-studio-on')
+  assert.equal((await state()).dock.compact,false)
+  await key('e')
+  await shot('sight-on')
+  for (const id of ['blindness','darkness']) {
+    await h('chat /effect give @s minecraft:'+id+' 20')
+    await until(state,s=>s.nightActive===false&&s.nightSight,'vision limited by '+id,5000)
+    await h('chat /effect clear @s')
+    await until(state,s=>s.nightActive,'vision restored after '+id,5000)
+  }
+  // Wait for the ordinary darkness transition before comparing pixels.
+  await delay(1450)
+  await key('rshift')
+  await key('v')
+  await key('n')
+  assert.equal((await state()).nightSight,false)
+  assert.equal(JSON.parse(fs.readFileSync(prefs,'utf8')).nightSight,false)
+  await key('escape')
+  await shot('sight-restored')
+  const light=['off','on','restored'].map(s=>measureFrame(path.join(host.cwd,'sight-'+s+'.png')).luma)
+  assert.ok(light[1]>light[0]+22, 'visible lightmap change in the dark room')
+  assert.ok(Math.abs(light[2]-light[0])<3, 'switching off restores the original light')
+  console.log('Night sight, both menus, blindness, darkness and persisted toggle OK',light)
+}
+
+// A real local server with a deliberately short range. We never raise its
+// radius. A visible landmark must disappear/reappear with the display range.
+async function serverSight(host) {
+  const h=host.run
+  await h('chat /gamerule minecraft:send_command_feedback false')
+  await h('time 6000')
+  await h('chat /fill 0 134 -16 7 165 15 red_concrete')
+  const {port}=await h('lan open 0 commands')
+  assert.ok(port>0)
+  const guest=await start('VisualVisitor',['--server','127.0.0.1:'+port])
+  const g=guest.run, state=()=>g('visual-status'), status=()=>g('status')
+  const go=async x=>{
+    await g('chat /tp @s '+x+' 148 0.5')
+    await until(status,s=>s.player&&Math.abs(s.player.position[0]-x)<1&&
+      s.chunks>12&&s.pending_chunks===0,'new local server viewpoint '+x,18000)
+    await g('look 90 0')
+    await delay(700)
+  }
+  await g('chat /gamemode spectator')
+  await g('render-distance 32')
+  await g('lod-distance 256')
+  await g('key f1 tap')
+  await go(36)
+  const near=await state()
+  console.log('Server limit / near / distant',near.serverDistance,near.near,near.far)
+  assert.ok(near.near<32 && near.near>=2 && near.far===256)
+  const shot=async label=>{
+    await guest.shot(label)
+    const result=measureFrame(path.join(guest.cwd,label+'.png'),[0.39,0.38,0.61,0.62])
+    const v=await state()
+    assert.equal(v.near,near.near)
+    assert.equal(v.serverDistance,near.serverDistance)
+    console.log(label,'red pixels / chunks / bytes',result.red,v.history,v.historyBytes)
+    return result.red
+  }
+  const close=await shot('server-near')
+  assert.ok(close>500,'red wall at the starting point')
+  await go(352)
+  await until(state,s=>s.history>0&&s.historyPending===0&&s.tiles?.[0]>0,'compressed terrain',16000)
+  await delay(550)
+  assert.equal((await status()).lod.source,'history')
+  // This landmark floats above the terrain. A one-column gap test can
+  // otherwise fill its entire interior down to ground level with dirt.
+  function checkOpening(label, box) {
+    const file=path.join(guest.cwd,label+'.png')
+    const under=measureFrame(file,box).luma
+    const sky=measureFrame(file,[0.22,box[1],0.26,box[3]]).luma
+    console.log(label,'light under bridge / open sky',under,sky)
+    assert.ok(sky>100 && Math.abs(under-sky)<sky*0.2,'open air remains below the raised wall')
+  }
+  const far=await shot('server-far')
+  checkOpening('server-far',[0.492,0.55,0.508,0.59])
+  assert.ok(far>80,'landmark remains once 22 chunks away')
+  await g('lod-distance 6')
+  await delay(650)
+  assert.ok(await shot('server-hidden')<far*0.1,'outside selected local range')
+  await g('lod-distance 256')
+  await delay(700)
+  assert.ok(await shot('server-again')>far*0.8,'reappears from history')
+  await g('key c down')
+  await g('visual-zoom 17.2')
+  await delay(1100)
+  assert.ok((await state()).zoom.active)
+  assert.ok(await shot('server-zoom')>far*2,'view magnifies actual server geography')
+  await g('key c up')
+  await g('key rshift tap')
+  await g('key v tap')
+  await delay(450)
+  await guest.shot('server-menu')
+  await g('key esc tap')
+  await go(36)
+  await h('chat /fill 0 134 -16 7 165 15 lime_concrete')
+  await delay(1100)
+  assert.ok(await shot('server-live')<close*0.1,'fresh blocks take precedence')
+  await go(352)
+  await until(state,s=>s.history>0&&s.historyPending===0,'updated server summary',16000)
+  await delay(750)
+  assert.ok(await shot('server-updated')<far*0.1,'old red geometry replaced')
+  assert.ok(measureFrame(path.join(guest.cwd,'server-updated.png'),[0.39,0.38,0.61,0.62]).green>80,
+    'updated green blocks retained')
+  if (process.argv.includes('--long-route')) {
+    // Bridge a run of disjoint 4-chunk server windows, farther than the
+    // old 1,024-entry FIFO could hold. Revisit no part of the origin.
+    for(let i=3;i<=15;i++) await go(176*i)
+    const travelled=await until(state,s=>s.history>1024&&s.historyPending===0,
+      'retain more than the old FIFO',18000)
+    assert.ok(travelled.historyBytes<128*1024*1024)
+    await g('key c down')
+    await g('visual-zoom 42')
+    await delay(1050)
+    await guest.shot('long-route')
+    checkOpening('long-route',[0.46,0.77,0.54,0.9])
+    const green=measureFrame(path.join(guest.cwd,'long-route.png'),[0.4,0.38,0.6,0.62]).green
+    console.log('Long route, 165 chunks / retained / bytes / green pixels',
+      travelled.history,travelled.historyBytes,green)
+    assert.ok(green>100,'first visited wall still visible at 165 chunks')
+    await g('key c up')
+  }
+  await g('disconnect')
+  await until(state,s=>s.history===0&&s.historyBytes===0,'server buffer released')
+  if (process.argv.includes('--server-transition')) {
+    // Do not hold two server worlds and a client open simultaneously.
+    host.socket.write('quit\n')
+    assert.equal(await Promise.race([host.end, delay(25000, 'timeout', {ref:false})]),0)
+    // A LAN host only serves its own dimension. Open another private test
+    // world already in the End, then reuse the same client and profile.
+    const other=await start('SecondHost',['--world','Second','--seed','128','--creative','--in-frame'])
+    const o=other.run
+    await o('chat /gamemode spectator')
+    await o('chat /execute in minecraft:the_end run tp @s 0 174 0')
+    await until(()=>o('status'),s=>s.dimension==='minecraft:the_end'&&s.player&&s.chunks>12&&
+      s.screen==='playing','End world ready on second host',45000)
+    const next=await o('lan open 0 commands')
+    assert.ok(next.port>0)
+    await g('connect 127.0.0.1:'+next.port)
+    await until(async()=>{
+      const s=await status()
+      return {world:s.dimension,chunks:s.chunks,player:!!s.player,screen:s.screen}
+    },s=>s.world==='minecraft:the_end'&&s.player&&s.chunks>12&&s.screen==='playing',
+      'same client joined another server in the End',30000)
+    const clean=await state()
+    assert.ok(clean.history<=32,'a new server cannot keep the old terrain')
+    assert.equal(clean.serverDistance,near.serverDistance)
+    console.log('New End host, starting history',clean.history)
+    await g('disconnect')
+    await until(state,s=>s.history===0&&s.historyBytes===0,'second session released')
+  }
+  console.log('Real local radius, compressed far geometry, zoom, updated terrain and disconnect OK')
+}
+
+// Check the intermediate zoom values seen from normal player height. The
+// previous orbit-only optimization skipped both. Use a fixed test seed.
+async function surfaceZoom() {
+  const who='VisualHost', folder=path.join(root,who)
+  const client=await start(who,['--world','Foothills','--seed','128','--creative'])
+  const h=client.run, status=()=>h('status'), visual=()=>h('visual-status')
+  await h('time 6000')
+  await h('chat /gamemode spectator')
+  await h('chat /tp @s -34 150 62')
+  await until(status,s=>s.player&&Math.abs(s.player.position[1]-150)<1&&
+    s.screen==='playing'&&s.pending_chunks===0&&s.chunks>480,'zoom start',50000)
+  await h('look 119 9')
+  const base=await until(status,s=>s.lod.target_tiles>0&&s.lod.sampled_target_tiles===s.lod.target_tiles,
+    'first terrain pass',70000)
+  for(const [yaw,pitch,factor] of [[119,9,17.2],[-84,4.8,24.8]]) {
+    await h('look '+yaw+' '+pitch)
+    await delay(320)
+    await client.shot('initial-'+factor)
+    await h('key c down')
+    await h('visual-zoom '+factor)
+    const result=await until(visual,v=>v.zoom.active&&Math.abs(v.zoom.factor-factor)<0.001&&
+      v.zoom.detail?.[1]===1,'target reached block resolution at '+factor,23000)
+    const after=await status()
+    assert.equal(after.render_distance,base.render_distance)
+    assert.equal(after.lod.effective_distance,base.lod.effective_distance)
+    assert.ok(after.lod.target_tiles<base.lod.target_tiles+3600,'bounded narrow refinement')
+    assert.ok(after.lod.target_tiles>base.lod.target_tiles,'additional detail was requested')
+    await delay(1350)
+    await client.shot('aimed-'+factor)
+    assert.notEqual(createHash('sha256').update(fs.readFileSync(path.join(folder,'initial-'+factor+'.png'))).digest('hex'),
+      createHash('sha256').update(fs.readFileSync(path.join(folder,'aimed-'+factor+'.png'))).digest('hex'))
+    await h('key c up')
+    await until(visual,s=>!s.zoom.active,'released zoom',2500)
+    console.log('Zoom / active target / tile count',factor,result.zoom.detail,after.lod.target_tiles)
+  }
+  assert.equal((await visual()).bloodBatches[2],0)
+  console.log('Surface zoom, detail and release OK')
+}
+
+// Compare identical cameras with the same-frame depth pass off / on / off.
+// Test both forward motion and sudden turns. Never reuse old depth as truth.
+async function depthVisibility() {
+  const name='VisualHost', folder=path.join(root,name)
+  const host=await start(name,['--world','Depth','--seed','128','--creative'])
+  const h=host.run, status=()=>h('status')
+  await h('chat /gamerule minecraft:send_command_feedback false')
+  await h('time 6000')
+  await h('chat /gamemode spectator')
+  await h('chat /tp @s -34 150 62')
+  await until(status,s=>s.screen==='playing'&&s.pending_chunks===0&&s.chunks>480,'ground ready',50000)
+  await h('look 119 9')
+  await h('key f1 tap')
+  let hidden=0
+  for (const [label,yaw,pitch,factor] of [['forward',119,9,1],['behind',-61,10,1],
+      ['focus',-84,4.8,24.8],['swing',119,9,17.2],['return',0,19,1]]) {
+    await h('look '+yaw+' '+pitch)
+    if(factor>1) {
+      await h('key c down')
+      await h('visual-zoom '+factor)
+      await until(()=>h('visual-status'),s=>s.zoom.active&&s.zoom.detail?.[1]===1,'fine tiles',30000)
+    } else await h('key c up')
+    await delay(350)
+    await until(status,s=>s.lod.target_tiles>0&&s.lod.sampled_target_tiles===s.lod.target_tiles,
+      'settled depth test world',100000)
+    await delay(720)
+    const capture=async (suffix,on)=>{
+      assert.equal((await h('section-cull '+(on?'on':'off'))).cull,on)
+      await delay(on?130:55)
+      const file=label+'-'+suffix
+      await host.shot(file)
+      return path.join(folder,file+'.png')
+    }
+    const before=await capture('before',false)
+    const tested=await capture('tested',true)
+    const counts=(await status()).renderer.culled_sections
+    hidden=Math.max(hidden,counts?.[0]?.[0]??0)
+    const after=await capture('after',false)
+    const stats=compareTerrain(before,tested,after)
+    console.log('Depth pass',label,stats,counts)
+    assert.ok(stats.stable>stats.total*0.65,'control view was not stable')
+    assert.ok(stats.changed<stats.stable*0.0015,'visible depth mismatch at '+label)
+    if(factor>1)await h('key c up')
+  }
+  assert.ok(hidden>0,'no geometry rejected in test')
+  console.log('Depth rejection and fresh visibility OK')
+}
+
+// An off-screen drop must come back into view with the current item,
+// including a model change in a slot that just used a cached block.
+async function groundItems(host) {
+  const h=host.run
+  const send=message=>h('chat /'+message)
+  await send('gamerule minecraft:send_command_feedback false')
+  await h('time 6000')
+  await send('fill -8 146 -8 8 146 9 smooth_stone')
+  await send('tp @s 0.5 147 0.5')
+  await h('key f1 tap')
+  await h('look 0 16')
+  await delay(600)
+  const capture=async (name,yaw)=>{
+    await h('look '+yaw+' 16')
+    await delay(240)
+    await host.shot('drop-'+name)
+    return measureFrame(path.join(host.cwd,'drop-'+name+'.png'),[0.40,0.445,0.60,0.7])
+  }
+  const empty=await capture('empty',0)
+  const add=async (color,n=64)=>send('summon minecraft:item 0.5 147.1 4.5 {Item:{id:"minecraft:'+color+'_concrete",count:'+n+'},PickupDelay:32767s}')
+  await add('red')
+  const red=await capture('red',0)
+  const away=await capture('back',180)
+  const back=await capture('return',0)
+  await send('kill @e[type=item]')
+  await add('lime',1)
+  await delay(350)
+  const green=await capture('green',0)
+  console.log('Visible stacks, turn and replacement', empty.red,red.red,away.red,back.red,green.green,green.red)
+  assert.ok(red.red-empty.red>80 && back.red-empty.red>80, 'visible thrown stack missing')
+  assert.ok(away.red<red.red/3,'old item stayed in view')
+  assert.ok(green.green-empty.green>55 && green.red<red.red/3,'old model retained')
+  console.log('Static ground items, camera turns and stack replacement OK')
+}
+
 async function exercise() {
+  if (process.argv.includes('--depth-visibility')) return depthVisibility()
+  if (process.argv.includes('--surface-zoom')) return surfaceZoom()
+  if (process.argv.includes('--module-check')) return moduleCheck()
+  if (process.argv.includes('--distances')) return distances()
+  if (process.argv.includes('--benchmark')) return benchmark()
+  if (process.argv.includes('--play-reload')) return playAndReload()
   const host=await start('VisualHost',['--test-terrain','--world','MenuTest','--seed','128','--creative','--in-frame'])
+  if (process.argv.includes('--ground-items')) return groundItems(host)
+  if (process.argv.includes('--sight')) return nightSight(host)
+  if (process.argv.includes('--server-sight')) return serverSight(host)
   if (process.argv.includes('--dock')) return dockTest(host)
   if (process.argv.includes('--showcase')) return showcase(host)
   if (process.argv.includes('--contacts')) return playerContacts(host)

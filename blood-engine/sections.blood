@@ -1,0 +1,69 @@
+// A section column intersects a convex frustum in a single vertical interval.
+// Cut away whole ranges instead of testing all six planes at every occupied Y.
+namespace visual
+
+priv fn gap(x: i32, origin: i32) -> i64 {
+    let n = x.to_i64() - origin.to_i64()
+    if n > 1 { n - 1 } else if n < -1 { -n - 1 } else { 0 }
+}
+
+priv fn within(x: i32, z: i32, from_x: i32, from_z: i32, radius: i64) -> bool {
+    let a = gap(x, from_x)
+    let b = gap(z, from_z)
+    a < radius && b < radius && a*a + b*b < radius*radius
+}
+
+priv fn crosses(px: f32, py: f32, pz: f32, pw: f32, y: i32, base: i32, eye_y: f64) -> bool {
+    let bottom = (base.to_f64() + y.to_f64()*16.0 - eye_y).to_f32()
+    let corner = if py >= 0.0 { bottom + 16.0 } else { bottom }
+    // A strict rejection matches the renderer even if a projection plane is degenerate.
+    !(px + py*corner + pz + pw < 0.0)
+}
+
+priv fn clip(eye: Eye, planes: [Plane], base: i32, c: Column, mut low: i32, mut high: i32) -> bool {
+    let x = (c.x.to_f64()*16.0 - eye.x).to_f32()
+    let z = (c.z.to_f64()*16.0 - eye.z).to_f32()
+    for p in planes {
+        let px = p.x * (if p.x >= 0.0 { x + 16.0 } else { x })
+        let pz = p.z * (if p.z >= 0.0 { z + 16.0 } else { z })
+        // Find the discrete boundary instead of rounding a divided plane equation.
+        // This keeps exact agreement when looking along an edge at very high zoom.
+        let up = p.y >= 0.0
+        let outer = if up { high } else { low }
+        if !crosses(px, p.y, pz, p.w, outer, base, eye.y) { return false }
+        let inner = if up { low } else { high }
+        if low == high || crosses(px, p.y, pz, p.w, inner, base, eye.y) { continue }
+        let a = low.to_i64()
+        let b = high.to_i64()
+        while a+1 < b {
+            let mid = a + (b-a)/2
+            if crosses(px, p.y, pz, p.w, mid.to_i32(), base, eye.y) == up {
+                b = mid
+            } else {
+                a = mid
+            }
+        }
+        if up { low = b.to_i32() } else { high = a.to_i32() }
+    }
+    true
+}
+
+// 'near' decides if the engine must also apply its current occlusion graph.
+// A column outside the near radius may fill a hole in a distant mesh.
+@export("visual_columns")
+pub fn columns(eye: Eye, planes: [Plane], base: i32, from_x: i32, from_z: i32,
+               radius: i32, keep_far: u32, input: [Column], mut out: [Span]) -> u64 {
+    if planes.len() != 6 || radius < 0 || input.len() > out.len() || input.len() > 4294967295 { return 0 }
+    let count: u64 = 0
+    for i in 0..input.len() {
+        let c = input[i]
+        let near = within(c.x, c.z, from_x, from_z, radius.to_i64())
+        if !near && keep_far == 0 { continue }
+        let low = c.low
+        let high = c.high
+        if low > high || !clip(eye, planes, base, c, mut low, mut high) { continue }
+        out[count] = Span { index: i.to_u32(), near: if near { 1 } else { 0 }, low, high }
+        count += 1
+    }
+    count + 1
+}

@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../shared/engines'
 import { BrowserWindow } from 'electron'
 import { getProfile } from './profiles'
 import { installMod, listInstalledContent } from './modrinth'
@@ -206,7 +207,7 @@ export async function installPaket(
 ): Promise<PaketStand> {
   const profil = getProfile(profileId)
   if (!profil) throw new VError('error.profileMissing')
-  if (profil.engine === 'horizon') throw new VError('engine.modsHint')
+  if (isNativeEngine(profil.engine)) throw new VError('engine.modsHint')
 
   // Schon vorhandene ueberspringen, damit ein zweiter Lauf schnell ist
   const da = new Set<string>()

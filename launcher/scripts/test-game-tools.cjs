@@ -13,7 +13,7 @@ function load(name, replacements={}) {
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}
   })
   const exports={}
-  new Function('exports','require',outputText)(exports,id=>id in replacements?replacements[id]:require(id))
+  new Function('exports','require',outputText)(exports,id=>id === '../shared/engines' ? load('shared/engines') : id in replacements?replacements[id]:require(id))
   return exports
 }
 const catalog = require('../src/shared/studio-catalog.json')
@@ -117,9 +117,9 @@ test('both overlays share all 54 controls, keyboard search and stable favourites
 })
 
 test('old settings keep their meaning and both games round-trip the new controls without adding a mod',t=>{
-  for(const kind of ['java','horizon']){
+  for(const kind of ['java','horizon','blood']){
     const {tools,p,profile,prefs,mods}=fixture(t)
-    const native=kind==='horizon'
+    const native=kind!=='java'
     if(native)Object.assign(p,{engine:kind,mcVersion:'26.3'})
     const file=native?path.join(profile,'horizon','visual-tools.json'):prefs
     write(file,{studioKill:3,studioTrail:4,miniMe:true,studioStars:524321,studioSize:2,other:{value:42}})
@@ -283,7 +283,9 @@ test('native studio edits preserve settings, migrate old graphics and bound dist
   assert.deepEqual(tools.gameTools(p.id).settings,next)
 })
 
-test('Rust direct join uses a private session pipe, not argv, env or files', async t=>{
+test('Rust and Blood select the right native renderer and use a private session pipe', async t=>{
+  let engine='horizon'
+  let exitStatus=0
   const root=dir(t)
   const name=process.platform==='win32'?'visual-client.exe':'visual-client'
   const bundled=path.join(root,'build/rust')
@@ -302,11 +304,11 @@ test('Rust direct join uses a private session pipe, not argv, env or files', asy
       calls.push(call)
       const p=new EventEmitter()
       p.stdin=Object.assign(new EventEmitter(),{end:data=>{call.input=JSON.parse(data)}})
-      queueMicrotask(()=>{p.emit('spawn');p.emit('close',0)})
+      queueMicrotask(()=>{p.emit('spawn');p.emit('close',exitStatus)})
       return p
     }},
     './paths':{DATA_DIR:root,MC_ROOT:root,instanceDir:()=>root},
-    './profiles':{getProfile:()=>({engine:'horizon',mcVersion:'26.3'}),touchLastPlayed(){}},
+    './profiles':{getProfile:()=>({engine,mcVersion:'26.3'}),touchLastPlayed(){}},
     './modrinth':{downloadFile:()=>assert.fail('download called')},
     './errors':load('main/errors'),
     '../shared/server-address':{serverAddress}
@@ -334,4 +336,110 @@ test('Rust direct join uses a private session pipe, not argv, env or files', asy
   await assert.rejects(run({server:'localhost',session:async()=>{throw Error('expired')}}),/sessionExpired/)
   assert.equal(started,2)
   assert.equal(calls.length,2)
+  assert.equal(opts.env.VISUAL_BLOOD,undefined)
+  const gameOptions=path.join(root,'horizon/options.txt')
+  assert.doesNotMatch(fs.readFileSync(gameOptions,'utf8'),/^(?:enableVsync|maxFps):/m)
+  engine='blood'
+  const platform=process.platform+'-'+process.arch
+  const moduleName=require('./blood-revision.cjs').libraries[platform]
+  if (!moduleName) return
+  const moduleBytes=Buffer.from('native visibility test')
+  const metadata={sha256:sha(bytes),blood:{platform,abi:3,sha256:sha(moduleBytes)}}
+  const join={server:'localhost',session:async()=>session}
+  assert.equal(api.bloodAvailable(),false)
+  await assert.rejects(run(join),/blood.unavailable/)
+  write(path.join(bundled,'build.json'),metadata)
+  await assert.rejects(run(join),/blood.unavailable/)
+  write(path.join(bundled,moduleName),'incomplete')
+  await assert.rejects(run(join),/checksum/)
+  assert.equal(calls.length,2)
+  write(path.join(bundled,moduleName),moduleBytes)
+  assert.equal(api.bloodAvailable(),true)
+  await run(join)
+  const actual=calls.at(-1)
+  assert.equal(actual.opts.env.VISUAL_BLOOD,'1')
+  assert.match(fs.readFileSync(gameOptions,'utf8'),/^maxFps:260$/m)
+  assert.match(fs.readFileSync(gameOptions,'utf8'),/^enableVsync:false$/m)
+  fs.writeFileSync(gameOptions,'maxFps:90\nenableVsync:true\ngamma:0.6\n')
+  await run({name:'Guest_1'})
+  assert.equal(fs.readFileSync(gameOptions,'utf8'),'maxFps:90\nenableVsync:true\ngamma:0.6\nlang:ru_ru\n')
+  assert.deepEqual(actual.input,session)
+  assert.ok(!JSON.stringify({args:actual.args,opts:actual.opts}).includes(session.access_token))
+  const library=path.join(path.dirname(actual.exe),moduleName)
+  assert.deepEqual(fs.readFileSync(library),moduleBytes)
+  exitStatus=76
+  await assert.rejects(run({name:'Guest_1'}),/blood.invalid/)
+  exitStatus=0
+  write(library,'changed')
+  await assert.rejects(run(join),/checksum/)
+  engine='horizon'
+  const inherited=process.env.VISUAL_BLOOD
+  try {
+    process.env.VISUAL_BLOOD='1'
+    await run({name:'Guest_1'})
+    assert.equal(calls.at(-1).opts.env.VISUAL_BLOOD,undefined)
+  } finally {
+    if (inherited===undefined) delete process.env.VISUAL_BLOOD
+    else process.env.VISUAL_BLOOD=inherited
+  }
+})
+
+test('native copies publish only complete worlds, stay separate and never copy accounts or mods', async t=>{
+  const root=dir(t)
+  const INSTANCES_DIR=path.join(root,'instances'), PROFILES_FILE=path.join(root,'profiles.json')
+  const paths={INSTANCES_DIR, PROFILES_FILE, instanceDir:id=>path.join(INSTANCES_DIR,id)}
+  const data={id:'rust',name:'Lake',group:'Survival',engine:'horizon',mcVersion:'26.3',mods:[],loader:'vanilla'}
+  write(PROFILES_FILE,[data,{id:'j',name:'Other',engine:'java',mcVersion:'26.3'}])
+  const profiles=load('main/profiles',{'./paths':paths})
+  const errors=load('main/errors')
+  const native=load('main/horizon',{
+    'electron':{app:{getAppPath:()=>root}},
+    './paths':paths,'./profiles':profiles,'./errors':errors,
+    './modrinth':{},'../shared/server-address':{serverAddress}
+  })
+  let available=true, full=false
+  const files={...fs,promises:{...fs.promises,async cp(file,...args){
+    if(full && path.basename(file)==='resourcepacks') throw Object.assign(new Error('disk full'),{code:'ENOSPC'})
+    return fs.promises.cp(file,...args)
+  }}}
+  const {copyNativeProfile:copy}=load('main/native-copy',{
+    fs:files,'./paths':paths,'./errors':errors,'./profiles':profiles,
+    './horizon':{...native,bloodAvailable:()=>available}
+  })
+  const folder=id=>path.join(INSTANCES_DIR,id,'horizon')
+  const portable=['saves/Island/level.dat','saves/Island/region/r.0.0.mca','options.txt','horizon-graphics.txt','visual-tools.json','resourcepacks/pack.zip','shaderpacks/pack.zip','.visual-clear-distance-v2']
+  const omit=['session.json','saves/Island/session.lock','horizon-mods/example.hmod','smoke.json','accounts.json']
+  for(const name of [...portable,...omit]) write(path.join(folder('rust'),name),Buffer.from('test '+name))
+  await assert.rejects(copy('j'),/engine.invalid/)
+  await assert.rejects(copy('unknown'),/engine.invalid/)
+  await native.withIdleNativeProfile('rust', async()=>assert.rejects(copy('rust'),/engine.busy/))
+  available=false
+  await assert.rejects(copy('rust'),/blood.unavailable/)
+  available=true
+  full=true
+  await assert.rejects(copy('rust'),/engine.copySpace/)
+  full=false
+  assert.deepEqual(fs.readdirSync(INSTANCES_DIR),['rust'])
+  assert.deepEqual(profiles.listProfiles().map(p=>p.id),['rust','j'])
+  const blood=await copy('rust')
+  assert.equal(blood.engine,'blood')
+  assert.equal(blood.name,'Lake · Blood')
+  assert.equal(blood.group,'Survival')
+  assert.deepEqual(blood.mods,[])
+  assert.equal(blood.autoVisuals,false)
+  for(const name of portable) assert.equal(fs.readFileSync(path.join(folder(blood.id),name),'utf8'),'test '+name)
+  for(const name of omit) assert.equal(fs.existsSync(path.join(folder(blood.id),name)),false)
+  const level=portable[0]
+  write(path.join(folder(blood.id),level),'updated')
+  assert.equal(fs.readFileSync(path.join(folder('rust'),level),'utf8'),'test '+level)
+  const second=await copy('rust')
+  assert.equal(second.name,'Lake · Blood (2)')
+  const again=await copy(blood.id)
+  assert.equal(again.engine,'horizon')
+  assert.equal(again.name,'Lake · Rust')
+  assert.equal(fs.readFileSync(path.join(folder(again.id),level),'utf8'),'updated')
+  fs.symlinkSync(path.join(folder('rust'),'resourcepacks'),path.join(folder('rust'),'saves','linked'),'junction')
+  await assert.rejects(copy('rust'),/engine.copyLink/)
+  assert.equal(profiles.listProfiles().length,5)
+  assert.equal(fs.readdirSync(INSTANCES_DIR).length,4)
 })

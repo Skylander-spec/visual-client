@@ -42,7 +42,7 @@ export type LocalSkin = CosmeticFile & { variant: SkinModel }
 export type Loader = 'forge' | 'fabric' | 'neoforge' | 'quilt' | 'vanilla'
 
 export interface Profile {
-  engine?: 'java' | 'horizon'
+  engine?: import('../../shared/engines').Engine
   id: string
   name: string
   mcVersion: string
@@ -105,6 +105,7 @@ declare global {
         save(id:string,input:import('../../shared/game-tools').GameTools): Promise<import('../../shared/game-tools').GameTools>
       }
       horizon: {
+        bloodAvailable(): Promise<boolean>
         setup(id: string, onStatus?: (key: string, vars?: Record<string, string | number>) => void): Promise<void>
         mods(id: string): Promise<string[]>
         importMod(id: string): Promise<string | null>
@@ -125,6 +126,7 @@ declare global {
         list(): Promise<Profile[]>
         save(p: Partial<Profile>): Promise<Profile>
         remove(id: string): Promise<void>
+        copyNative(id: string): Promise<Profile>
         duplicate(id: string): Promise<Profile | null>
         openFolder(id: string): Promise<void>
         openMods(id: string): Promise<string | void>

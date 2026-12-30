@@ -1,0 +1,119 @@
+// Select the next four terrain samples from unresolved nodes only.
+// Keep integer priorities and the engine's exact (x, z, level) tie-break.
+namespace visual
+
+@repr(C) @derive(Copy)
+pub struct Focus {
+    x: i32, z: i32
+    fx: i32, fz: i32
+    floor: i32
+    sin: f32, cos: f32
+}
+
+// flags: 1 = root, 2 = leaf, 4 = zoom focus, 8 = active parent's child,
+// 16 = already queued. Size is 16 << level, so it orders like level.
+@repr(C) @derive(Copy)
+pub struct Request { x: i32, z: i32, size: i32, flags: u32 }
+
+@derive(Copy)
+priv struct Rank { band: u32, cost: i64, index: u32 }
+
+priv fn axis_delta(n: i64, size: i64) -> i64 {
+    if n > 0 { n } else if n < -size { -n-size } else { 0 }
+}
+
+priv fn range_cost(x: i64, z: i64, size: i64) -> i64 {
+    let a = axis_delta(x, size)
+    let b = axis_delta(z, size)
+    if a > b { a } else { b }
+}
+
+// The same four-corner horizontal view cone as the native terrain planner.
+// Sine and cosine need to be evaluated once per batch, not once per tile.
+priv fn in_cone(f: Focus, dx: i64, dz: i64, size: i64) -> bool {
+    let front = false
+    let left = false
+    let right = false
+    for i in 0..4 {
+        let x = (if i % 2 == 0 { dx } else { dx+size }).to_f32()
+        let z = (if i < 2 { dz } else { dz+size }).to_f32()
+        let forward = -x*f.sin + z*f.cos
+        let side = x*f.cos + z*f.sin
+        front = front || forward > 0.0
+        left = left || forward*0.866 + side*0.5 > 0.0
+        right = right || forward*0.866 - side*0.5 > 0.0
+        if front && left && right { return true }
+    }
+    false
+}
+
+priv fn earlier(a: Rank, b: Rank, entries: [Request]) -> bool {
+    if a.band != b.band { return a.band < b.band }
+    if a.cost != b.cost { return a.cost < b.cost }
+    let x = entries[a.index.to_u64()]
+    let y = entries[b.index.to_u64()]
+    if x.x != y.x { return x.x < y.x }
+    if x.z != y.z { return x.z < y.z }
+    x.size < y.size
+}
+
+// out[0..4] = best direct requests, out[4] = optional broad refinement.
+// Return direct count + 1. No heap allocations or full sorting pass.
+@export("visual_requests")
+pub fn requests(focus: Focus, input: [Request], mut out: [u32]) -> u64 {
+    if input.len() > 4294967295 || out.len() < 5 { return 0 }
+    let empty = Rank { band: 5, cost: 0, index: 4294967295 }
+    let nearest = [empty, empty, empty, empty]
+    let fallback = empty
+    let count: u64 = 0
+    for i in 0..input.len() {
+        let v = input[i]
+        if (v.flags & 16) != 0 || (v.flags & 11) == 0 { continue }
+        if v.size <= 0 { return 0 }
+        let size = v.size.to_i64()
+        let x = v.x.to_i64()*size
+        let z = v.z.to_i64()*size
+        let dx = x - focus.x.to_i64()
+        let dz = z - focus.z.to_i64()
+        let distance = range_cost(dx, dz, size)
+        // First test the best rank this cell could attain, as if it were
+        // inside the view cone. Once four nearer visible leaves exist, most
+        // distant requests cannot qualify, even on a tie. Children of a
+        // fallback must still compete independently for the fifth slot.
+        let root = (v.flags & 1) != 0
+        let direct = (v.flags & 3) != 0
+        let refinement = (v.flags & 8) != 0
+        let cost: i64 = if direct && !root {
+            range_cost(x-focus.fx.to_i64(), z-focus.fz.to_i64(), size)*4 + distance
+        } else { 0 }
+        // Keep the magnified strip ahead of the much wider turn-ahead
+        // cone, including the ancestors that must refine before it can draw.
+        let zoom = (v.flags & 4) != 0
+        let best = Rank { band: if root { 0 } else if zoom { 1 } else { 2 }, cost, index: i.to_u32() }
+        let useful = direct && (count < 4 || earlier(best, nearest[3], input))
+        let base = focus.floor.to_i64()
+        let safe = if distance > base { distance } else { base }
+        let broad = Rank { band: if zoom { 1 } else { 2 }, cost: if refinement { safe*1024/size } else { 0 }, index: i.to_u32() }
+        let useful_broad = refinement && earlier(broad, fallback, input)
+        if !useful && !useful_broad { continue }
+        let guaranteed = root || zoom
+        let visible = !zoom && (useful_broad || !root) && in_cone(focus, dx, dz, size)
+        if useful_broad {
+            let refiner = if zoom || visible { broad } else { Rank { band: 4, ..broad } }
+            if zoom || visible || earlier(refiner, fallback, input) { fallback = refiner }
+        }
+        if !useful { continue }
+        let candidate = if guaranteed || visible { best } else { Rank { band: 3, ..best } }
+        if candidate.band == 3 && count == 4 && !earlier(candidate, nearest[3], input) { continue }
+        let j = if count == 4 { 3 } else { count }
+        while j > 0 && earlier(candidate, nearest[j-1], input) {
+            nearest[j] = nearest[j-1]
+            j -= 1
+        }
+        nearest[j] = candidate
+        if count < 4 { count += 1 }
+    }
+    for i in 0..count { out[i] = nearest[i].index }
+    out[4] = fallback.index
+    count + 1
+}

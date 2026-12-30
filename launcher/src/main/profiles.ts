@@ -1,3 +1,4 @@
+import { isNativeEngine, engineName, type Engine } from '../shared/engines'
 import fs from 'fs'
 import crypto from 'crypto'
 import path from 'path'
@@ -19,7 +20,7 @@ export type Loader = 'forge' | 'fabric' | 'neoforge' | 'quilt' | 'vanilla'
 export const HORIZON_PORTABLE_PATHS = ['saves', 'resourcepacks', 'shaderpacks', 'options.txt'] as const
 
 export interface Profile {
-  engine?: 'java' | 'horizon'
+  engine?: Engine
   id: string
   name: string
   mcVersion: string
@@ -63,6 +64,9 @@ export function getProfile(id: string): Profile | undefined {
 }
 
 export function saveProfile(profile: Partial<Profile> & { name: string; mcVersion: string }): Profile {
+  if (profile.engine !== undefined && profile.engine !== 'java' && !isNativeEngine(profile.engine)) {
+    throw new Error('Unsupported game engine')
+  }
   const profiles = readAll()
   let existing = profile.id ? profiles.find((p) => p.id === profile.id) : undefined
   if (existing) {
@@ -84,8 +88,8 @@ export function saveProfile(profile: Partial<Profile> & { name: string; mcVersio
   }
   // Ignore legacy auto-install flags even when an older profile is duplicated.
   existing.autoVisuals = false
-  if (existing.engine === 'horizon') {
-    if (existing.mcVersion !== '26.3') throw new Error('Visual Client Rust requires Minecraft 26.3.')
+  if (isNativeEngine(existing.engine)) {
+    if (existing.mcVersion !== '26.3') throw new Error('The native game requires Minecraft 26.3.')
     existing.loader = 'vanilla'
     existing.mods = []
   }
@@ -108,7 +112,7 @@ export function duplicateProfile(id: string): Profile | null {
     name: src.name + ' (Kopie)',
     lastPlayed: undefined
   } as never)
-  if (src.engine === 'horizon') {
+  if (isNativeEngine(src.engine)) {
     const from = path.join(instanceDir(id), 'horizon')
     const to = path.join(instanceDir(copy.id), 'horizon')
     fs.mkdirSync(to, { recursive: true })
@@ -136,4 +140,29 @@ export function updateMods(id: string, mods: InstalledMod[]): void {
     p.mods = mods
     writeAll(profiles)
   }
+}
+
+// Publish the completed copy in one step, preserving edits made while it ran.
+export function registerNativeCopy(source: Profile, id: string): Profile {
+  const all = readAll()
+  const current = all.find(p => p.id === source.id)
+  if (!current || !isNativeEngine(current.engine) || current.engine !== source.engine ||
+      current.mcVersion !== '26.3' || all.some(p => p.id === id)) throw new Error('Profile changed')
+  const engine = current.engine === 'horizon' ? 'blood' : 'horizon'
+  const base = current.name.replace(/ · (?:Blood|Rust)(?: \(\d+\))?$/, '') + ' · ' + engineName(engine)
+  let name = base
+  for (let i = 2; all.some(p => p.name === name); i++) name = base + ' (' + i + ')'
+  const copy: Profile = {
+    id, name, engine, mcVersion: '26.3', group: current.group, loader: 'vanilla',
+    ramGb: 4, autoVisuals: false, mods: [], createdAt: new Date().toISOString()
+  }
+  const temp = PROFILES_FILE + '.' + crypto.randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, JSON.stringify([...all, copy], null, 2), {flag: 'wx'})
+    fs.renameSync(temp, PROFILES_FILE)
+  } catch (error) {
+    fs.rmSync(temp, { force: true })
+    throw error
+  }
+  return copy
 }

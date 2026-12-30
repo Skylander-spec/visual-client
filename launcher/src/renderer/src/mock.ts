@@ -1,3 +1,4 @@
+import { isNativeEngine } from '../../shared/engines'
 import { existingOfflineAccount, offlineNameOf } from '../../shared/local-account'
 import { detectModel, expandLegacy } from '../../shared/skin-layout'
 import { clientDefaults } from '../../shared/client-preferences'
@@ -51,12 +52,12 @@ export function installMockApi(): void {
     gameTools: {
       get: async id => {
         const p = store.read().find(p => p.id === id)
-        const native = p?.engine === 'horizon'
+        const native = isNativeEngine(p?.engine)
         return {settings: normalizeTools(JSON.parse(localStorage.getItem(native ? 'mock-tools-'+id : 'mock-client-preferences') || '{}')),
           support: native ? 'native' : p?.loader === 'fabric' ? 'fabric' : p?.loader==='vanilla'?'vanilla':'unsupported',legacy:false}
       },
       save: async (id,input) => {
-        const key = store.read().find(p=>p.id === id)?.engine === 'horizon' ? 'mock-tools-'+id : 'mock-client-preferences'
+        const key = isNativeEngine(store.read().find(p=>p.id === id)?.engine) ? 'mock-tools-'+id : 'mock-client-preferences'
         localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)||'{}'), ...input}))
         return input
       },
@@ -66,6 +67,7 @@ export function installMockApi(): void {
     panorama: async () => { try { const r = await fetch('/__preview/panorama.json'); return r.ok ? await r.json() : null } catch { return null } },
     shaders: { listZips: async () => [], copyZip: async () => {} },
     horizon: {
+      bloodAvailable: async () => true,
       setup: async () => { throw new Error('Visual Rust requires the desktop launcher.') },
       mods: async () => [],
       catalog: async () => ({ entries: [], offline: true }),
@@ -129,6 +131,16 @@ export function installMockApi(): void {
         return created
       },
       remove: async (id) => store.write(store.read().filter((p) => p.id !== id)),
+      copyNative: async (id) => {
+        const all = store.read()
+        const src = all.find(p => p.id === id)
+        if (!src || !(src.engine === 'blood' || src.engine === 'horizon')) throw Error('engine.invalid')
+        const engine = src.engine === 'blood' ? 'horizon' as const : 'blood' as const
+        const copy = { ...src, id: Math.random().toString(36).slice(2, 10), engine, mods: [],
+          name: src.name + (engine === 'blood' ? ' · Blood' : ' · Rust') }
+        store.write([...all, copy])
+        return copy
+      },
       duplicate: async (id) => {
         const all = store.read()
         const src = all.find((p) => p.id === id)

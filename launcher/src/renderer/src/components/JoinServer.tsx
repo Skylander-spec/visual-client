@@ -9,7 +9,7 @@ import { scenes } from '../lib/appearance'
 export default function JoinServer({account, profile, onClose, onJoin, onPrepare, busy}: {
   account:Account; profile:Profile; onClose:()=>void; onJoin:(address:string)=>void; onPrepare:()=>void; busy:boolean
 }) {
-  const t = useT()
+  const t = useT(profile.engine)
   const key = 'visual.saved-servers.' + profile.id
   const [bookmarks,setBookmarks] = useState<string[]>(()=>{
     try {

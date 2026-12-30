@@ -253,7 +253,7 @@ fn draw_at(batch: &mut HudBatch, atlas: &HudAtlas, lang: &str, page: Page<'_>, t
     meter(&mut p, x, baseline + 30., max_w, t, progress);
     if !compact {
         key_hint(&mut p, lang, x, h - 60., t);
-        let version = format!("Rust   /   {}   /   Beta", horizon_core::VANILLA_VERSION);
+        let version = visual_blood::version_label(horizon_core::VANILLA_VERSION);
         p.right(&version, w - x, h - 60., 17., 0xfff5e1d3);
     }
     true

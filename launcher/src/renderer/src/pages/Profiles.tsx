@@ -1,3 +1,4 @@
+import { edition, engineName, isNativeEngine } from '../../../shared/engines'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Profile } from '../env'
@@ -17,8 +18,10 @@ type LibraryProps = {
   onChanged: () => Promise<void>; onEdit: (p: Profile) => void; onPlay: (p: Profile) => void; onMods: (id: string) => void
 }
 
-function Actions({ target, close, onEdit, onMods, onDelete, run, busy }: {
-  target: Target; close: () => void; onDelete: () => void; busy: boolean
+const copyTarget = (p: Profile) => engineName(p.engine === 'blood' ? 'horizon' : 'blood')
+
+function Actions({ target, close, onEdit, onMods, onDelete, onCopy, run, busy }: {
+  target: Target; close: () => void; onDelete: () => void; onCopy: () => void; busy: boolean
   run: (task: () => Promise<unknown>) => void
 } & Pick<LibraryProps, 'onEdit' | 'onMods'>) {
   const { p, anchor } = target
@@ -26,6 +29,14 @@ function Actions({ target, close, onEdit, onMods, onDelete, run, busy }: {
   const ref = useRef<HTMLDivElement>(null)
   const rect = anchor.getBoundingClientRect()
   const api = window.visual.profiles
+  const [available, setAvailable] = useState(false)
+  const native = isNativeEngine(p.engine) && p.mcVersion === '26.3'
+  useEffect(() => {
+    if (!native) return
+    let current = true
+    void window.visual.horizon.bloodAvailable().then(ok => { if (current) setAvailable(ok) }).catch(() => {})
+    return () => { current = false }
+  }, [native])
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
     function escape(e: KeyboardEvent) {
@@ -35,8 +46,10 @@ function Actions({ target, close, onEdit, onMods, onDelete, run, busy }: {
     window.addEventListener('resize', close)
     return () => { window.removeEventListener('keydown', escape); window.removeEventListener('resize', close) }
   }, [anchor, close])
-  const position = rect.bottom + 292 < window.innerHeight
-    ? { top: rect.bottom + 6 } : { bottom: window.innerHeight - rect.top + 6 }
+  const below = window.innerHeight - rect.bottom
+  const above = rect.top
+  const position = below >= 340 || below >= above
+    ? { top: rect.bottom + 6, maxHeight: below - 16 } : { bottom: window.innerHeight - rect.top + 6, maxHeight: above - 16 }
   return createPortal(<div className="menu-layer" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>
     <div ref={ref} className="popover actions-menu" style={{...position, left: Math.max(12, rect.right - 235)}}
       onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close() }}>
@@ -45,6 +58,10 @@ function Actions({ target, close, onEdit, onMods, onDelete, run, busy }: {
       <button onClick={() => run(() => api.openFolder(p.id))}><Icon name="folder"/>{t('profiles.openFolder')}</button>
       <button onClick={() => run(() => api.openMods(p.id))}><Icon name="folder"/>{t('engine.openMods')}</button>
       <button disabled={busy} onClick={() => run(() => api.duplicate(p.id))}><Icon name="duplicate"/>{t('profiles.duplicate')}</button>
+      {native && available && <button className="copy-native" disabled={busy} onClick={onCopy}>
+        <ProfileArt profile={{engine:p.engine === 'blood' ? 'horizon' : 'blood', loader:'vanilla'}}/>
+        {t('profiles.copyNative', {destination:copyTarget(p)})}
+      </button>}
       <button disabled={busy} onClick={() => run(() => api.exportZip(p.id))}><Icon name="download"/>{t('profiles.export')}</button>
       <hr/>
       <button className="danger" disabled={busy} onClick={onDelete}><Icon name="trash"/>{t('common.remove')}</button>
@@ -59,6 +76,8 @@ export default function Profiles({ profiles, activeId, favorites, busy, onFavori
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [sort, setSort] = useState<ProfileSort>('favorites')
   const [target, setTarget] = useState<Target | null>(null)
+  const [copy, setCopy] = useState<Profile | null>(null)
+  const [copying, setCopying] = useState(false)
   const [remove, setRemove] = useState<Profile | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -87,7 +106,7 @@ export default function Profiles({ profiles, activeId, favorites, busy, onFavori
         <Icon name="star" size={16}/>{t('ui.favorites')}
       </button>
       <select aria-label={t('ui.filter')} value={loader} onChange={e => setLoader(e.target.value as ProfileLoaderFilter)}>
-        <option value="all">{t('ui.filter')}</option><option value="java">Java</option><option value="horizon">Rust</option>
+        <option value="all">{t('ui.filter')}</option><option value="java">Java</option><option value="horizon">Rust</option><option value="blood">Blood</option>
         {LOADERS.map(l => <option key={l.id} value={l.id}>{l.label}</option>)}
       </select>
       <select aria-label={t('ui.sort')} value={sort} onChange={e => setSort(e.target.value as ProfileSort)}>
@@ -96,15 +115,15 @@ export default function Profiles({ profiles, activeId, favorites, busy, onFavori
       </select>
     </div>}
     {error && <p className="error" role="alert">{error}</p>}
-    {pending && <p className="muted" role="status">{t('common.loading')}</p>}
+    {pending && <p className="muted" role="status">{t(copying ? 'profiles.copying' : 'common.loading')}</p>}
     <div className="profile-library">
       {shown.map(p => {
         const favorite = favorites.includes(p.id)
-        const rust = p.engine === 'horizon'
-        const banner = rust ? scenes[1] : p.loader === 'vanilla' || p.loader === 'forge' ? scenes[2] : scenes[0]
+        const native = isNativeEngine(p.engine)
+        const banner = p.engine === 'blood' ? scenes[2] : native ? scenes[1] : p.loader === 'vanilla' || p.loader === 'forge' ? scenes[2] : scenes[0]
         return <article className={'profile-card' + (p.id === activeId ? ' selected' : '')} key={p.id}>
           <div className="profile-banner" style={{backgroundImage:'url(' + banner.image + ')'}}>
-            <span>{rust ? 'Rust · Beta' : 'Java'}</span>
+            <span>{edition(p.engine)}</span>
             <button className="pin icon-btn" aria-pressed={favorite} title={t(favorite ? 'ui.unpin' : 'ui.pin')} onClick={() => onFavorite(p.id)}>
               <Icon name="star" size={17}/>
             </button>
@@ -136,7 +155,20 @@ export default function Profiles({ profiles, activeId, favorites, busy, onFavori
       <button className="btn" onClick={profiles.length ? reset : onCreate}>{t(profiles.length ? 'common.reset' : 'ui.create')}</button>
     </div>}
     {target && <Actions target={target} close={() => setTarget(null)} busy={busy} onEdit={onEdit} onMods={onMods}
-      run={run} onDelete={() => { setRemove(target.p); setTarget(null) }}/>}
+      run={run} onCopy={() => { setCopy(target.p); setTarget(null) }} onDelete={() => { setRemove(target.p); setTarget(null) }}/>}
+    {copy && <Confirm title={t('profiles.copyNative', {destination:copyTarget(copy)})}
+      confirm={t('profiles.copyConfirm')} onClose={() => setCopy(null)} onConfirm={async () => {
+        setCopy(null)
+        setPending(true)
+        setCopying(true)
+        setError('')
+        try {
+          const created = await window.visual.profiles.copyNative(copy.id)
+          await onChanged()
+          onSelect(created)
+        } catch (e) { setError(errorText(e, t)) }
+        finally { setCopying(false); setPending(false) }
+      }}>{t('profiles.copyHint', {name:copy.name,destination:copyTarget(copy)})}</Confirm>}
     {remove && <Confirm danger title={t('ui.unlist')} confirm={t('common.remove')} onClose={() => setRemove(null)}
       onConfirm={() => {
         setRemove(null)

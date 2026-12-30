@@ -119,6 +119,8 @@
 .menu-layer { position: fixed; inset: 0; z-index: 32; -webkit-app-region: no-drag }
 .actions-menu { width: 235px; max-height: 285px; overflow: auto }
 .actions-menu button { display: flex; align-items: center; gap: 10px; border-radius: 9px; font-size: 13px; color: var(--text-dim); padding: 8px 10px; width: 100%; text-align: left }
+.actions-menu .copy-native .profile-art { width: 18px; height: 18px; flex: 0 0 18px }
+.actions-menu button.copy-native { color: var(--text) }
 .actions-menu button:hover:not(:disabled) { background: #ffffff12; color: white }
 .result-list, .world-list { margin: 10px -5px 0; padding: 4px; max-height: min(45vh, 500px); overflow: auto; overscroll-behavior: contain }
 .result-list button, .world-list > div { width: 100%; padding: 10px 12px; border-radius: 11px; display: flex; align-items: center; gap: 13px; text-align: left }
@@ -137,4 +139,23 @@
   .panel-page > .section-title:not(:first-child) { margin-top: 2px }
   .modal-body { padding-bottom: 15px }
   .settings .swatches { margin-bottom: 4px }
+}
+
+/* Three independent profile choices. Keep the action on the same baseline. */
+.profile-settings .engine-options { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px }
+.engine-tile[data-engine] { min-height: 302px; padding: 18px; background-position: center; line-height: 1.4 }
+.engine-tile[data-engine] > strong { display: flex; align-items: center; gap: 9px }
+.engine-tile[data-engine=blood]::before { background: linear-gradient(0deg,#180f1bf9 6%,#221123e8 51%,#94113838),linear-gradient(130deg,#d03b4f54,transparent) }
+.blood-art svg { width: 100%; height: 100%; filter: drop-shadow(0 3px 7px #c6165033) }
+.engine-tile[data-engine=blood] .beta,.rust-head[data-engine=blood] .beta { background: #e524521c; border-color: #fa749344; color: #ff9db2 }
+.engine-tile[data-engine=blood] b,.rust-head[data-engine=blood] b { color:#ffa1b5 }
+.engine-tile[data-engine=blood]:hover:not(:disabled) { border-color: #ff638b }
+.rust-head[data-engine=blood] { background: linear-gradient(110deg,#dc184a24,#ff5c6908); border-color:#ff628438 }
+.rust-head .blood-art { width: 52px; height: 52px }
+@media (max-width: 720px) {
+  .profile-settings .engine-options { grid-template-columns: 1fr }
+  .engine-tile[data-engine] { display:grid; grid-template-columns: 64px 1fr; min-height: 114px; padding: 14px; gap: 5px 14px }
+  .engine-tile[data-engine] > .profile-art { width: 56px; grid-row: 1 / 4; align-self: center }
+  .engine-tile[data-engine] > strong { font-size: 19px }
+  .engine-tile[data-engine] > span:not(.profile-art) { padding: 0 }
 }

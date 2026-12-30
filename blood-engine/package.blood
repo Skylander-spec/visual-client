@@ -1,0 +1,13 @@
+Package {
+    name: "visual"
+    version: "0.3.0"
+    ffi: Ffi {
+        symbols: [
+            "visual_blood_version",
+            "visual_columns",
+            "visual_tiles",
+            "visual_requests",
+            "visual_depth_order"
+        ]
+    }
+}

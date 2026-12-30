@@ -3,6 +3,12 @@
 Base: horizon-rust/horizon v0.2.97, commit a3acb5f0d2f59d2d5ff21a5aa000809ba1e35e2f.
 The MIT copyright notice is retained in UPSTREAM-LICENSE.txt.
 
+The final layer `visual-blood.patch` adds [Visual Blood](../docs/BLOOD.md).
+The regular Rust profile keeps the Rust path. Blood profiles select a checked
+native library compiled from `../blood-engine` at build time. The two profiles
+share the game executable, resource preparation and save format. The launcher
+keeps their instance directories separate.
+
 visual-client.patch introduces a separate Cargo feature `visual-client`: Visual
 window title, custom title screen layout and main-menu surfaces. It does not
 rename upstream crate APIs or alter gameplay/world formats.

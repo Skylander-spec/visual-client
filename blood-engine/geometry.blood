@@ -1,0 +1,79 @@
+// Camera-relative visibility for Visual Client. See ../rust-engine/UPSTREAM-LICENSE.txt.
+// The renderer supplies six single-precision clip planes. Subtract the double-precision
+// camera before conversion, including on the far islands and at world-border positions.
+namespace visual
+
+@export("visual_blood_version")
+pub fn version() -> u32 { 3 }
+
+@repr(C) @derive(Copy)
+pub struct Plane { x: f32, y: f32, z: f32, w: f32 }
+
+@repr(C) @derive(Copy)
+pub struct Eye { x: f64, y: f64, z: f64 }
+
+@repr(C) @derive(Copy)
+pub struct Column { x: i32, z: i32, low: i32, high: i32 }
+
+@repr(C) @derive(Copy)
+pub struct Span { index: u32, near: u32, low: i32, high: i32 }
+
+@repr(C) @derive(Copy)
+pub struct Tile {
+    x: i32, z: i32
+    x0: f32, y0: f32, z0: f32
+    x1: f32, y1: f32, z1: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct Draw {
+    depth: f64
+    index: u32
+    x: f32, y: f32, z: f32
+}
+
+// A contact with the clipping plane is visible, including a flat tile.
+// Keep the operation order of the renderer's dot product at the boundaries.
+priv fn inside(planes: [Plane], x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) -> bool {
+    for p in planes {
+        let x = if p.x >= 0.0 { x1 } else { x0 }
+        let y = if p.y >= 0.0 { y1 } else { y0 }
+        let z = if p.z >= 0.0 { z1 } else { z0 }
+        if p.x * x + p.y * y + p.z * z + p.w < 0.0 { return false }
+    }
+    true
+}
+
+priv fn nearest(low: f64, high: f64) -> f64 {
+    if low > 0.0 { low } else if high < 0.0 { high } else { 0.0 }
+}
+
+// One batch per frame. The caller owns both buffers. Result = count + 1,
+// reserving 0 for an incompatible call or a runtime trap. No per-tile allocations.
+@export("visual_tiles")
+pub fn tiles(eye: Eye, planes: [Plane], distance: f32, input: [Tile], mut out: [Draw]) -> u64 {
+    if planes.len() != 6 || distance < 0.0 || input.len() > out.len() || input.len() > 4294967295 { return 0 }
+    let limit = distance.to_f64() * distance.to_f64()
+    let count: u64 = 0
+    for i in 0..input.len() {
+        let t = input[i]
+        let x = t.x.to_f64() - eye.x
+        let z = t.z.to_f64() - eye.z
+        let x0 = x + t.x0.to_f64()
+        let x1 = x + t.x1.to_f64()
+        let z0 = z + t.z0.to_f64()
+        let z1 = z + t.z1.to_f64()
+        let dx = nearest(x0, x1)
+        let dz = nearest(z0, z1)
+        if dx*dx + dz*dz > limit { continue }
+        let y0 = t.y0.to_f64() - eye.y
+        let y1 = t.y1.to_f64() - eye.y
+        if !inside(planes, x0.to_f32(), y0.to_f32(), z0.to_f32(), x1.to_f32(), y1.to_f32(), z1.to_f32()) { continue }
+        let a = (x0 + x1) * 0.5
+        let b = (y0 + y1) * 0.5
+        let c = (z0 + z1) * 0.5
+        out[count] = Draw { depth: a*a + b*b + c*c, index: i.to_u32(), x: x.to_f32(), y: -eye.y.to_f32(), z: z.to_f32() }
+        count += 1
+    }
+    count + 1
+}

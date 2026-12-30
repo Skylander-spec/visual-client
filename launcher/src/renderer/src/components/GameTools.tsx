@@ -68,7 +68,7 @@ function StudioControls({s,page,change}:{s:Settings;page:number;change:(v:Partia
 }
 
 export default function GameTools({profile,onClose}:{profile:Profile;onClose:()=>void}) {
-  const t=useT()
+  const t=useT(profile.engine)
   const lang=useLang()
   const [panel,setPanel]=useState<ToolsPanel>()
   const [error,setError]=useState('')
