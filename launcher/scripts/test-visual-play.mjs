@@ -53,8 +53,17 @@ async function start(name,args) {
   else delete env.VISUAL_TEST_PRESENT
   const farDetail=process.argv.includes('--reduced')?'reduced':'full'
   const distance=process.argv.includes('--streaming')?256:0
-  fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?(process.argv.includes('--english')?'en_us':process.argv.includes('--russian')?'ru_ru':'de_de'):'ru_ru')+(measuring?'\nmaxFps:'+cap+'\nenableVsync:false\n':'\nmaxFps:60\n'))
-  fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),measuring?'lodDistance:'+distance+'\nfarDetail:'+farDetail+'\nfog:false\n':'lodDistance:64\nfarDetail:reduced\nfog:false\n')
+  if(process.argv.includes('--fps-quick')) {
+    // The restart reads the settings persisted by the first native process.
+    if(!fs.existsSync(path.join(cwd,'options.txt'))) {
+      const language=process.argv.includes('--russian')?'ru_ru':process.argv.includes('--english')?'en_us':'de_de'
+      fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+language+'\nmaxFps:240\nenableVsync:true\n')
+      fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),'lodDistance:64\nfarDetail:reduced\nfog:false\npresentMode:fifo\nbatteryMode:true\n')
+    }
+  } else {
+    fs.writeFileSync(path.join(cwd,'options.txt'),'lang:'+(name==='VisualHost'?(process.argv.includes('--english')?'en_us':process.argv.includes('--russian')?'ru_ru':'de_de'):'ru_ru')+(measuring?'\nmaxFps:'+cap+'\nenableVsync:false\n':'\nmaxFps:60\n'))
+    fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),measuring?'lodDistance:'+distance+'\nfarDetail:'+farDetail+'\nfog:false\n':'lodDistance:64\nfarDetail:reduced\nfog:false\n')
+  }
   if(exploring) fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),
     'lodDistance:1000000\nfarDetail:full\nfog:false\n'+(process.argv.includes('--no-shader')?'':'pickedShaderPack:VisualGoldenHour\n'))
   if(surface)fs.writeFileSync(path.join(cwd,'horizon-graphics.txt'),'lodDistance:256\nfarDetail:reduced\nfog:false\n')
@@ -1319,6 +1328,69 @@ async function groundItems(host) {
   console.log('Static ground items, camera turns and stack replacement OK')
 }
 
+// Real quick controls, including opening the same world twice and restoring
+// the previous frame limit. All settings are in the test instance.
+async function frameLimitTest(first) {
+  const open=async host=>{
+    const run=host.run, state=()=>run('visual-status')
+    const key=k=>run('key '+k+' tap')
+    await key('rshift')
+    await until(state,s=>s.visible&&s.dock.compact,'open FPS dock',4500)
+    return {key,state,run}
+  }
+  const {key,state,run}=await open(first)
+  const prior=await state()
+  const check=(s,max)=>{
+    assert.deepEqual([s.frameLimit,s.frameVsync,s.frameMode,s.frameBattery],
+      max?[260,false,'auto',false]:[240,true,'fifo',true])
+    assert.equal(s.nightSight,prior.nightSight)
+    assert.equal(s.near,prior.near)
+    assert.equal(s.far,prior.far)
+  }
+  check(prior,false)
+  await key('f')
+  await key('u')
+  check(await state(),false)
+  await key('escape')
+  await run('visual-pointer 365 35 right')
+  check(await state(),false)
+  await run('visual-pointer 365 35 click')
+  check(await state(),true)
+  await run('visual-pointer 270 35 move')
+  await delay(400)
+  await first.shot('fps-compact')
+  await key('v')
+  const studio=await state()
+  const {origin,scale}=studio.dock
+  const w=2*origin[0]+920*scale,h=2*origin[1]+550*scale
+  const k=Math.min(w/1450,h/818)
+  const x=((w-802*k)*.5+490*k-origin[0])/scale
+  const y=((h-692*k)*.5+30*k-origin[1])/scale
+  await run('visual-pointer '+x+' '+y+' click')
+  check(await state(),false)
+  await key('u')
+  check(await state(),true)
+  await run('visual-pointer 270 35 move')
+  await delay(400)
+  await first.shot('fps-studio')
+  await key('e')
+  assert.equal((await state()).visible,false)
+  const prefs=path.join(first.cwd,'visual-tools.json')
+  assert.equal(JSON.parse(fs.readFileSync(prefs)).previousFrameLimit.maxFps,240)
+  assert.match(fs.readFileSync(path.join(first.cwd,'options.txt'),'utf8'),/^maxFps:260$/m)
+  first.socket.write('quit\n')
+  assert.equal(await first.end,0)
+  const second=await start('VisualHost',['--test-terrain','--world','MenuTest','--in-frame'])
+  const next=await open(second)
+  check(await next.state(),true)
+  await next.key('u')
+  check(await next.state(),false)
+  assert.equal(JSON.parse(fs.readFileSync(prefs)).previousFrameLimit,undefined)
+  await next.key('escape')
+  assert.equal((await next.state()).visible,false)
+  console.log('Both FPS buttons, shortcut, search, restart, exact VSync, battery and cap restoration OK')
+}
+
 async function exercise() {
   if (process.argv.includes('--depth-visibility')) return depthVisibility()
   if (process.argv.includes('--surface-zoom')) return surfaceZoom()
@@ -1327,6 +1399,7 @@ async function exercise() {
   if (process.argv.includes('--benchmark')) return benchmark()
   if (process.argv.includes('--play-reload')) return playAndReload()
   const host=await start('VisualHost',['--test-terrain','--world','MenuTest','--seed','128','--creative','--in-frame'])
+  if (process.argv.includes('--fps-quick')) return frameLimitTest(host)
   if (process.argv.includes('--ground-items')) return groundItems(host)
   if (process.argv.includes('--sight')) return nightSight(host)
   if (process.argv.includes('--server-sight')) return serverSight(host)

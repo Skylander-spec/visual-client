@@ -25,6 +25,91 @@ index 42edaab57dfa76b4cb6a905c0271bca3173cccc0..da7a9842b7b93c77ed84883cc5b5ac1e
  miniz_oxide = "0.8"
  ab_glyph = "0.2.32"
  log = "0.4"
+diff --git a/crates/horizon-client/src/extras.rs b/crates/horizon-client/src/extras.rs
+index 9d6dc91f1a3a8494128b99f057bc90bb49ac666a..bdfdd888923d80dfba8d0c931ce5b3eba54378a7 100644
+--- a/crates/horizon-client/src/extras.rs
++++ b/crates/horizon-client/src/extras.rs
+@@ -321,6 +321,7 @@ fn visual_zoom_wheel_bounds_and_reversal() {
+ pub struct FpsCounter {
+     /// (end time in seconds, frame milliseconds), oldest first.
+     frames: VecDeque<(f64, f32)>,
++    samples: Vec<f32>,
+     shown: FpsReading,
+     computed_at: f64,
+ }
+@@ -336,6 +337,7 @@ impl Default for FpsCounter {
+     fn default() -> Self {
+         Self {
+             frames: VecDeque::new(),
++            samples: Vec::new(),
+             shown: FpsReading::default(),
+             computed_at: f64::NEG_INFINITY,
+         }
+@@ -357,20 +359,25 @@ impl FpsCounter {
+             self.shown = self.compute(now);
+         }
+     }
+-    fn compute(&self, now: f64) -> FpsReading {
+-        let fps = self.frames.iter().filter(|&&(t, _)| now - t < 1.0).count() as u32;
+-        let mut times: Vec<f32> = self.frames.iter().map(|f| f.1).collect();
+-        if times.is_empty() {
++    fn compute(&mut self, now: f64) -> FpsReading {
++        if self.frames.is_empty() {
+             return FpsReading::default();
+         }
+-        times.sort_by(|a, b| b.total_cmp(a));
++        // Only the slowest frame and the 99th percentile are displayed.
++        // Reuse storage and partition once instead of fully sorting five
++        // seconds of frame times on the render thread.
++        let fps = self.frames.partition_point(|&(t, _)| now - t >= 1.0);
++        let fps = (self.frames.len() - fps) as u32;
++        self.samples.clear();
++        self.samples.extend(self.frames.iter().map(|f| f.1));
++        let index = (self.samples.len() - 1) / 100;
++        let (slower, low, _) = self.samples.select_nth_unstable_by(index, |a, b| b.total_cmp(a));
++        let worst = slower.iter().copied().fold(*low, f32::max);
+         let to_fps = |ms: f32| (1000.0 / ms.max(0.001)).round() as u32;
+-        // The 1% low: the frame rate of the 99th percentile frame time.
+-        let low = times[(times.len() - 1) / 100];
+         FpsReading {
+             fps,
+-            min: to_fps(times[0]),
+-            low: to_fps(low),
++            min: to_fps(worst),
++            low: to_fps(*low),
+         }
+     }
+     pub fn reading(&self) -> FpsReading {
+@@ -658,6 +665,29 @@ mod tests {
+         assert_eq!(c.reading().low, 25);
+     }
+ 
++    #[test]
++    fn fast_fps_counter_matches_full_sort_at_boundaries_and_under_load() {
++        let mut c = FpsCounter::default();
++        assert_eq!(c.compute(0.), FpsReading::default());
++        for i in 0..16501 {
++            let t = f64::from(i) / 2000.;
++            let ms = if i % 117 == 0 { 14. } else { (i * 43 % 229 + 1) as f32 * 0.006 };
++            c.record(t, ms);
++            if ![0, 1, 98, 99, 100, 198, 199, 200, 2000, 9999, 10000, 16499, 16500].contains(&i) {
++                continue;
++            }
++            let mut sorted: Vec<_> = c.frames.iter().map(|f| f.1).collect();
++            sorted.sort_by(|a, b| b.total_cmp(a));
++            let reading = c.compute(t);
++            assert_eq!(reading.fps as usize, c.frames.iter().filter(|f| t - f.0 < 1.).count());
++            assert_eq!(reading.min, (1000.0 / sorted[0]).round() as u32);
++            assert_eq!(reading.low, (1000.0 / sorted[(sorted.len() - 1) / 100]).round() as u32);
++        }
++        let capacity = c.samples.capacity();
++        c.compute(8.25);
++        assert_eq!(capacity, c.samples.capacity());
++    }
++
+     #[test]
+     fn old_frames_leave_the_window() {
+         let mut c = FpsCounter::default();
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
 index fa4d0d4cf39505ab1f1f818f49a00e8b40ab4ca9..9c01c01ba91c38bb374ca1457d0be2fd497525af 100644
 --- a/crates/horizon-client/src/game.rs
@@ -227,21 +312,23 @@ index fa4d0d4cf39505ab1f1f818f49a00e8b40ab4ca9..9c01c01ba91c38bb374ca1457d0be2fd
          boss_darken: 0.0,
          menu_blur: None,
 diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
-index c837531b789381a5e273b62779b8aa9e6ab80a10..976fa5fb43c3ddbc04bf64a8dddd5571c92e40a1 100644
+index c837531b789381a5e273b62779b8aa9e6ab80a10..360b4828d7aff8966c4029888c8aa94d81dadc0c 100644
 --- a/crates/horizon-client/src/game/control.rs
 +++ b/crates/horizon-client/src/game/control.rs
-@@ -554,6 +554,10 @@ impl Game<'_> {
+@@ -554,6 +554,12 @@ impl Game<'_> {
                  "pins":self.visual_menu.nav.count(), "boundary":self.visual_menu.nav.bounds().is_some(), "gain":self.visual_gain(),
                  "marker":self.visual_menu.studio.marker_visible(), "visible":self.visual_open(),
                  "hud": self.visual_menu.flags, "near": self.streaming.radius,
 +                "nightSight": self.visual_menu.night_sight,
++                "frameLimit": self.settings.max_fps, "frameVsync": self.settings.vsync,
++                "frameMode": self.settings.horizon.present_mode.name(), "frameBattery": self.settings.horizon.battery,
 +                "nightActive": self.visual_night_active(),
 +                "zoom": { "active": self.visual_zoom_active(), "factor": self.visual_zoom_factor,
 +                    "detail": self.lod.as_ref().and_then(|l| l.sight_stats()) },
                  "nearby": self.visual_menu.near.len(),
                  "nearHeads": self.visual_menu.near.bound_heads(&self.gui.atlas),
                  "motionRevision": option_env!("VISUAL_MOTION_REVISION"),
-@@ -567,6 +571,9 @@ impl Game<'_> {
+@@ -567,6 +573,9 @@ impl Game<'_> {
                  "bloodReordered": visual_blood::reordered(),
                  "target": self.settings.render_distance, "far": self.lod_distance(),
                  "history": self.lod.as_ref().map_or(0, |lod| lod.history_count()),
@@ -251,7 +338,7 @@ index c837531b789381a5e273b62779b8aa9e6ab80a10..976fa5fb43c3ddbc04bf64a8dddd5571
                  "tiles": self.lod.as_ref().map(|lod| lod.stats())
              }))),
              "visual-zoom" if cfg!(feature = "visual-client") => {
-@@ -1070,6 +1077,10 @@ impl Game<'_> {
+@@ -1070,6 +1079,10 @@ impl Game<'_> {
                  "backend": format!("{:?}", r.info.backend),
                  "size": [r.config.width, r.config.height],
                  "present_mode": format!("{:?}", r.config.present_mode),
@@ -262,7 +349,7 @@ index c837531b789381a5e273b62779b8aa9e6ab80a10..976fa5fb43c3ddbc04bf64a8dddd5571
                  "drawn_sections": r.drawn_sections,
                  "section_draws": r.section_draws,
                  "section_draw_calls": r.section_draw_calls,
-@@ -1093,7 +1104,7 @@ impl Game<'_> {
+@@ -1093,7 +1106,7 @@ impl Game<'_> {
              "distance": self.settings.horizon.lod_distance,
              "effective_distance": self.lod_distance(),
              "terrain_distance": self.terrain_distance(),
@@ -272,15 +359,116 @@ index c837531b789381a5e273b62779b8aa9e6ab80a10..976fa5fb43c3ddbc04bf64a8dddd5571
              "active_tiles": self.lod.as_ref().map_or(0, |lod| lod.stats().0),
              "cached_tiles": self.lod.as_ref().map_or(0, |lod| lod.stats().1),
 diff --git a/crates/horizon-client/src/game/dock.rs b/crates/horizon-client/src/game/dock.rs
-index 281d85853926ebb440e4efbed1591cb8e94f1818..a8e175b96fd65321b106ff53c6a3e0bbd3445200 100644
+index 281d85853926ebb440e4efbed1591cb8e94f1818..622cada0bf3d8ce096df64af6a2df2f15d95b4f4 100644
 --- a/crates/horizon-client/src/game/dock.rs
 +++ b/crates/horizon-client/src/game/dock.rs
-@@ -87,6 +87,32 @@ pub(super) struct Dock {
+@@ -3,6 +3,7 @@
+ use super::super::studio::{self, Module, PAGES};
+ use super::{Game, Layout, PRESETS, VisualMenu, motion};
+ use horizon_client::{
++    graphics::PresentMode,
+     hud::HudBatch,
+     studio_art::{Canvas, PAPER, width},
+     visual_look,
+@@ -65,6 +66,7 @@ impl Frame {
+ #[derive(Default)]
+ pub(super) struct Dock {
+     pub(super) large: bool,
++    pub(super) last_limit: Option<FrameLimit>,
+     anchor: Option<(f32, f32)>,
+     size: usize,
+     drag: Option<Drag>,
+@@ -87,6 +89,117 @@ pub(super) struct Dock {
  fn inside((x, y): (f32, f32), l: f32, t: f32, w: f32, h: f32) -> bool {
      x >= l && x < l + w && y >= t && y < t + h
  }
++// Remember the exact display choices behind the quick switch. Keep render
++// distance, simulation, shaders and the resolution scale independent.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub(super) struct FrameLimit {
++    cap: u32,
++    vsync: bool,
++    mode: PresentMode,
++    battery: bool,
++}
++impl FrameLimit {
++    fn current(s: &horizon_client::settings::Settings) -> Self {
++        Self {
++            cap: s.max_fps, vsync: s.vsync,
++            mode: s.horizon.present_mode, battery: s.horizon.battery,
++        }
++    }
++    fn unlimited(self) -> bool {
++        self.cap >= 260 && !self.vsync && !self.battery && self.mode != PresentMode::Fifo
++    }
++    fn read(value: &Value) -> Option<Self> {
++        let cap = u32::try_from(value["maxFps"].as_u64()?).ok()?;
++        if !(10..=260).contains(&cap) || cap % 10 != 0 {
++            return None;
++        }
++        let mode = PresentMode::ALL.into_iter()
++            .find(|m| Some(m.name()) == value["presentMode"].as_str())?;
++        let limit = Self {
++            cap, mode, vsync: value["vsync"].as_bool()?,
++            battery: value["battery"].as_bool()?,
++        };
++        (!limit.unlimited()).then_some(limit)
++    }
++    fn toggled(self, last: &mut Option<Self>) -> Self {
++        if self.unlimited() {
++            return last.take().unwrap_or(Self { cap: 240, ..self });
++        }
++        *last = Some(self);
++        Self {
++            cap: 260, vsync: false, battery: false,
++            mode: if self.mode == PresentMode::Fifo { PresentMode::Auto } else { self.mode },
++        }
++    }
++    fn label(self) -> String {
++        if self.battery {
++            format!("{} FPS", self.cap.min(60))
++        } else if self.vsync || self.mode == PresentMode::Fifo {
++            "VSync".into()
++        } else if self.unlimited() {
++            "FPS MAX".into()
++        } else {
++            format!("{} FPS", self.cap)
++        }
++    }
++}
++fn fps_rect(large: bool) -> (f32, f32, f32, f32) {
++    if large { (429., 14., 125., 33.) } else { (314., 15., 104., 40.) }
++}
++fn hit_fps(point: (f32, f32), large: bool) -> bool {
++    let (x, y, w, h) = fps_rect(large);
++    inside(point, x, y, w, h)
++}
++pub(super) fn fps_button(
++    b: &mut Canvas<'_>, s: &horizon_client::settings::Settings,
++    large: bool, mouse: (f32, f32), last: Option<FrameLimit>,
++) {
++    let (x, y, w, h) = fps_rect(large);
++    let mid = y + h * 0.5;
++    let hot = hit_fps(mouse, large);
++    let current = FrameLimit::current(s);
++    let lang = studio::language(&s.language);
++    let active = current.unlimited();
++    let ink = if active { 0xff81e6c6 } else { PAPER };
++    let bg = if hot { 0xff403945 } else if active { 0xff19312e } else { 0xff292527 };
++    b.round(x, y, w, h, 10., bg);
++    let label = if hot && active {
++        last.map_or_else(|| "240 FPS".to_owned(), FrameLimit::label)
++    } else if hot {
++        ["Freigeben", "Uncap", "Без лимита"][lang].into()
++    } else {
++        current.label()
++    };
++    fit(b, &label, x + 10., mid, 16., w - 42., ink);
++    b.round(x + w - 27., mid - 10., 20., 20., 5., 0x18ffffff);
++    b.center("U", x + w - 17., mid, 14., if hot { PAPER } else { ink });
++}
 +fn night_rect(large: bool) -> (f32, f32, f32, f32) {
-+    if large { (567., 14., 220., 33.) } else { (384., 15., 212., 40.) }
++    if large { (567., 14., 220., 33.) } else { (426., 15., 170., 40.) }
 +}
 +fn hit_night(point: (f32, f32), large: bool) -> bool {
 +    let (x, y, w, h) = night_rect(large);
@@ -300,50 +488,98 @@ index 281d85853926ebb440e4efbed1591cb8e94f1818..a8e175b96fd65321b106ff53c6a3e0bb
 +    b.disc(x + 21.5, mid - 3., 7., bg);
 +    b.disc(x + 23., mid - 4.5, 1.7, tint);
 +    let label = ["Nachtsicht", "Night vision", "Ночное зрение"][lang];
-+    fit(b, label, x + 34., mid, 16., w - 105., PAPER);
-+    b.center("N", x + w - 58., mid, 14., if hot { PAPER } else { DIM });
++    fit(b, label, x + 31., mid, 16., w - 91., PAPER);
++    b.center("N", x + w - 50., mid, 14., if hot { PAPER } else { DIM });
 +    b.round(x + w - 40., mid - 8., 30., 16., 8., if on { tint } else { 0xff58525a });
 +    b.disc(x + w - if on { 18. } else { 32. }, mid, 6., if on { 0xff262121 } else { PAPER });
 +}
  fn ease(t: f32) -> f32 {
      1. - (1. - t.clamp(0., 1.)).powi(3)
  }
-@@ -386,8 +412,18 @@ impl Game<'_> {
+@@ -104,6 +217,7 @@ fn value(m: &VisualMenu, s: &Module) -> i32 {
+ impl Dock {
+     pub(super) fn load(v: &Value) -> Self {
+         Self {
++            last_limit: FrameLimit::read(&v["previousFrameLimit"]),
+             star: v["studioStars"].as_u64().unwrap_or(0) as u32,
+             size: v["studioSize"].as_u64().unwrap_or(0).min(2) as usize,
+             ..Default::default()
+@@ -112,6 +226,14 @@ impl Dock {
+     pub(super) fn store(&self, v: &mut Value) {
+         v["studioStars"] = json!(self.star);
+         v["studioSize"] = json!(self.size);
++        if let Some(frame) = self.last_limit {
++            v["previousFrameLimit"] = json!({
++                "maxFps":frame.cap,"vsync":frame.vsync,
++                "presentMode":frame.mode.name(),"battery":frame.battery
++            });
++        } else if let Some(fields) = v.as_object_mut() {
++            fields.remove("previousFrameLimit");
++        }
+     }
+     pub(super) fn open(&mut self, page: usize) {
+         self.large = false;
+@@ -386,8 +508,34 @@ impl Game<'_> {
          m.focus = 0;
          m.keyboard = false;
      }
++    fn toggle_frame_limit(&mut self) {
++        let current = FrameLimit::current(&self.settings);
++        let target = current.toggled(&mut self.visual_menu.dock.last_limit);
++        let s = &mut self.settings;
++        s.max_fps = target.cap;
++        s.vsync = target.vsync;
++        s.horizon.present_mode = target.mode;
++        s.horizon.battery = target.battery;
++        if (target.vsync, target.mode) != (current.vsync, current.mode)
++            && let Some(renderer) = self.renderer.as_mut()
++        {
++            renderer.set_present_mode(target.vsync, target.mode);
++        }
++        s.save(&Self::options_path());
++        self.visual_menu.save();
++    }
 +    fn toggle_night_sight(&mut self) {
 +        self.visual_menu.night_sight = !self.visual_menu.night_sight;
 +        self.visual_menu.save();
 +    }
      pub(super) fn dock_key(&mut self, key: KeyCode) -> bool {
          use KeyCode::*;
-+        if key == KeyN && !self.visual_typing() && self.visual_menu.dock.drag.is_none()
++        if matches!(key, KeyN | KeyU) && !self.visual_typing() && self.visual_menu.dock.drag.is_none()
 +            && self.visual_menu.drag.is_none()
 +        {
-+            self.toggle_night_sight();
++            if key == KeyU { self.toggle_frame_limit(); } else { self.toggle_night_sight(); }
 +            return true;
 +        }
          if key == KeyV {
              self.dock_studio();
              return true;
-@@ -465,6 +501,10 @@ impl Game<'_> {
+@@ -465,6 +613,15 @@ impl Game<'_> {
          let size = self.gui_size();
          if self.visual_menu.dock.large {
              let l = Layout::new(size);
-+            if hit_night((l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k), true) {
++            let point = (l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k);
++            if hit_fps(point, true) {
++                if !right { self.toggle_frame_limit(); }
++                return true;
++            }
++            if hit_night(point, true) {
 +                if !right { self.toggle_night_sight(); }
 +                return true;
 +            }
              if !right
                  && inside(
                      (l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k),
-@@ -485,7 +525,11 @@ impl Game<'_> {
+@@ -485,7 +642,15 @@ impl Game<'_> {
          let frame = d.frame(size);
          let (x, y) = frame.local(self.cursor);
          let hit = |l, t, w, h| inside((x, y), l, t, w, h);
 -        d.typing = hit(478., 15., 312., 40.);
 +        d.typing = hit(607., 15., 183., 40.);
++        if hit_fps((x, y), false) {
++            if !right { self.toggle_frame_limit(); }
++            return true;
++        }
 +        if hit_night((x, y), false) {
 +            if !right { self.toggle_night_sight(); }
 +            return true;
@@ -351,7 +587,7 @@ index 281d85853926ebb440e4efbed1591cb8e94f1818..a8e175b96fd65321b106ff53c6a3e0bb
          if d.typing {
              if right || x >= 752. && !d.query.is_empty() {
                  d.query.clear();
-@@ -502,7 +546,7 @@ impl Game<'_> {
+@@ -502,7 +667,7 @@ impl Game<'_> {
              self.visual_menu.save();
              return true;
          }
@@ -360,17 +596,21 @@ index 281d85853926ebb440e4efbed1591cb8e94f1818..a8e175b96fd65321b106ff53c6a3e0bb
              if right {
                  d.anchor = None;
              } else {
-@@ -789,29 +833,30 @@ impl Game<'_> {
+@@ -789,29 +954,32 @@ impl Game<'_> {
          } else {
              tr("Treffer", "Results", "Результаты")
          };
 -        b.text(title, 205. + (1. - u) * 8., 35., 22., PAPER);
 -        let n = 205. + width(title, 22.) + 16.;
-+        fit(&mut b, title, 205. + (1. - u) * 8., 35., 22., 117., PAPER);
-+        let n = 205. + width(title, 22.).min(117.) + 16.;
+-        b.round(n, 23., 37., 24., 8., 0x0fffffff);
+-        b.center(&d.visible.len().to_string(), n + 18.5, 35., 15., DIM);
++        let title_x = 197. + (1. - u) * 5.;
++        fit(&mut b, title, title_x, 35., 20., 69., PAPER);
++        let n = title_x + width(title, 20.).min(69.) + 6.;
++        b.round(n, 23., 29., 24., 8., 0x0fffffff);
++        b.center(&d.visible.len().to_string(), n + 14.5, 35., 14., DIM);
++        fps_button(&mut b, &self.settings, false, mouse, d.last_limit);
 +        night_button(&mut b, m.night_sight, lang, false, LIGHT, mouse);
-         b.round(n, 23., 37., 24., 8., 0x0fffffff);
-         b.center(&d.visible.len().to_string(), n + 18.5, 35., 15., DIM);
          b.round(
 -            478.,
 +            607.,
@@ -401,6 +641,39 @@ index 281d85853926ebb440e4efbed1591cb8e94f1818..a8e175b96fd65321b106ff53c6a3e0bb
              }
              if !q.is_empty() {
                  b.icon(13, 759., 26., 18., DIM);
+@@ -1187,6 +1355,32 @@ mod tests {
+             }
+         }
+     }
++    #[test]
++    fn visual_frame_limits_restore_after_restart_for_each_present_mode() {
++        for cap in [10, 60, 120, 200, 240, 260] {
++            for mode in PresentMode::ALL {
++                for vsync in [false, true] {
++                    for battery in [false, true] {
++                        let original = FrameLimit { cap, vsync, mode, battery };
++                        let mut dock = Dock::default();
++                        let next = original.toggled(&mut dock.last_limit);
++                        assert_ne!(original.unlimited(), next.unlimited());
++                        let mut value = json!({});
++                        dock.store(&mut value);
++                        let mut restored = Dock::load(&value);
++                        assert_eq!(original, next.toggled(&mut restored.last_limit));
++                    }
++                }
++            }
++        }
++        assert!(FrameLimit::read(&json!({"maxFps": 0})).is_none());
++        for large in [false, true] {
++            let (x, y, w, h) = fps_rect(large);
++            assert!(hit_fps((x + w / 2., y + h / 2.), large));
++            assert!(!hit_night((x + w, y + h / 2.), large));
++        }
++    }
++
+     #[test]
+     fn visual_dock_search_favourites_and_persistence() {
+         let mut d = Dock::default();
 diff --git a/crates/horizon-client/src/game/item_draw.rs b/crates/horizon-client/src/game/item_draw.rs
 index 354e837b15c4776e6033a47e92894d3e8c9b2f9a..88bc92ac67be40572af16295c529ae97b55d0d71 100644
 --- a/crates/horizon-client/src/game/item_draw.rs
@@ -689,7 +962,7 @@ index 90ca9cbbf730fc4253461107675db19ae3620ba2..c3bbbc85d8e686d523dcf3a1ceb4776d
      /// (`GameRenderer.nightVisionScale`), or conduit power's water vision.
      pub(super) fn night_vision_intensity(&self, partial: f32) -> f32 {
 diff --git a/crates/horizon-client/src/game/visual.rs b/crates/horizon-client/src/game/visual.rs
-index 5906235d3d51229c0976299873893e2dba765f97..ce10d6cd2edde4a90aee2c33e103e87c8c0baf90 100644
+index 5906235d3d51229c0976299873893e2dba765f97..9dd132d84d2e47a11d54bdbf0ab31f165d8cd789 100644
 --- a/crates/horizon-client/src/game/visual.rs
 +++ b/crates/horizon-client/src/game/visual.rs
 @@ -31,6 +31,7 @@ pub(super) struct VisualMenu {
@@ -718,10 +991,14 @@ index 5906235d3d51229c0976299873893e2dba765f97..ce10d6cd2edde4a90aee2c33e103e87c
          self.studio.write(&mut v);
          self.dock.store(&mut v);
          for (i, key) in NAMES.iter().enumerate() {
-@@ -510,6 +515,10 @@ impl Game<'_> {
+@@ -510,6 +515,14 @@ impl Game<'_> {
              k: l.k,
          };
          m.anim.header(&mut b,style,m.page,lang_i,t,hover);
++        dock::fps_button(
++            &mut b, &self.settings, true,
++            (l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k), m.dock.last_limit,
++        );
 +        dock::night_button(
 +            &mut b, m.night_sight, lang_i, true, accent,
 +            (l.local_x(self.cursor), (self.cursor.1 - l.frame.1) / l.k),
@@ -729,7 +1006,7 @@ index 5906235d3d51229c0976299873893e2dba765f97..ce10d6cd2edde4a90aee2c33e103e87c
          b.round(804.,14.,125.,33.,9.,SLOT);
          b.center(s("Klein · V","Compact · V","Мини · V"),866.,31.,16.,PAPER);
          visual_look::switch(&mut b,0.,622.,310.,54.,lang,hover == Some(25),true);
-@@ -717,7 +726,7 @@ impl Game<'_> {
+@@ -717,7 +730,7 @@ impl Game<'_> {
                  "{} {}   /   {} {}",
                  s("Server", "Server", "Сервер"),
                  remote.view_distance,

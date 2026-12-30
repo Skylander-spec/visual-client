@@ -14,6 +14,8 @@ Mit **rechter Umschalttaste → Nachtsicht** oder **N** im offenen Visual-Menü 
 
 Der Launcher setzt bei Blood nur fehlende Einstellungen für VSync und das FPS-Limit. Standardmäßig ist VSync aus und die Bildrate unbegrenzt. Bereits gewählte Werte bleiben bestehen. Unter den Grafikeinstellungen kannst du bei Bedarf wieder ein eigenes Limit einstellen.
 
+Drücke im Spiel **rechte Umschalttaste → U** oder klicke oben auf die FPS-Anzeige. **FPS MAX** hebt das eingestellte Limit auf und schaltet VSync, erzwungenes FIFO und den Energiesparmodus des Spiels ab. Das funktioniert in beiden Menügrößen. Drücke erneut **U**, um die alten Werte wiederherzustellen. Waren noch keine Werte gespeichert, setzt der Schalter 240 FPS. Die Auflösung und die Sichtweite bleiben gleich. Eine höhere Bildrate kann den Stromverbrauch erhöhen. Das Display und der Grafiktreiber können die Ausgabe weiterhin begrenzen.
+
 ### Sichtweite im Spiel ändern
 
 Mit **rechter Shift → V** öffnet sich die große Ansicht. Unten regelt **Details** den Bereich mit vollständigen Blöcken. Über **Ferne − / +** wechselst du zwischen den Fernstufen bis **MAX**. Unter **Grafik → Fernsicht** heißt die höchste Stufe **Weltgrenze**. Beide Einstellungen lassen sich unabhängig ändern. Mit **Esc** zurück ins Spiel.
